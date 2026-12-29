@@ -22,6 +22,32 @@ const CATEGORIES: [Category; 6] = [
     Category::Courses,
 ];
 
+const NOTE_KINDS: [NoteKind; 2] = [NoteKind::Private, NoteKind::Published];
+
+pub(in crate::features::feed) fn category_slide(old: Category, new: Category) -> Option<f32> {
+    let (old_index, new_index) = match (old, new) {
+        (Category::Pgc(a, old_status), Category::Pgc(b, new_status))
+            if a == b && old_status != new_status =>
+        {
+            (
+                FollowStatus::FOLLOWING
+                    .iter()
+                    .position(|status| *status == old_status)?,
+                FollowStatus::FOLLOWING
+                    .iter()
+                    .position(|status| *status == new_status)?,
+            )
+        }
+        (Category::Notes(old_kind), Category::Notes(new_kind)) if old_kind != new_kind => (
+            NOTE_KINDS.iter().position(|kind| *kind == old_kind)?,
+            NOTE_KINDS.iter().position(|kind| *kind == new_kind)?,
+        ),
+        _ => return None,
+    };
+    let delta = crate::kit::transition::ordered(&old_index, &new_index);
+    (delta != 0.).then_some(delta)
+}
+
 pub(in crate::features::feed) fn active(ctx: UiContext, route: &Browse) -> bool {
     !ctx.is_tv() && matches!(route, Browse::Library(q, _) if q.favorites())
 }
@@ -212,63 +238,86 @@ impl Directory {
         }
         self.data.with(|d| d.folder_load = LoadPhase::Loading);
         let epoch = b.shell.identity_epoch.get_untracked();
-        b.shell.load(
-            self.folders,
-            Priority::Interactive,
-            library::directory,
-            move |result| {
-                if epoch != b.shell.identity_epoch.get_untracked() {
+        let mode = if refresh {
+            app_core::snapshots::SnapshotLoad::Refresh
+        } else {
+            app_core::snapshots::SnapshotLoad::Open
+        };
+        let client = b.shell.client.get();
+        let apply = move |uid: NonZeroU64, folders: Vec<Folder>, open_default: bool| {
+            let default = default_folder(&folders).map(|f| (f.id, f.title.clone()));
+            self.data.with(|d| {
+                d.account = Some(uid);
+                d.default = default.as_ref().map(|(id, _)| *id);
+                d.folder_load = LoadPhase::Idle;
+                d.folders = folders;
+                if refresh || d.subscriptions.is_empty() {
+                    d.subscriptions_tail = TailState::Ready(NonZeroU32::MIN);
+                }
+            });
+            self.changed();
+            if self
+                .data
+                .with(|d| d.subscriptions_tail == TailState::Ready(NonZeroU32::MIN))
+            {
+                self.more(b);
+            }
+            if open_default {
+                b.load.set(FeedLoad::Idle);
+                if let Some((id, name)) = default {
+                    b.route.set(Browse::Library(
+                        Query::Collection(Collection::new(uid, SubscriptionId::Folder(id))),
+                        name,
+                    ));
+                    b.fetch(Load::Open);
+                }
+            }
+        };
+        self.folders.start(async move {
+            let result = client
+                .read(Priority::Interactive, move |app| {
+                    library::directory_with_mode(app, mode)
+                })
+                .await;
+            if epoch != b.shell.identity_epoch.get_untracked() {
+                return;
+            }
+            let opening = b.route.get_untracked() == section(2);
+            let (uid, folders, stale) = match result {
+                Ok(data) => data,
+                Err(error) => {
+                    log::warn!("favorite directory: {}", error.diagnostic());
+                    if error.needs_sign_in() {
+                        self.clear();
+                    }
+                    self.data.with(|d| d.folder_load = LoadPhase::Failed);
+                    self.changed();
+                    if opening {
+                        b.load.set(FeedLoad::Failed {
+                            mode: Load::Refresh,
+                            message: describe(&error),
+                            needs_sign_in: error.needs_sign_in(),
+                        });
+                    }
                     return;
                 }
-                let opening = b.route.get_untracked() == section(2);
-                let (uid, folders) = match result {
-                    Ok(data) => data,
-                    Err(error) => {
-                        log::warn!("favorite directory: {}", error.diagnostic());
-                        if error.needs_sign_in() {
-                            self.clear();
-                        }
-                        self.data.with(|d| d.folder_load = LoadPhase::Failed);
-                        self.changed();
-                        if opening {
-                            b.load.set(FeedLoad::Failed {
-                                mode: Load::Refresh,
-                                message: describe(&error),
-                                needs_sign_in: error.needs_sign_in(),
-                            });
-                        }
-                        return;
-                    }
-                };
-                let default = default_folder(&folders).map(|f| (f.id, f.title.clone()));
-                self.data.with(|d| {
-                    d.account = Some(uid);
-                    d.default = default.as_ref().map(|(id, _)| *id);
-                    d.folder_load = LoadPhase::Idle;
-                    d.folders = folders;
-                    if refresh || d.subscriptions.is_empty() {
-                        d.subscriptions_tail = TailState::Ready(NonZeroU32::MIN);
-                    }
-                });
-                self.changed();
-                if self
-                    .data
-                    .with(|d| d.subscriptions_tail == TailState::Ready(NonZeroU32::MIN))
-                {
-                    self.more(b);
-                }
-                if opening {
-                    b.load.set(FeedLoad::Idle);
-                    if let Some((id, name)) = default {
-                        b.route.set(Browse::Library(
-                            Query::Collection(Collection::new(uid, SubscriptionId::Folder(id))),
-                            name,
-                        ));
-                        b.fetch(Load::Open);
-                    }
-                }
-            },
-        );
+            };
+            apply(uid, folders, opening);
+            if stale
+                && let Ok((fresh_uid, fresh_folders, _)) = client
+                    .read(Priority::Background, |app| {
+                        library::directory_with_mode(
+                            app,
+                            app_core::snapshots::SnapshotLoad::Refresh,
+                        )
+                    })
+                    .await
+                && epoch == b.shell.identity_epoch.get_untracked()
+                && fresh_uid == uid
+            {
+                apply(fresh_uid, fresh_folders, false);
+            }
+        });
     }
 
     fn more(self, b: Browser) {
@@ -874,6 +923,27 @@ impl Directory {
         }
         controls.push(Control::Layout);
         controls
+    }
+
+    pub(in crate::features::feed) fn swipe(self, b: Browser, route: &Browse, swipe: Swipe) {
+        if self.selecting.get_untracked() {
+            return;
+        }
+        let Browse::Library(Query::Category(category), name) = route else {
+            return;
+        };
+        let next = match *category {
+            Category::Pgc(kind, status) => swipe
+                .index(&FollowStatus::FOLLOWING, status)
+                .map(|index| Category::Pgc(kind, FollowStatus::FOLLOWING[index])),
+            Category::Notes(kind) => swipe
+                .index(&NOTE_KINDS, kind)
+                .map(|index| Category::Notes(NOTE_KINDS[index])),
+            _ => None,
+        };
+        if let Some(tab) = next {
+            b.go(Browse::Library(Query::Category(tab), name.clone()));
+        }
     }
 
     pub(super) fn range(self, b: Browser, route: &Browse) -> Option<(usize, usize)> {

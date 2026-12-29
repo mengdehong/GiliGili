@@ -15,10 +15,14 @@ use image::{
     codecs::{gif::GifDecoder, webp::WebPDecoder},
 };
 
-use super::{CoverImage, CoverSource, CoverVariant, image_cache::ImageCache, raster::AnimationLimits};
+use super::{
+    CoverImage, CoverSource, CoverVariant,
+    image_cache::ImageCache,
+    raster::{self, AnimationLimits, Fit},
+};
 
 const MAX_SOURCE_EDGE: u32 = 2048;
-const MAX_EDGE: std::num::NonZeroU16 = std::num::NonZeroU16::new(128).unwrap();
+pub(super) const MAX_EDGE: std::num::NonZeroU16 = std::num::NonZeroU16::new(128).unwrap();
 const LIMITS: AnimationLimits = AnimationLimits { frames: 100, bytes: 4 * 1024 * 1024 };
 const MIN_DELAY: Duration = Duration::from_millis(20);
 const MIN_WAKE_DELAY: Duration = Duration::from_millis(1);
@@ -38,7 +42,7 @@ pub(super) fn warm(url: &Arc<str>, cx: &mut App) {
     ImageCache::warm::<CoverImage>(&source(url), cx);
 }
 
-pub(super) fn load(url: &Arc<str>, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+pub fn load(url: &Arc<str>, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
     ImageCache::use_image::<CoverImage>(&source(url), window, cx).flatten()
 }
 
@@ -84,23 +88,26 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     if width.max(height) > MAX_SOURCE_EDGE || width.min(height) == 0 {
         return None;
     }
+    let size = app_core::CoverSize { width: MAX_EDGE, height: MAX_EDGE };
     match format {
-        ImageFormat::Gif => LIMITS.decode(GifDecoder::new(Cursor::new(bytes)).ok()?, fit),
+        ImageFormat::Gif => LIMITS.decode(GifDecoder::new(Cursor::new(bytes)).ok()?, size, Fit::Inside),
         ImageFormat::WebP => {
+            if let Some(pixels) = raster::webp_bgra_fit(bytes, (width, height), size, Fit::Inside) {
+                return Some(raster::render_bgra(pixels));
+            }
             let decoder = WebPDecoder::new(Cursor::new(bytes)).ok()?;
             if decoder.has_animation() {
-                LIMITS.decode(decoder, fit)
+                LIMITS.decode(decoder, size, Fit::Inside)
             } else {
-                Some(super::render_cover(fit(DynamicImage::from_decoder(decoder).ok()?)))
+                Some(super::render_cover(raster::resize(
+                    DynamicImage::from_decoder(decoder).ok()?,
+                    size,
+                    Fit::Inside,
+                )))
             }
         }
-        _ => Some(super::render_cover(fit(reader().decode().ok()?))),
+        _ => raster::decode(bytes, |_| (size, Fit::Inside)).map(|decoded| decoded.image),
     }
-}
-
-fn fit(image: DynamicImage) -> DynamicImage {
-    let size = app_core::CoverSize { width: MAX_EDGE, height: MAX_EDGE };
-    super::raster::resize(image, size, super::raster::Fit::Inside)
 }
 
 fn frame_duration(image: &RenderImage, index: usize) -> Duration {
@@ -901,6 +908,20 @@ mod tests {
         for (ms, frame) in [(0, 0), (39, 0), (40, 1), (119, 1), (120, 0), (280, 1)] {
             assert_eq!(frame_at(&image, Duration::from_millis(ms)), frame);
         }
+    }
+
+    #[test]
+    fn static_webp_emotes_decode_and_scale_to_bgra() {
+        let pixels = RgbaImage::from_pixel(256, 128, Rgba([255, 0, 0, 255]));
+        let mut bytes = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(pixels)
+            .write_to(&mut bytes, ImageFormat::WebP)
+            .unwrap();
+        let image = decode(&bytes.into_inner()).unwrap();
+        assert_eq!(image.frame_count(), 1);
+        let size = image.size(0);
+        assert_eq!((u32::from(size.width), u32::from(size.height)), (128, 64));
+        assert_eq!(&image.as_bytes(0).unwrap()[..4], &[0, 0, 255, 255]);
     }
 
     #[test]

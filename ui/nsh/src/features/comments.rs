@@ -32,9 +32,6 @@ use super::*;
 
 fn badges(row: &Comment) -> String {
     let mut parts = Vec::new();
-    if let Some(level) = row.author.level {
-        parts.push(format!("Lv{level}"))
-    }
     if row.author.vip {
         parts.push("大会员".to_owned())
     }
@@ -522,7 +519,7 @@ impl Discussion {
             .and_then(|url| prose::thumbnail(url, 96));
         let owner = self.topic.and_then(Topic::owner);
         card.author_liked = row.author_liked;
-        card.level = row.author.level;
+        card.level = row.author.level.and_then(crate::kit::user_level);
         if !self.shell.tv {
             card.medal = row
                 .author
@@ -544,12 +541,6 @@ impl Discussion {
         .flatten()
         .map(str::to_owned)
         .collect();
-        if self.shell.tv
-            && let Some(level) = row.author.level
-        {
-            card.badges.push(format!("Lv{level}"));
-            card.level = None;
-        }
         if row.author.vip {
             card.badges.push("大会员".to_owned());
         }
@@ -733,6 +724,15 @@ impl Discussion {
     }
 
     pub(super) fn wrap_pull_refresh(self, list: List) -> View {
+        self.wrap_pull(list, || None, || {})
+    }
+
+    pub(super) fn wrap_pull(
+        self,
+        list: List,
+        pull_hint: impl Fn() -> Option<&'static str> + Copy + 'static,
+        on_pull: impl Fn() + 'static,
+    ) -> View {
         let can_pull = !self.shell.tv && self.topic.is_some();
         let pull = animated_value(0.0);
         let dismiss = signal(false);
@@ -745,20 +745,42 @@ impl Discussion {
             .child(list.when(can_pull, |list| {
                 list.refreshing(refreshing)
                     .pull_value(&pull)
-                    .refresh_indicator(Some(px(ui_nsh_widgets::status::PULL_REFRESH_HEIGHT)))
+                    .refresh_indicator(Some(px(ui_nsh_widgets::status::pull_refresh_height())))
                     .on_refresh(move || {
-                        if !self.pull_refresh() && !self.is_refreshing_untracked() {
-                            dismiss.set(true);
-                            dismiss_task.start(async move {
-                                next_frame().await;
-                                dismiss.set(false);
-                            });
+                        if untracked(pull_hint).is_some() {
+                            on_pull();
                         }
+                        if self.pull_refresh() {
+                            return;
+                        }
+                        dismiss.set(true);
+                        dismiss_task.start(async move {
+                            next_frame().await;
+                            dismiss.set(false);
+                        });
                     })
             }))
-            .child(
-                can_pull.then(|| ui_nsh_widgets::status::pull_refresh_indicator(pull, refreshing)),
-            )
+            .child(can_pull.then(|| {
+                when(
+                    move || pull_hint().is_some() && !self.is_refreshing(),
+                    move || {
+                        let h = ui_nsh_widgets::status::pull_refresh_height();
+                        view()
+                            .absolute()
+                            .top_0()
+                            .w_full()
+                            .h(px(h))
+                            .items_center()
+                            .justify_center()
+                            .pointer_events(PointerEvents::None)
+                            .accessibility_elements_hidden(true)
+                            .bind_translate_y(&pull.interpolate(&[0., h], &[-h, 0.]))
+                            .bind_opacity(&pull.interpolate(&[0., h], &[0., 1.]))
+                            .child(label(move || pull_hint().unwrap_or_default(), 13., MUTED))
+                    },
+                )
+                .otherwise(move || ui_nsh_widgets::status::pull_refresh_indicator(pull, refreshing))
+            }))
     }
 
     pub(super) fn row_anchor(self, index: usize) -> Option<CommentAnchor> {
@@ -1152,14 +1174,7 @@ impl Discussion {
                         .items_center()
                         .justify_end()
                         .pb(move || px(self.shell.policy().sheet_row_height() + tokens::space::LG))
-                        .child(
-                            view()
-                                .rounded(px(tokens::radius::MD))
-                                .px(px(tokens::space::LG))
-                                .py(px(tokens::space::SM))
-                                .bg(rgb(tokens::player::SCRIM).opacity(0.84))
-                                .child(label(text, 16., tokens::player::INK)),
-                        ),
+                        .child(ui_nsh_widgets::status::toast(self.shell.ui_ctx, text)),
                 )
             }))
             .into_element()

@@ -144,10 +144,10 @@ fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(
             "id:channel-bar",
             "id:bottom-nav",
             "id:search-open",
+            "id:play-list",
         ] {
             assert!(ui.screen().id(hidden).is_err(), "{hidden}");
         }
-        ui.wait_for("id:play-list")?;
         ui.drag("id:videos", left, DragOptions::default())?;
         ui.drag("id:videos", right, DragOptions::default())?;
         assert!(position(ui.screen(), "id:chart-title").is_some());
@@ -203,7 +203,7 @@ fn handheld_navigation_survives_rotation_split_screen_and_settings() -> Result<(
     ui.press("id:mine-settings")?;
     ui.wait_for("id:settings")?;
     assert!(selected(ui.screen(), "id:settings-viewing"));
-    assert!(selected(ui.screen(), "id:settings-cat-0"));
+    assert!(ui.screen().id("id:settings-cat-0").is_err());
     assert!(ui.shows("画质与音质"));
     let browse_hidden = ui
         .screen()

@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+import argparse
+import json
+from html import escape
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LABELS = {"desktop": "桌面", "tablet": "平板", "phone": "手机"}
+STYLE = """
+:root { color-scheme: light dark; font: 15px system-ui; }
+body { margin: 24px; }
+nav { display: flex; flex-wrap: wrap; gap: 12px; }
+a { color: inherit; }
+section { display: flex; gap: 16px; overflow: auto; }
+figure { flex: 1 0 320px; margin: 0; }
+figcaption { margin-bottom: 10px; }
+small { display: block; opacity: .72; overflow-wrap: anywhere; }
+img { width: 100%; max-height: 78vh; object-fit: contain; object-position: top; }
+mark { padding: 2px 6px; font-size: 14px; }
+"""
+
+
+def panel(device, folder, batch, page):
+    if not page:
+        return f"<figure>{LABELS[device]} · 未采集</figure>"
+    title = page["id"] if device == "desktop" else page["title"]
+    source = page.get("origin") or batch["id"]
+    sample = "登录" if batch.get("signed_in") else "游客"
+    if batch.get("fixture"):
+        sample = "固定样本"
+    state = page.get("state") or page["status"]
+    info = f"{source} · {sample} · {state}"
+    if page.get("origin"):
+        info += " · 沿用旧图"
+    if batch.get("dirty") and not page.get("origin"):
+        info += " · 工作区有改动"
+    caption = f"{LABELS[device]} · {escape(title)}<small>{escape(info)}</small>"
+    path = (folder / (page.get("file") or "")).resolve()
+    if page["status"] not in {"captured", "ready", "empty"}:
+        body = f"<mark>{escape(page['status'])}</mark> " + escape(
+            page.get("reason") or page.get("note") or ""
+        )
+    elif (
+        not path.is_relative_to(folder)
+        or not path.is_file()
+        or path.suffix.lower() != ".png"
+    ):
+        body = "<mark>原图不可用</mark>"
+    else:
+        url = escape(path.as_uri())
+        body = f'<a href="{url}"><img loading="lazy" src="{url}" alt="{escape(title)}"></a>'
+    return f"<figure><figcaption>{caption}</figcaption>{body}</figure>"
+
+
+def compare(desktop, mobile, codes):
+    left, right = [
+        json.loads((d / "manifest.json").read_text()) for d in (desktop, mobile)
+    ]
+    pages = {p["code"]: p for p in left["pages"]}
+    devices = {p["device"] for p in right["pages"]}
+    captures = {(p["id"], p["device"]): p for p in right["pages"]}
+    ids = list(dict.fromkeys(codes or [p["id"] for p in right["pages"]]))
+    if not ids:
+        raise ValueError("移动端批次没有页面")
+    nav, sections = [], []
+    for i, code in enumerate(ids):
+        ref = pages.get(code)
+        titles = {ref["id"]} if ref else set()
+        panels = [panel("desktop", desktop, left, ref)]
+        for device in ("tablet", "phone"):
+            if device in devices:
+                page = captures.get((code, device))
+                if page:
+                    titles.add(page["title"])
+                panels.append(panel(device, mobile, right, page))
+        warning = " <mark>标题不同，请核对场景</mark>" if len(titles) > 1 else ""
+        nav.append(f'<a href="#p{i}">{escape(code)}</a>')
+        sections.append(
+            f'<h2 id="p{i}">{escape(code)}{warning}</h2><section>{"".join(panels)}</section>'
+        )
+    return (
+        '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f"<title>GiliGili · 跨端对照</title><style>{STYLE}</style>"
+        f"<h1>跨端对照</h1><nav>{''.join(nav)}</nav>{''.join(sections)}</html>"
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="按页面编号并排查看已有桌面和 Android 截图"
+    )
+    parser.add_argument(
+        "desktop", type=Path, help="scripts/desktop/screenshots 的批次目录"
+    )
+    parser.add_argument(
+        "mobile", type=Path, help="scripts/mobile/screenshots 的批次目录"
+    )
+    parser.add_argument(
+        "codes",
+        nargs="*",
+        type=str.upper,
+        help="页面编号，默认对照移动端批次中的所有页面",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=ROOT / "outputs/ui-parity/index.html",
+        help="本地 HTML 对照页，默认 %(default)s",
+    )
+    args = parser.parse_args()
+    try:
+        html = compare(args.desktop.resolve(), args.mobile.resolve(), args.codes)
+        if args.output.suffix.lower() != ".html":
+            parser.error("请指定 .html 输出文件")
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(html)
+        print(args.output.resolve())
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()

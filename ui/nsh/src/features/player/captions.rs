@@ -421,9 +421,7 @@ impl Player {
             }
             let name = file.name.clone();
             let result = client
-                .read(Priority::Interactive, move |app| {
-                    parse_local_subtitle(app, &name, file.data.bytes())
-                })
+                .read_local(move |app| parse_local_subtitle(app, &name, file.data.bytes()))
                 .await;
             match result {
                 Ok((track, doc)) => {

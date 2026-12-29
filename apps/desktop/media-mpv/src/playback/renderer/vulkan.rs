@@ -16,10 +16,11 @@ use media_output::{BgraImage, Frame, SharedFrame};
 use video_frame::{
     ImportFeedback, Presentation, VideoRange,
     linux::{Buffer, BufferFormat, ExternalMemory, Frame as Shared, Target},
-    yuv::{Hdr10, HdrToSdr},
+    yuv::Hdr10,
 };
 
-use super::{RedrawState, RenderContext, end_param, param};
+use super::{RedrawState, RenderContext, SlotWake, end_param, param};
+use crate::playback::wake::Wake;
 use decoded::SurfaceCache;
 
 const SLOTS: usize = 4;
@@ -124,6 +125,7 @@ pub(super) struct NativeRenderer<'mpv> {
     raw: Option<Arc<ImportFeedback>>,
     hdr: bool,
     redraw: RedrawState,
+    slot_wake: Arc<SlotWake>,
     layout: Option<([u32; 2], i64, bool, bool)>,
     pub(super) max_size: u32,
     pub(super) compute: bool,
@@ -186,6 +188,7 @@ impl<'mpv> NativeRenderer<'mpv> {
             raw: direct_yuv.then(Arc::default),
             hdr: target.is_some_and(|t| t.hdr),
             redraw: RedrawState::Clean,
+            slot_wake: Arc::default(),
             layout: None,
             max_size: config.max_size,
             compute: config.compute,
@@ -215,6 +218,14 @@ impl<'mpv> NativeRenderer<'mpv> {
                 || self.raw.as_ref().is_some_and(|r| r.failure().is_some()))
     }
 
+    pub(super) fn set_slot_wake(&self, wake: Option<Arc<Wake>>) {
+        self.slot_wake.set_wake(wake);
+    }
+
+    pub(super) fn take_slot_released(&self) -> bool {
+        self.slot_wake.take_released()
+    }
+
     pub(super) fn needs_retry(&self) -> bool {
         self.redraw == RedrawState::Backpressure
     }
@@ -234,6 +245,7 @@ impl<'mpv> NativeRenderer<'mpv> {
     }
 
     pub(super) fn trim(&mut self) {
+        self.slot_wake.disarm();
         self.surfaces.clear();
         if self.raw.as_ref().is_some_and(|raw| raw.failure().is_none()) {
             self.raw = self.shared_enabled.then(Arc::default);
@@ -271,6 +283,10 @@ impl<'mpv> NativeRenderer<'mpv> {
         ])
     }
 
+    fn has_free_slot(&self) -> bool {
+        self.slots.iter().any(|s| s.as_ref().is_none_or(|s| !s.busy()))
+    }
+
     fn shared(
         &mut self,
         size: [u32; 2],
@@ -285,20 +301,27 @@ impl<'mpv> NativeRenderer<'mpv> {
         } else {
             (BufferFormat::Rgba8Unorm, BUF_RGBA8)
         };
-        let reusable = self.slots.iter().position(|slot| {
-            slot.as_ref().is_some_and(|s| {
-                !s.busy() && [s.buffer.width, s.buffer.height] == size && s.buffer.format == buf_format
-            })
-        });
-        let index = if let Some(i) = reusable {
-            i
-        } else {
-            let Some(i) = self.slots.iter().position(|s| s.as_ref().is_none_or(|s| !s.busy())) else {
+        let (index, reuse_existing) = loop {
+            let reusable = self.slots.iter().position(|slot| {
+                slot.as_ref().is_some_and(|s| {
+                    !s.busy()
+                        && [s.buffer.width, s.buffer.height] == size
+                        && s.buffer.format == buf_format
+                })
+            });
+            if let Some(i) = reusable {
+                break (i, true);
+            }
+            if let Some(i) = self.slots.iter().position(|s| s.as_ref().is_none_or(|s| !s.busy())) {
+                break (i, false);
+            }
+            self.slot_wake.arm();
+            if !self.has_free_slot() {
                 return Ok(None);
-            };
-            i
+            }
+            self.slot_wake.disarm();
         };
-        let reuse_existing = reusable.is_some();
+        self.slot_wake.disarm();
         let release_fd = if reuse_existing {
             self.slots[index]
                 .as_ref()
@@ -357,7 +380,10 @@ impl<'mpv> NativeRenderer<'mpv> {
                     );
                 });
             }
-            return Ok(Some(Frame::Shared(SharedFrame::Decoded(Arc::new(frame)))));
+            return Ok(Some(Frame::Shared(
+                SharedFrame::Decoded(Arc::new(frame)),
+                Some(self.slot_wake.release()),
+            )));
         }
         result?;
         let Some(ready) = ready_fd else {
@@ -397,7 +423,10 @@ impl<'mpv> NativeRenderer<'mpv> {
         });
         let frame = Arc::new(frame);
         slot.lease = Arc::downgrade(&frame);
-        Ok(Some(Frame::Shared(SharedFrame::DmaBuf(frame))))
+        Ok(Some(Frame::Shared(
+            SharedFrame::DmaBuf(frame),
+            Some(self.slot_wake.release()),
+        )))
     }
 
     pub(super) fn frame(
@@ -448,6 +477,7 @@ impl<'mpv> NativeRenderer<'mpv> {
             self.trim();
             if pq || presentation.range == VideoRange::Pq {
                 self.redraw = RedrawState::Backpressure;
+                self.slot_wake.wake_now();
                 return Ok(None);
             }
             self.redraw = RedrawState::Dirty;
@@ -503,9 +533,7 @@ impl<'mpv> NativeRenderer<'mpv> {
         if !downloaded {
             return Err("Vulkan 截图失败".into());
         }
-        let tone = (frame.buffer.format != BufferFormat::Rgba8Unorm)
-            .then(|| frame.hdr.map(HdrToSdr::new).unwrap_or_default());
-        let image = image(size, pixels, frame.buffer.format, tone)?;
+        let image = image(size, pixels, frame.buffer.format, frame.hdr)?;
         if !frame.mirrored {
             return Ok(image);
         }
@@ -519,7 +547,7 @@ fn image(
     size: [u32; 2],
     mut pixels: Vec<u8>,
     format: BufferFormat,
-    pq: Option<HdrToSdr>,
+    hdr: Option<Hdr10>,
 ) -> Result<BgraImage, String> {
     let pixels = match format {
         BufferFormat::Rgba8Unorm => {
@@ -529,12 +557,7 @@ fn image(
             pixels
         }
         BufferFormat::Rgb10a2Unorm => {
-            let tone = pq.unwrap_or_default();
-            for pixel in pixels.as_chunks_mut::<4>().0 {
-                let packed = u32::from_le_bytes(*pixel);
-                *pixel =
-                    tone.bgra([0, 10, 20].map(|shift| ((packed >> shift) & 1023u32) as f32 / 1023.));
-            }
+            super::color::tone_map_rgb10a2_bgra(&mut pixels, hdr);
             pixels
         }
         BufferFormat::Rgba16Float => return Err("不支持的视频像素格式".into()),
@@ -559,13 +582,8 @@ mod tests {
     fn pq_readback_preserves_channel_order_and_ten_bit_precision() {
         let values = [511_u32, 302, 781];
         let packed = values[0] | values[1] << 10 | values[2] << 20 | 3 << 30;
-        let data = image(
-            [1, 1],
-            packed.to_le_bytes().to_vec(),
-            BufferFormat::Rgb10a2Unorm,
-            Some(HdrToSdr::default()),
-        )
-        .unwrap();
+        let data =
+            image([1, 1], packed.to_le_bytes().to_vec(), BufferFormat::Rgb10a2Unorm, None).unwrap();
         assert_eq!(
             data.into_bgra().into_raw(),
             video_frame::pq_to_bgra(values.map(|v| v as f32 / 1023.))

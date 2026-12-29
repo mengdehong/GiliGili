@@ -13,7 +13,7 @@ fn phone_exposes_drag_captions_setting() -> Result<(), String> {
     ui.press("id:nav-mine")?;
     ui.press("id:mine-settings")?;
     ui.press("id:settings-viewing")?;
-    ui.press("id:settings-cat-3")?;
+    ui.press("id:settings-caption-style")?;
     ui.wait_for("id:settings-drag-captions")?;
     assert!(!Preferences::load().map_err(|_| "prefs")?.drag_captions);
     ui.press("id:settings-drag-captions")?;

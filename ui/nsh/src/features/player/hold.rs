@@ -40,7 +40,7 @@ impl Hold {
         }
     }
 
-    pub(super) fn indicator(self) -> Option<View> {
+    pub(super) fn indicator(self, tv: bool) -> Option<View> {
         let (State::Key(percent) | State::Touch(percent)) = self.state.get() else {
             return None;
         };
@@ -55,17 +55,26 @@ impl Hold {
                     view()
                         .test_id("player-hold")
                         .on_layout(move |b: &Bounds<Points>| self.height.set(b.size.height.0 + 16.))
-                        .rounded(px(tokens::radius::MD))
-                        .bg(rgb(tokens::player::SCRIM).opacity(0.84))
-                        .border_1()
-                        .border_color(rgb(tokens::player::BORDER))
-                        .px(px(tokens::space::LG + 2.))
-                        .py(px(tokens::space::SM))
-                        .child(label(
-                            format!("长按 {}×", f64::from(percent) / 100.),
-                            16.,
-                            tokens::player::INK,
-                        )),
+                        .when(tv, |v| {
+                            v.rounded(px(tokens::radius::MD))
+                                .bg(rgb(tokens::player::SCRIM).opacity(0.84))
+                                .border_1()
+                                .border_color(rgb(tokens::player::BORDER))
+                                .px(px(tokens::space::LG + 2.))
+                                .py(px(tokens::space::SM))
+                        })
+                        .child(
+                            label(
+                                format!("长按 {}×", f64::from(percent) / 100.),
+                                if tv {
+                                    16.
+                                } else {
+                                    tokens::TypeScale::HANDHELD.body
+                                },
+                                tokens::player::INK,
+                            )
+                            .when(!tv, tokens::overlay_text),
+                        ),
                 )
                 .map(crate::kit::transition::fade(120.)),
         )

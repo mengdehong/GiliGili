@@ -20,7 +20,7 @@ use gpui_kit::{
 
 use super::{
     SettingsView,
-    controls::{divided_rows, toggle_chip, toggle_group},
+    controls::{divided_rows, multi_select, toggle_segment},
 };
 
 use ui_core::snapshot::Load;
@@ -517,22 +517,23 @@ impl gpui_kit::Render for MessageSettings {
     }
 }
 
-fn badge_chip(source: BadgeSource, checked: bool, palette: Palette) -> Button {
+fn badge_segment(source: BadgeSource, checked: bool, palette: Palette, cx: &gpui_kit::App) -> Button {
     let label = source.label();
-    toggle_chip(label, source.short_label(), label, checked, palette)
+    toggle_segment(label, source.short_label(), label, checked, palette, cx)
 }
 
 impl SettingsView {
     pub(super) fn badge_choices(&self, palette: Palette, cx: &Context<Self>) -> Div {
-        toggle_group().children(BadgeSource::ALL.map(|source| {
-            let chip = badge_chip(source, source.enabled(self.settings.messages), palette);
-            chip.on_click(cx.listener(move |view, _, window, cx| {
+        let buttons = BadgeSource::ALL.map(|source| {
+            let button = badge_segment(source, source.enabled(self.settings.messages), palette, cx);
+            button.on_click(cx.listener(move |view, _, window, cx| {
                 view.edit_settings(window, cx, |settings| {
                     let flag = source.flag(&mut settings.messages);
                     *flag = !*flag;
                 });
             }))
-        }))
+        });
+        multi_select(buttons, cx)
     }
 }
 
@@ -549,11 +550,13 @@ mod tests {
             fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 window.set_rem_size(crate::ui::BASE_REM_SIZE);
                 let palette = Palette::for_theme(&Default::default(), window);
-                let chips = toggle_group().children(BadgeSource::ALL.map(|source| {
-                    badge_chip(source, self.0 || source != BadgeSource::Private, palette)
+                let buttons = BadgeSource::ALL.map(|source| {
+                    badge_segment(source, self.0 || source != BadgeSource::Private, palette, cx)
                         .debug_selector(move || source.label().into())
-                }));
-                SettingRow::new(UNREAD_BADGES, chips).render(cx).w(px(452.))
+                });
+                SettingRow::new(UNREAD_BADGES, multi_select(buttons, cx))
+                    .render(cx)
+                    .w(px(452.))
             }
         }
 

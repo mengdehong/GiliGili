@@ -252,7 +252,7 @@ impl CustomColors {
         cx: &mut Context<SettingsView>,
     ) -> Self {
         let fields = [
-            (base.accent, saved.accent),
+            (base.primary_fill(), saved.accent),
             (base.background, saved.background),
             (base.chrome, saved.chrome),
         ]

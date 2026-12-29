@@ -21,7 +21,6 @@ use app_core::{
         Action, Comment, CommentAccount, Content, Page, Pin, Sort, Source, Subject, VisibilityCheck,
         Vote,
     },
-    history::BlockedAuthor,
     links::CommentAnchor,
 };
 use gpui_kit::{
@@ -32,8 +31,9 @@ use http::HeaderValue;
 use url::Url;
 
 use ui_core::{
+    feed::LocalBlocks,
     preferences::{CommentPrefs, InteractionPrefs},
-    services::{LocalHistory, application},
+    services::application,
     snapshot::Load,
 };
 use ui_kit::ui::{
@@ -392,9 +392,9 @@ pub struct CommentsView {
     section_heading: Option<SectionHeading>,
     seek_timestamp: Option<SeekTimestamp>,
     reader: Result<Reader, RequestError>,
-    _platform_events: gpui_kit::Subscription,
+    _block_events: [gpui_kit::Subscription; 2],
     platform: ui_core::feed::PlatformBlocks,
-    blocked: Vec<BlockedAuthor>,
+    blocked: LocalBlocks,
     sort: Sort,
     opening: Option<CommentAnchor>,
     selected: Option<Id>,
@@ -536,13 +536,19 @@ impl CommentsView {
             section_heading: None,
             seek_timestamp: None,
             reader: Reader::selected(&application(cx)),
-            _platform_events: cx.observe_global::<ui_core::feed::PlatformBlocks>(|view, cx| {
-                view.platform = ui_core::feed::PlatformBlocks::current(cx);
-                view.invalidate_visibility();
-                cx.notify();
-            }),
+            _block_events: [
+                cx.observe_global::<ui_core::feed::PlatformBlocks>(|view, cx| {
+                    view.platform = ui_core::feed::PlatformBlocks::current(cx);
+                    view.invalidate_visibility();
+                    cx.notify();
+                }),
+                cx.observe_global::<LocalBlocks>(|view, cx| {
+                    view.sync_blocked(cx);
+                    cx.notify();
+                }),
+            ],
             platform: ui_core::feed::PlatformBlocks::current(cx),
-            blocked: Vec::new(),
+            blocked: LocalBlocks::current(cx),
             sort: Sort::Hot,
             opening: anchor,
             selected: None,
@@ -572,7 +578,9 @@ impl CommentsView {
             prefs: CommentPrefs::default(),
             interactions: InteractionPrefs::default(),
         };
-        view.load_blocked(cx);
+        if let Some(error) = view.blocked.error() {
+            view.notice = Some(format!("无法读取本地黑名单。{error}"));
+        }
         if let Some(history) = history {
             if view.uid() == history.reader && view.subject() == Some(history.subject) {
                 view.sort = history.sort;
@@ -660,7 +668,7 @@ impl CommentsView {
     }
 
     pub fn activate(&mut self, cx: &mut Context<Self>) {
-        self.load_blocked(cx);
+        self.sync_blocked(cx);
         let pending = std::mem::take(&mut self.history_pending);
         if !self.sync_reader(cx) && pending && self.page.page().is_none() {
             self.start(cx);
@@ -1103,30 +1111,23 @@ impl CommentsView {
         }
     }
 
-    fn load_blocked(&mut self, cx: &Context<Self>) {
-        match cx
-            .global::<LocalHistory>()
-            .store()
-            .and_then(|store| store.blocked_authors().map_err(|error| error.to_string()))
-        {
-            Ok(blocked) => {
-                self.blocked = blocked;
-                self.invalidate_visibility();
-            }
-            Err(error) => self.notice = Some(format!("无法读取本地黑名单。{error}")),
+    fn sync_blocked(&mut self, cx: &Context<Self>) {
+        let blocked = LocalBlocks::current(cx);
+        if let Some(error) = blocked.error() {
+            self.notice = Some(format!("无法读取本地黑名单。{error}"));
+        } else if self.blocked != blocked {
+            self.blocked = blocked;
+            self.invalidate_visibility();
         }
     }
 
     fn block_user(&mut self, uid: Id, name: &str, cx: &mut Context<Self>) -> bool {
         self.notice = None;
-        let result = cx
-            .global::<LocalHistory>()
-            .store()
-            .and_then(|store| store.block_author(uid, name).map_err(|error| error.to_string()));
+        let result = LocalBlocks::block(uid, name, cx);
         let saved = result.is_ok();
         match result {
             Ok(()) => {
-                self.load_blocked(cx);
+                self.sync_blocked(cx);
                 self.clear_selection();
             }
             Err(error) => self.notice = Some(format!("无法保存屏蔽设置。{error}")),
@@ -1143,9 +1144,8 @@ impl CommentsView {
             .then(|| self.content())
             .flatten()
             .map(|content| content.description.as_str());
-        self.prefs.allows(row, description, |id| {
-            self.platform.contains(id) || self.blocked.iter().any(|blocked| blocked.uid == id)
-        })
+        self.prefs
+            .allows(row, description, |id| self.platform.contains(id) || self.blocked.contains(id))
     }
 
     fn check_visibility(&mut self, anchor: CommentAnchor, automatic: bool, cx: &mut Context<Self>) {

@@ -26,7 +26,7 @@ use gpui_kit::{
         tab::Tab,
         tooltip::Tooltip,
     },
-    div, img, list,
+    div, list,
     prelude::*,
     px, rems, rgb,
 };
@@ -1347,9 +1347,12 @@ impl CommentsView {
                         .aria_label("UP"),
                 )
             })
-            .when_some(row.author.level.filter(|_| self.prefs.show_level), |bar, level| {
-                bar.child(ui::badge(palette, format!("LV{level}"), None, false))
-            })
+            .children(
+                row.author
+                    .level
+                    .filter(|_| self.prefs.show_level)
+                    .and_then(ui::level_badge),
+            )
             .when_some(row.author.medal.as_ref().filter(|_| !in_sidebar), |bar, medal| {
                 bar.child(
                     div()
@@ -1962,12 +1965,13 @@ impl CommentsView {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(
-                                img(picture.path().to_owned())
-                                    .size(rem(44.))
-                                    .rounded_sm()
-                                    .object_fit(ObjectFit::Cover),
-                            )
+                            .child(div().size(rem(44.)).rounded_sm().overflow_hidden().child(
+                                ui::local_cover(
+                                    Some(picture.path().to_owned()),
+                                    ObjectFit::Cover,
+                                    px(2.),
+                                ),
+                            ))
                             .child(
                                 Button::new(("remove-picture", index))
                                     .ghost()

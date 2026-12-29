@@ -3,6 +3,7 @@ use crate::kit::{
     controls::divider,
     focus::{focus_ring_only, shows_focus},
 };
+use crate::policy::Experience;
 use mobile_client::{
     article::Image as Picture,
     social::{PostMedia, PostPreview},
@@ -272,7 +273,7 @@ fn post_view(
     let width = (column_width - if grid { 34. } else { 32. }).max(1.);
     let show_more = desktop || c.card_shows_overflow_button();
     let extras = inline_attachments(id, post, busy, desktop, activate);
-    model(post, desktop, show_more, true).render_with_extras(
+    model(post, c.experience, show_more, true).render_with_extras(
         id,
         d::Layout {
             width,
@@ -299,7 +300,7 @@ fn large_post(
     activate: impl Fn(Action) + Copy + 'static,
 ) -> View {
     let scale = TypeScale::for_distance(ctx.get_untracked().distance);
-    model(post, false, true, false).render(
+    model(post, Experience::Tv, true, false).render(
         id,
         d::Layout {
             width,
@@ -380,7 +381,14 @@ fn plain_runs(
     runs
 }
 
-fn model(post: &PostPreview, desktop: bool, show_more: bool, allow_web: bool) -> d::Card<Action> {
+fn model(
+    post: &PostPreview,
+    experience: Experience,
+    show_more: bool,
+    show_detail: bool,
+) -> d::Card<Action> {
+    let desktop = experience == Experience::Tablet;
+    let allow_web = experience != Experience::Tv;
     let byline = [
         Some(post.published.as_str()),
         post.action.as_deref(),
@@ -412,14 +420,14 @@ fn model(post: &PostPreview, desktop: bool, show_more: bool, allow_web: bool) ->
     let topic = post
         .topic
         .as_ref()
-        .filter(|t| !t.name.trim().is_empty())
+        .filter(|t| experience != Experience::Phone && !t.name.trim().is_empty())
         .map(|t| (t.name.clone(), Action::Topic(t.clone())));
     let mut card = d::Card {
         byline,
         badges,
         topic,
         more: show_more.then_some(Action::Menu),
-        detail: desktop.then_some(Action::Read),
+        detail: show_detail.then_some(Action::Read),
         author,
         title: String::new(),
         runs: vec![],
@@ -502,7 +510,7 @@ fn model(post: &PostPreview, desktop: bool, show_more: bool, allow_web: bool) ->
                         Run::Emote {
                             source: source.clone(),
                             label: span.text.clone(),
-                            large: false,
+                            large: span.emoji_size == app_core::comments::EmoteSize::Large,
                         }
                     } else if let Some(action) = span.link.as_ref().and_then(|u| {
                         let search = match app_core::links::PageLink::from_url(u) {
@@ -535,7 +543,7 @@ fn model(post: &PostPreview, desktop: bool, show_more: bool, allow_web: bool) ->
         })
         .collect();
     card.original = post.original.as_ref().map(|p| {
-        let mut original = model(p, desktop, false, allow_web);
+        let mut original = model(p, experience, false, false);
         original.open = Some(Action::Open(Target::Reading(p.source)));
         original.more = None;
         original.detail = None;

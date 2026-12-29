@@ -128,6 +128,22 @@ pub(crate) fn history_page(
     cursor: Option<&catalog::Cursor>,
     previous: Option<Arc<HistoryPage>>,
 ) -> Result<Loaded, RequestError> {
+    history_page_with_mode(
+        app,
+        query,
+        cursor,
+        previous,
+        app_core::snapshots::SnapshotLoad::Open,
+    )
+}
+
+pub(crate) fn history_page_with_mode(
+    app: &Application,
+    query: &Query,
+    cursor: Option<&catalog::Cursor>,
+    previous: Option<Arc<HistoryPage>>,
+    mode: app_core::snapshots::SnapshotLoad,
+) -> Result<Loaded, RequestError> {
     let Query::History {
         merged,
         category,
@@ -174,6 +190,7 @@ pub(crate) fn history_page(
             .map_err(|_| RequestError::Retryable("无法读取本机观看记录".into()))?;
         Ok(filter_local(page, *category))
     };
+    let cloud_stale = std::cell::Cell::new(false);
     let cloud = |before: Option<&SourceCursor>| {
         let account = capture(app, Purpose::History)?;
         if account.uid != uid {
@@ -181,9 +198,16 @@ pub(crate) fn history_page(
         }
         let cookie = account.source.cookie.as_ref().ok_or_else(sign_in)?;
         let category = category.category();
-        let result =
+        let result = if before.is_none() {
+            app.library_first_page(List::History(category.as_ref()), keyword, cookie, uid, mode)
+                .map(|(page, is_stale)| {
+                    cloud_stale.set(is_stale);
+                    page
+                })
+        } else {
             app.library()
-                .content_list(List::History(category.as_ref()), keyword, before, cookie);
+                .content_list(List::History(category.as_ref()), keyword, before, cookie)
+        };
         check(app, Purpose::History, &account)?;
         result
     };
@@ -245,6 +269,7 @@ pub(crate) fn history_page(
     Ok(Loaded {
         identity: Some(identity),
         history: Some(Arc::new(state)),
+        stale: cloud_stale.get(),
         ..page.into()
     })
 }
@@ -265,6 +290,7 @@ mod tests {
             progress: None,
             duration: None,
             viewed_at: chrono::DateTime::from_timestamp(at, 0),
+            is_live: None,
             queueable: false,
         }
     }

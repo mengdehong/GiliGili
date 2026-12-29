@@ -532,6 +532,7 @@ mod tests {
                 progress,
                 duration: Some(Duration::from_secs(120)),
                 viewed_at: None,
+                is_live: None,
                 queueable: true,
             }],
             next: Some(Cursor::Page(std::num::NonZeroU32::new(2).unwrap())),

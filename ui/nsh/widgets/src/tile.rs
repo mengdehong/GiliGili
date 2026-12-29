@@ -80,12 +80,16 @@ impl RailStyle {
         self.title_size + 6.
     }
 
-    fn metadata_height(self) -> f32 {
+    pub fn title_height(self) -> f32 {
+        self.title_line() * self.title_lines as f32
+    }
+
+    pub fn metadata_height(self) -> f32 {
         (self.subtitle_size + 6.).max(22.)
     }
 
     pub fn caption_height(self) -> f32 {
-        self.title_line() * self.title_lines as f32 + self.metadata_height() + 2. * self.gap
+        self.title_height() + self.metadata_height() + 2. * self.gap
     }
 
     pub fn title(
@@ -122,19 +126,45 @@ impl RailStyle {
         [ink, muted]: [T; 2],
         details: Option<impl IntoElement>,
     ) -> View {
-        crate::MediaRail::tile(
-            self.gap,
-            cover,
-            self.title(title, ink)
-                .line_height(px(self.title_line()))
-                .h(px(self.title_line() * self.title_lines as f32)),
+        self.tile_with_caption_opacity(cover, title, subtitle, [ink, muted], details, None)
+    }
+
+    pub fn tile_with_caption_opacity<T: IntoReactive<AdaptiveColor>>(
+        self,
+        cover: impl IntoElement,
+        title: impl IntoReactive<SharedString>,
+        subtitle: impl IntoReactive<SharedString>,
+        [ink, muted]: [T; 2],
+        details: Option<impl IntoElement>,
+        caption_opacity: Option<AnimatedValue>,
+    ) -> View {
+        let title = self
+            .title(title, ink)
+            .line_height(px(self.title_line()))
+            .h(px(self.title_height()));
+        let metadata = view()
+            .h(px(self.metadata_height()))
+            .flex_row()
+            .gap(px(4.))
+            .items_center()
+            .child(self.subtitle(subtitle, muted).flex_1().min_w_0())
+            .children(details);
+        if let Some(opacity) = caption_opacity {
             view()
-                .h(px(self.metadata_height()))
-                .flex_row()
-                .gap(px(4.))
-                .items_center()
-                .child(self.subtitle(subtitle, muted).flex_1().min_w_0())
-                .children(details),
-        )
+                .role(AccessibilityRole::Button)
+                .flex_none()
+                .gap(px(self.gap))
+                .child(cover)
+                .child(
+                    view()
+                        .w_full()
+                        .gap(px(self.gap))
+                        .bind_opacity(&opacity)
+                        .child(title)
+                        .child(metadata),
+                )
+        } else {
+            crate::MediaRail::tile(self.gap, cover, title, metadata)
+        }
     }
 }

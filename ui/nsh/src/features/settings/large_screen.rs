@@ -55,18 +55,15 @@ impl Editor {
         if self.busy.get_untracked() {
             return;
         }
+        self.origins.with(Vec::clear);
+        self.show(cat);
+    }
+
+    pub(super) fn show(self, cat: Category) {
         self.restore.cancel();
         self.highlight.set(None);
-        if let Category::Detail(page) = cat {
-            self.origin.replace(
-                (self.category.get_untracked() == page.parent())
-                    .then(|| (page.parent(), self.offset.get())),
-            );
-        } else {
-            self.origin.replace(None);
-        }
         let page = cat.page();
-        if page.category() == Section::Viewing {
+        if self.shell.family != UiFamily::Phone && page.category() == Section::Viewing {
             self.viewing.replace(page);
         }
         if cat != Category::Detail(Detail::WebDav) {
@@ -128,7 +125,7 @@ impl Editor {
     }
 
     pub(super) fn section_tabs(self, section: Section) -> &'static [Page] {
-        if section == Section::System {
+        if section == Section::System || self.shell.family == UiFamily::Phone {
             &[]
         } else {
             section.tabs()

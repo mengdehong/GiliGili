@@ -326,7 +326,7 @@ pub struct Card {
     pub author: String,
     pub avatar: Option<String>,
     pub badges: Vec<String>,
-    pub level: Option<u32>,
+    pub level: Option<crate::space::Level>,
     pub medal: Option<(String, u32)>,
     pub author_liked: bool,
     pub meta: String,
@@ -335,6 +335,7 @@ pub struct Card {
     pub previews: Option<View>,
     pub thread_label: Option<String>,
     pub reply: bool,
+    pub replying: Option<Memo<bool>>,
     pub accessible_label: Option<String>,
     body: AnyElement,
     actions: Vec<(Action, String, bool)>,
@@ -357,6 +358,7 @@ impl Card {
             previews: None,
             thread_label: None,
             reply: false,
+            replying: None,
             accessible_label: None,
             actions: vec![],
         }
@@ -416,6 +418,7 @@ impl Card {
                     .object_fit(ResizeMode::Cover)
             }));
         if desktop || phone {
+            let replying = move || self.replying.is_some_and(|r| r.get());
             let mut row_actions = Vec::new();
             let mut more_action = false;
             let mut thread_action: Option<String> = None;
@@ -455,14 +458,7 @@ impl Card {
                             if prominent { ACCENT } else { MUTED },
                         ))
                 }))
-                .child(self.level.map(|level| {
-                    view()
-                        .px(px(4.))
-                        .py(px(1.))
-                        .rounded(px(radius::XS))
-                        .bg(HOVER)
-                        .child(label(format!("LV{level}"), 10.5, MUTED))
-                }))
+                .child(self.level.map(|level| level.view(10.5)))
                 .child(self.medal.map(|(name, level)| {
                     view()
                         .flex_row()
@@ -523,6 +519,12 @@ impl Card {
                 .items_center()
                 .when(more_action, |v| v.pr(px(more_size - 6.)))
                 .child(author_badges)
+                .child((!self.meta.is_empty()).then(|| {
+                    label(self.meta, if phone { 12. } else { 11.5 }, MUTED)
+                        .ml(px(5.))
+                        .max_w(relative(0.43))
+                        .number_of_lines(1)
+                }))
                 .child(more_button);
             let avatar_gap = px(if phone { 10. } else { 12. });
             let mut content = view()
@@ -534,7 +536,7 @@ impl Card {
                 .child(self.body)
                 .child(self.media);
             let inline_author_liked = desktop && self.author_liked;
-            if !row_actions.is_empty() || !self.meta.is_empty() || inline_author_liked {
+            if !row_actions.is_empty() || inline_author_liked {
                 let author_name = self.author.clone();
                 let ops = view()
                     .w_full()
@@ -549,14 +551,26 @@ impl Card {
                             Action::Reply => format!("回复 {author_name}"),
                             _ => title.to_owned(),
                         };
-                        let tint = if selected { ACCENT } else { MUTED };
+                        let highlighted = move || selected || (kind == Action::Reply && replying());
+                        let tint = move || {
+                            if highlighted() {
+                                ACCENT.rgba()
+                            } else {
+                                MUTED.rgba()
+                            }
+                        };
+                        let caption = if kind == Action::Reply {
+                            "回复".to_owned()
+                        } else {
+                            caption
+                        };
                         let first_like = kind == Action::Like;
                         let button = view()
                             .test_id(&format!("comment-{key}-{}", self.id))
                             .role(AccessibilityRole::Button)
                             .tooltip(crate::controls::icon_hint(title.clone()))
                             .label(title)
-                            .accessibility_state(move || selection(selected))
+                            .accessibility_state(move || selection(highlighted()))
                             .flex_row()
                             .items_center()
                             .when(phone && first_like, |v| {
@@ -574,7 +588,7 @@ impl Card {
                                 v.justify_start().pl_0().pr(px(6.)).h(px(24.))
                             })
                             .when(desktop && !first_like, |v| {
-                                v.justify_center().w(px(26.)).px_0().h(px(24.))
+                                v.justify_center().min_w(px(26.)).px_0().h(px(24.))
                             })
                             .gap(px(4.))
                             .hit_slop(EdgeInsets {
@@ -584,13 +598,12 @@ impl Card {
                                 right: px(2.),
                             })
                             .on_press(on(kind))
-                            .child(icon(glyph, if phone { 15.5 } else { 14.5 }, move || {
-                                tint.rgba()
-                            }))
-                            .child(
-                                (!caption.is_empty())
-                                    .then(|| label(caption, if phone { 12.5 } else { 12. }, tint)),
-                            );
+                            .child(icon(glyph, if phone { 15.5 } else { 14.5 }, tint))
+                            .child((!caption.is_empty()).then(|| {
+                                text(caption)
+                                    .text_size(px(if phone { 12.5 } else { 12. }))
+                                    .text_color(tint)
+                            }));
                         focus::focus_chrome(
                             button,
                             ctx,
@@ -606,12 +619,6 @@ impl Card {
                             .rounded(px(radius::XS))
                             .bg(HOVER)
                             .child(label("UP 主点赞", 11., MUTED))
-                    }))
-                    .child(view().flex_1().min_w_0())
-                    .child((!self.meta.is_empty()).then(|| {
-                        label(self.meta, if phone { 12. } else { 11.5 }, MUTED)
-                            .flex_none()
-                            .number_of_lines(1)
                     }));
                 content = content.child(ops);
             }
@@ -675,12 +682,10 @@ impl Card {
                         view()
                             .test_id(&format!("comment-previews-{}", self.id))
                             .w_full()
-                            .rounded(px(radius::MD))
-                            .bg(SURFACE)
-                            .border(move || px(1. / pixel_ratio().max(1.)))
+                            .border_l(px(2.))
                             .border_color(BORDER)
-                            .px(px(10.))
-                            .py(px(8.))
+                            .pl(px(10.))
+                            .py(px(2.))
                             .gap(px(4.))
                             .on_press(on(Action::Thread))
                             .child(previews)
@@ -712,7 +717,7 @@ impl Card {
                 })
                 .child(avatar)
                 .child(content);
-            return focus::focus_ring_only(item, ctx, focused, radius::SM);
+            return focus::focus_chrome(item, ctx, focused, replying, radius::SM);
         }
         let author = view()
             .flex_row()
@@ -738,6 +743,7 @@ impl Card {
                         if prominent { ACCENT } else { MUTED },
                     ))
             }))
+            .child(self.level.map(|level| level.view(scale.badge)))
             .child((phone && !self.meta.is_empty()).then(|| view().flex_1().min_w_0()))
             .child((!self.meta.is_empty()).then(|| label(self.meta, scale.meta, MUTED)));
         let head = view()

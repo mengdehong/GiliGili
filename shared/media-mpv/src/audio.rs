@@ -3,51 +3,87 @@ use std::time::{Duration, Instant};
 use libmpv2::Mpv;
 use media_core::playback::session::OutputGate;
 
+use super::diagnostics::MpvNode;
+
+const LEVEL_FILTER: &str =
+    "@gili-level:lavfi=[astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level]";
+
 #[derive(Default)]
 pub struct AudioMeter {
     pub(super) requested: bool,
+    attached: bool,
     next: Option<Instant>,
     level: f32,
 }
 
 impl AudioMeter {
-    pub(super) fn detach(&mut self, mpv: &Mpv) {
-        if self.next.take().is_some() {
+    fn remove_filter(&mut self, mpv: &Mpv) {
+        if self.attached {
             let _ = mpv.command("af", &["remove", "@gili-level"]);
+            self.attached = false;
         }
+    }
+
+    pub(super) fn detach(&mut self, mpv: &Mpv) {
+        self.remove_filter(mpv);
+        self.next = None;
         self.level = 0.;
         self.requested = false;
     }
 
     pub fn sample(&mut self, mpv: &Mpv, gate: &OutputGate, audible: bool) -> Option<Instant> {
         let requested = gate.levels_requested();
-        if self.requested != requested {
-            if !requested {
+        if !requested {
+            if self.requested || self.attached || self.next.is_some() || self.level != 0. {
                 self.detach(mpv);
+            }
+            return None;
+        }
+        let newly_requested = !self.requested;
+        self.requested = true;
+        if audible {
+            if !self.attached {
+                if mpv.command("af", &["add", LEVEL_FILTER]).is_ok() {
+                    self.attached = true;
+                    if self.next.is_none() {
+                        self.next = Some(Instant::now());
+                    }
+                } else {
+                    return None;
+                }
+            } else if self.next.is_none() {
+                self.next = Some(Instant::now());
+            }
+        } else {
+            self.remove_filter(mpv);
+            if self.level == 0. {
+                self.next = None;
+                if newly_requested {
+                    gate.publish_level(0.);
+                }
                 return None;
             }
-            self.requested = true;
-            const FILTER: &str = "@gili-level:lavfi=[astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level]";
-            if mpv.command("af", &["add", FILTER]).is_ok() {
+            if self.next.is_none() {
                 self.next = Some(Instant::now());
             }
         }
         let now = Instant::now();
         if now >= self.next? {
             let db = audible
-                .then(|| {
-                    mpv.get_property::<crate::diagnostics::MpvNode>("af-metadata/gili-level")
-                        .ok()
-                        .and_then(|meta| {
-                            meta.string(c"lavfi.astats.Overall.RMS_level")?.parse::<f32>().ok()
-                        })
-                })
+                .then(|| mpv.get_property::<MpvNode>("af-metadata/gili-level").ok())
                 .flatten()
+                .and_then(|metadata| {
+                    metadata.string(c"lavfi.astats.Overall.RMS_level")?.parse::<f32>().ok()
+                })
                 .filter(|v| v.is_finite())
                 .unwrap_or(-70.);
             self.smooth(db);
             gate.publish_level(self.level);
-            self.next = Some(now + Duration::from_millis(42));
+            self.next = if !audible && self.level == 0. {
+                None
+            } else {
+                Some(now + Duration::from_millis(42))
+            };
         }
         self.next
     }

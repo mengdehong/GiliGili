@@ -1,3 +1,6 @@
+pub mod brand;
+pub mod glyph;
+
 pub const CHEVRON_TURN_MS: u64 = 150;
 pub const CONFIRM_POP_UP_MS: u64 = 65;
 pub const CONFIRM_POP_SETTLE_MS: u64 = 85;
@@ -11,6 +14,14 @@ pub const TOGGLE_PULSE_PEAK_SCALE: f32 = 1.05;
 
 pub const REJECT_SHAKE_MS: u64 = 180;
 pub const REJECT_SHAKE_PX: f32 = 2.5;
+
+pub const COVER_REVEAL_MAX_WAIT_MS: u64 = 32;
+pub const COVER_REVEAL_ROW_DELAY_MS: u64 = 12;
+pub const COVER_REVEAL_COLUMN_DELAY_MS: u64 = 6;
+pub const COVER_REVEAL_ENTRANCE_MS: u64 = 140;
+pub const COVER_REVEAL_QUICK_FADE_MS: u64 = 80;
+pub const COVER_REVEAL_INITIAL_SCALE: f32 = 0.985;
+pub const COVER_REVEAL_INITIAL_TEXT: f32 = 0.45;
 
 pub fn ease_out_cubic(t: f32) -> f32 {
     let inv = 1. - t.clamp(0., 1.);

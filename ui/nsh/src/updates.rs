@@ -507,8 +507,23 @@ impl Shell {
             }
         });
         if self.auto_update_check && self.preferences.with_untracked(|p| p.auto_check_updates) {
-            self.start_update_check();
+            self.schedule_startup_update_check();
         }
+    }
+
+    fn schedule_startup_update_check(self) {
+        let updates = self.updates;
+        updates.task.start(async move {
+            next_frame().await;
+            if !self.preferences.with_untracked(|p| p.auto_check_updates)
+                || !updates.state.with(|state| matches!(state, State::Idle))
+            {
+                return;
+            }
+            let generation = updates.bump_generation();
+            updates.set_state(State::Checking);
+            self.finish_update_check(generation).await;
+        });
     }
 
     pub(crate) fn start_update_check(self) {
@@ -523,26 +538,30 @@ impl Shell {
         }
         let generation = self.updates.bump_generation();
         self.updates.set_state(State::Checking);
+        self.updates.task.start(async move {
+            self.finish_update_check(generation).await;
+        });
+    }
+
+    async fn finish_update_check(self, generation: u64) {
         let client = self.client.get();
         let channel = self.preferences.with_untracked(|p| p.update_channel);
         let device = self.ui_ctx.get_untracked().device;
         let (platform, package) = update_target(device, self.app_update);
         let updates = self.updates;
-        updates.task.start(async move {
-            let result = client
-                .check_update(VERSION.to_owned(), platform, channel, package)
-                .await;
-            if !updates.is_generation(generation) {
-                return;
-            }
-            match result {
-                Ok(check) => updates.set_state(State::Checked {
-                    result: CheckOutcome::from_check(check),
-                    at: Local::now(),
-                }),
-                Err(detail) => updates.record_failure("检查更新失败", detail, Retry::Check),
-            }
-        });
+        let result = client
+            .check_update(VERSION.to_owned(), platform, channel, package)
+            .await;
+        if !updates.is_generation(generation) {
+            return;
+        }
+        match result {
+            Ok(check) => updates.set_state(State::Checked {
+                result: CheckOutcome::from_check(check),
+                at: Local::now(),
+            }),
+            Err(detail) => updates.record_failure("检查更新失败", detail, Retry::Check),
+        }
     }
 
     pub(crate) fn start_update_download(self) {

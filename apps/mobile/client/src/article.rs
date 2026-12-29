@@ -2,7 +2,7 @@
 //! bounded paragraphs on the worker. No HTML or arbitrary URL reaches a webview.
 pub mod export;
 mod post;
-pub use post::PostCache;
+pub use post::{PostCache, document as document_for_post};
 pub(crate) use post::{social_card, video_card};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -193,8 +193,20 @@ pub struct Body {
     pub headings: Vec<(usize, String)>,
 }
 
+#[derive(Clone, Debug)]
+pub struct RepostMeta {
+    pub source: Source,
+    pub author: Option<Person>,
+    pub published: Option<String>,
+    pub title: String,
+    pub topic: Option<app_core::dynamics::Topic>,
+}
+
 pub enum Block {
-    Repost(Vec<Block>),
+    Repost {
+        meta: RepostMeta,
+        blocks: Vec<Block>,
+    },
     Tag(String),
     Paragraph(TextKind, Vec<Run>),
     Image(usize),
@@ -202,6 +214,8 @@ pub enum Block {
     Media {
         reference: usize,
         cover: Option<String>,
+        badge: Option<String>,
+        meta: Option<String>,
     },
     Rule,
 }
@@ -217,6 +231,7 @@ pub use crate::rich::Picture as Image;
 pub enum Link {
     Target(Target),
     Search(String),
+    Web(String),
 }
 
 pub struct Reference {
@@ -322,6 +337,13 @@ fn link(span: &mut ArticleSpan) -> Option<Link> {
     if let Some(PageLink::Search(term)) = PageLink::from_url(&url) {
         return Some(Link::Search(term));
     }
+    if matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+    {
+        return Some(Link::Web(url.into()));
+    }
     None
 }
 
@@ -392,7 +414,7 @@ impl Body {
                 .emoji
                 .as_deref()
                 .filter(|_| span.text.len() <= 256)
-                .and_then(image_source);
+                .and_then(crate::rich::emote_source);
             if span.emoji.is_some() {
                 span.link = None;
                 if count + span.text.chars().count() > CHARS_PER_BLOCK {
@@ -495,13 +517,29 @@ mod tests {
     }
 
     #[test]
-    fn external_links_are_plain_text_and_images_obey_the_hdslb_boundary() {
+    fn external_links_keep_safe_web_urls_and_images_obey_the_hdslb_boundary() {
         let mut span = ArticleSpan {
-            text: "test".into(),
+            text: "网页链接".into(),
             link: Some("https://example.org/p".parse().unwrap()),
             ..ArticleSpan::default()
         };
-        assert!(link(&mut span).is_none() && span.link.is_none());
+        assert_eq!(
+            link(&mut span),
+            Some(Link::Web("https://example.org/p".into()))
+        );
+        assert!(span.link.is_none());
+        let mut unsafe_span = ArticleSpan {
+            text: "bad".into(),
+            link: Some("https://user@example.org/p".parse().unwrap()),
+            ..ArticleSpan::default()
+        };
+        assert!(link(&mut unsafe_span).is_none());
+        let mut file_span = ArticleSpan {
+            text: "file".into(),
+            link: Some("file:///private".parse().unwrap()),
+            ..ArticleSpan::default()
+        };
+        assert!(link(&mut file_span).is_none());
         let mut search = ArticleSpan {
             text: "#鸣潮#".into(),
             link: Some(PageLink::search_url("鸣潮")),

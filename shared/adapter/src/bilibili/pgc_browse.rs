@@ -125,7 +125,7 @@ impl SeasonDirectory for Api {
         cookie: &HeaderValue,
         status: Option<FollowStatus>,
     ) -> Result<FollowPage, RequestError> {
-        const PAGE_SIZE: u64 = 20;
+        const PAGE_SIZE: u64 = 30;
         let query = [
             ("vmid", uid.to_string()),
             ("type", follow_type(kind).to_owned()),
@@ -137,12 +137,14 @@ impl SeasonDirectory for Api {
             .get_envelope("/x/space/bangumi/follow/list", SITE, query, Some(cookie))?
             .into_data()?;
         let items = response.list.unwrap_or_default();
+        let page_size = response.ps.filter(|&ps| ps > 0).unwrap_or(PAGE_SIZE);
         let has_next = !items.is_empty()
-            && response.total.map_or(items.len() >= PAGE_SIZE as usize, |total| {
-                page.saturating_mul(PAGE_SIZE) < total
+            && response.total.map_or(items.len() as u64 >= page_size, |total| {
+                page.saturating_mul(page_size) < total
             });
         Ok(FollowPage {
             has_next,
+            total: response.total,
             items: items
                 .into_iter()
                 .map(|item| item.into_follow(status))
@@ -300,6 +302,7 @@ impl IndexItem {
 #[derive(Deserialize)]
 struct FollowResponse {
     list: Option<Vec<FollowItem>>,
+    ps: Option<u64>,
     total: Option<u64>,
 }
 

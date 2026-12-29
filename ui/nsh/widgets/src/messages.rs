@@ -322,7 +322,7 @@ pub fn composer(
                 .justify_center()
                 .rounded(px(radius::SM))
                 .disabled(move || !ready())
-                .bg(move || if ready() { ACCENT } else { HOVER }.rgba())
+                .bg(move || if ready() { ACCENT_FILL } else { HOVER }.rgba())
                 .on_press(move || {
                     if ready() {
                         submit()

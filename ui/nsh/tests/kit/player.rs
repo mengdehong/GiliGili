@@ -89,3 +89,64 @@ fn overlay_tracks_the_trigger_across_resize_and_keeps_drag_in_the_slider() -> Re
     assert!(ui.screen().id("id:options").is_err());
     Ok(())
 }
+
+#[component]
+fn LevelFixture() -> impl IntoElement {
+    let light = signal(true);
+    view()
+        .w_full()
+        .h(move || px((window().width.0 * 9. / 16.).min(window().height.0)))
+        .child(
+            view()
+                .test_id("stage")
+                .size_full()
+                .on_press(move || light.set(!light.get_untracked())),
+        )
+        .child(dynamic(move || {
+            let brightness = light.get();
+            ui_nsh_widgets::player::touch_level_indicator(
+                brightness,
+                "提示",
+                move || if brightness { 65 } else { 100 },
+                || false,
+            )
+        }))
+}
+
+#[test]
+fn touch_levels_stay_centered_across_rotation_and_resize() -> Result<(), String> {
+    let bar = |ui: &Headless| -> Result<_, String> {
+        let screen = ui.screen();
+        let style = screen
+            .view_style("id:player-level")?
+            .ok_or("indicator style")?;
+        assert!(style.background_color.is_none());
+        assert!((style.opacity - 0.8).abs() < 0.01);
+        Ok(screen.layout("id:player-level")?.ok_or("indicator")?.bounds)
+    };
+    for os in [Os::Android, Os::Ios] {
+        let mut cfg = EngineConfig::new(windowed_root::<LevelFixture>());
+        cfg.environment.os = os;
+        cfg.viewport = Size::new(px(320.), px(640.));
+        let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+        ui.first_render()?;
+        for (width, height) in [(320., 640.), (800., 440.), (800., 1280.), (1280., 800.)] {
+            ui.set_viewport(Size::new(px(width), px(height)))?;
+            let stage = ui.screen().layout("id:stage")?.ok_or("stage")?.bounds;
+            let level = bar(&ui)?;
+            assert!(
+                (level.origin.x.0 + level.size.width.0 / 2. - stage.size.width.0 / 2.).abs() < 1.
+            );
+            assert!(
+                (level.origin.y.0 + level.size.height.0 / 2. - stage.size.height.0 / 2.).abs() < 1.
+            );
+            assert!(level.size.width.0 > 160. && level.size.height.0 < 44.);
+            assert!(ui.shows("65%"));
+            ui.press("id:stage")?;
+            assert!(ui.shows("100%"));
+            assert_eq!(bar(&ui)?, level);
+            ui.press("id:stage")?;
+        }
+    }
+    Ok(())
+}

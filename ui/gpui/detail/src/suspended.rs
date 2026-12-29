@@ -44,10 +44,8 @@ impl DetailView {
         self.danmaku.clear_overlay(cx);
         self.frame.update(cx, |frame, cx| frame.clear(Some(window), cx));
         self.watch.flush(cx);
-        if let Some(position) = position
-            && let Some(error) = self.save_position(position, cx)
-        {
-            eprintln!("{error}");
+        if let Some(position) = position {
+            self.save_position(position, cx);
         }
         true
     }

@@ -5,7 +5,7 @@ mod panels;
 use ui_core::network::{Priority, ReadExecutor};
 use std::{
     cell::{Cell, OnceCell},
-    collections::BTreeMap,
+    collections::HashSet,
     num::{NonZeroU32, NonZeroU64},
     rc::Rc,
     time::Duration,
@@ -53,7 +53,7 @@ pub(super) fn related_videos(
     bvid: &Bvid,
     identity: ui_core::feed::BrowseIdentity,
     filters: &Filters,
-    local: &BTreeMap<NonZeroU64, String>,
+    local: &HashSet<NonZeroU64>,
 ) -> Result<Vec<VideoCard>, RequestError> {
     Ok(identity
         .reader(api)?

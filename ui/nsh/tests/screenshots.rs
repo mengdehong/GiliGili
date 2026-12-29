@@ -15,7 +15,9 @@ fn screenshot_launch_opens_requested_settings_surface() -> Result<(), &'static s
         serde_json::from_str(include_str!("../../../scripts/mobile/screenshot-ids.json"))
             .map_err(|_| "invalid registry")?;
     for (width, height, id, target) in [
-        (412, 892, "P005", "id:settings-subtitles"),
+        (412, 892, "P003", "id:settings-subtitles"),
+        (412, 892, "P004", "id:danmaku-preview"),
+        (412, 892, "P005", "id:caption-preview"),
         (412, 892, "P007", "id:settings-proxy"),
         (1280, 800, "P008", "id:keys-help"),
         (412, 892, "P009", "id:cache-settings"),

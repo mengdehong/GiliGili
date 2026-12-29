@@ -263,9 +263,7 @@ impl Player {
             if !submit {
                 timer(Duration::from_millis(125)).await;
             }
-            let result = client
-                .read(Priority::Interactive, move |_| Ok(doc.search(&term)))
-                .await;
+            let result = client.read_local(move |_| Ok(doc.search(&term))).await;
             reader.pending.set(false);
             let Ok(rows) = result else {
                 reader.results.set(Some(Arc::from([])));

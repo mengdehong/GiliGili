@@ -5,6 +5,7 @@ use std::{
     num::NonZeroU64,
     ops::Range,
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use app_core::{
@@ -31,6 +32,7 @@ const ADMITTED_PER_SECOND: usize = 8;
 const MAX_REGULAR: usize = 800;
 const MAX_ADVANCED: usize = 256;
 
+#[derive(Clone)]
 struct Chunk {
     data: Arc<[Danmaku]>,
     range: Range<usize>,
@@ -268,6 +270,7 @@ impl Style {
     }
 }
 
+#[derive(Clone)]
 pub struct Window {
     start_ms: u64,
     end_ms: u64,
@@ -315,25 +318,6 @@ impl Window {
             chunks: Vec::new(),
             owner: None,
             recalled: HashSet::new(),
-        }
-    }
-
-    pub fn with_recalled(&self, id: NonZeroU64) -> Self {
-        let mut recalled = self.recalled.clone();
-        recalled.insert(id);
-        Self {
-            start_ms: self.start_ms,
-            end_ms: self.end_ms,
-            chunks: self
-                .chunks
-                .iter()
-                .map(|c| Chunk {
-                    data: c.data.clone(),
-                    range: c.range.clone(),
-                })
-                .collect(),
-            owner: self.owner,
-            recalled,
         }
     }
 
@@ -437,6 +421,8 @@ impl Window {
 }
 
 enum Origin {
+    #[cfg(feature = "test-fixtures")]
+    Fixture(Arc<[Danmaku]>),
     Network {
         bvid: Bvid,
         cid: NonZeroU64,
@@ -448,36 +434,80 @@ enum Origin {
     },
 }
 
-pub struct OverlayLoader {
-    origin: Origin,
-    segments: VecDeque<(u64, Arc<[Danmaku]>)>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WindowRequest {
+    Cached,
+    Playing,
+    Refresh,
+}
+
+const SEGMENT_MS: u64 = 360_000;
+const REFRESH_INTERVAL: Duration = Duration::from_secs(90);
+
+struct CachedSegment {
+    index: u64,
+    checked: Instant,
+    items: Arc<[Danmaku]>,
+}
+
+#[derive(Default)]
+struct SegmentCache(VecDeque<CachedSegment>);
+
+impl SegmentCache {
+    fn read(
+        &mut self,
+        index: u64,
+        request: WindowRequest,
+        now: Instant,
+        fetch: impl FnOnce() -> Result<Option<Segment>, String>,
+    ) -> Result<Arc<[Danmaku]>, String> {
+        let cached = self.0.iter_mut().find(|entry| entry.index == index);
+        if let Some(entry) = cached {
+            if request == WindowRequest::Cached
+                || (request == WindowRequest::Playing
+                    && now.duration_since(entry.checked) < REFRESH_INTERVAL)
+            {
+                return Ok(entry.items.clone());
+            }
+            entry.checked = now;
+            match fetch() {
+                Ok(Some(segment)) => entry.items = normalize_online(segment, index),
+                Ok(None) => {}
+                Err(error) if request == WindowRequest::Refresh => return Err(error),
+                Err(_) => log::warn!("danmaku refresh failed for segment {index}, using cache"),
+            }
+            return Ok(entry.items.clone());
+        }
+        let items = fetch()?
+            .map(|segment| normalize_online(segment, index))
+            .unwrap_or_default();
+        if self.0.len() == 2 {
+            self.0.pop_front();
+        }
+        self.0.push_back(CachedSegment {
+            index,
+            checked: now,
+            items: items.clone(),
+        });
+        Ok(items)
+    }
+}
+
+fn normalize_online(segment: Segment, index: u64) -> Arc<[Danmaku]> {
+    normalize(
+        segment,
+        Some(index),
+        (SEGMENT_MS / 1000) as usize * CANDIDATES_PER_SECOND,
+    )
+}
+
+#[derive(Default, Clone)]
+pub struct OverlayEdits {
     sent: Vec<Danmaku>,
     recalled: HashSet<NonZeroU64>,
 }
 
-impl OverlayLoader {
-    pub fn new(bvid: Bvid, cid: NonZeroU64) -> Self {
-        Self {
-            origin: Origin::Network { bvid, cid },
-            segments: VecDeque::new(),
-            sent: Vec::new(),
-            recalled: HashSet::new(),
-        }
-    }
-
-    pub fn local(queue: crate::downloads::Downloads, local: &crate::catalog::Local) -> Self {
-        Self {
-            origin: Origin::Offline {
-                queue,
-                key: local.key.clone(),
-                comments: None,
-            },
-            segments: VecDeque::new(),
-            sent: Vec::new(),
-            recalled: HashSet::new(),
-        }
-    }
-
+impl OverlayEdits {
     pub fn recall(&mut self, id: NonZeroU64) {
         self.recalled.insert(id);
         self.sent.retain(|row| row.id != id);
@@ -491,9 +521,58 @@ impl OverlayLoader {
         }
     }
 
-    pub fn window(&mut self, app: &Application, position_ms: u64) -> Result<Window, String> {
+    pub fn apply(&self, window: &Arc<Window>) -> Arc<Window> {
+        if self.sent.is_empty() && self.recalled.is_empty() {
+            return window.clone();
+        }
+        let mut updated = window.as_ref().clone();
+        updated.recalled.clone_from(&self.recalled);
+        if !self.sent.is_empty() {
+            extend_window(&mut updated, &self.sent.clone().into());
+        }
+        Arc::new(updated)
+    }
+}
+
+pub struct OverlayLoader {
+    origin: Origin,
+    segments: SegmentCache,
+}
+
+impl OverlayLoader {
+    #[cfg(feature = "test-fixtures")]
+    pub fn fixture(text: &str) -> Self {
+        Self {
+            origin: Origin::Fixture(Arc::from([fixture_row(1, 1000, text)])),
+            segments: SegmentCache::default(),
+        }
+    }
+
+    pub fn new(bvid: Bvid, cid: NonZeroU64) -> Self {
+        Self {
+            origin: Origin::Network { bvid, cid },
+            segments: SegmentCache::default(),
+        }
+    }
+
+    pub fn local(queue: crate::downloads::Downloads, local: &crate::catalog::Local) -> Self {
+        Self {
+            origin: Origin::Offline {
+                queue,
+                key: local.key.clone(),
+                comments: None,
+            },
+            segments: SegmentCache::default(),
+        }
+    }
+
+    pub fn window(
+        &mut self,
+        app: &Application,
+        position_ms: u64,
+        request: WindowRequest,
+    ) -> Result<Window, String> {
         let mut timeline = Window::at(position_ms);
-        timeline.recalled = self.recalled.clone();
         if let Some(Identity::Saved(id)) = app
             .accounts()
             .ok()
@@ -502,6 +581,11 @@ impl OverlayLoader {
             timeline.owner = Some(id);
         }
         let (bvid, cid) = match &mut self.origin {
+            #[cfg(feature = "test-fixtures")]
+            Origin::Fixture(rows) => {
+                extend_window(&mut timeline, rows);
+                return Ok(timeline);
+            }
             Origin::Offline {
                 queue,
                 key,
@@ -519,34 +603,26 @@ impl OverlayLoader {
             }
             Origin::Network { bvid, cid, .. } => (bvid, *cid),
         };
-        let first = timeline.start_ms.saturating_sub(5000) / 360_000 + 1;
-        let last = (timeline.end_ms - 1) / 360_000 + 1;
+        let first = timeline.start_ms.saturating_sub(5000) / SEGMENT_MS + 1;
+        let current = position_ms / SEGMENT_MS + 1;
+        let last = (timeline.end_ms - 1) / SEGMENT_MS + 1;
         for index in first..=last {
-            if let Some((_, items)) = self.segments.iter().find(|(cached, _)| *cached == index) {
-                extend_window(&mut timeline, items);
-                continue;
-            }
-            let account = app.playback_account().map_err(|e| e.to_string())?;
-            let result = app
-                .danmaku()
-                .danmaku_segment(bvid, cid, index, account.cookie.as_ref());
-            let items = match result {
-                Ok(Some(segment)) => normalize(segment, Some(index), 360 * CANDIDATES_PER_SECOND),
-                Ok(None) => Arc::from([]),
-                Err(_) if !timeline.chunks.is_empty() => {
-                    continue;
-                }
-                Err(error) => return Err(error.to_string()),
+            let policy = if index == current {
+                request
+            } else {
+                WindowRequest::Cached
             };
-            extend_window(&mut timeline, &items);
-            if self.segments.len() == 2 {
-                self.segments.pop_front();
+            let result = self.segments.read(index, policy, Instant::now(), || {
+                let account = app.playback_account().map_err(|e| e.to_string())?;
+                app.danmaku()
+                    .danmaku_segment(bvid, cid, index, account.cookie.as_ref())
+                    .map_err(|e| e.to_string())
+            });
+            match result {
+                Ok(items) => extend_window(&mut timeline, &items),
+                Err(error) if index == current => return Err(error),
+                Err(_) => log::warn!("adjacent danmaku segment {index} unavailable"),
             }
-            self.segments.push_back((index, items));
-        }
-        if !self.sent.is_empty() {
-            let sent: Arc<[Danmaku]> = self.sent.clone().into();
-            extend_window(&mut timeline, &sent);
         }
         Ok(timeline)
     }
@@ -573,7 +649,7 @@ fn normalize(mut segment: Segment, index: Option<u64>, limit: usize) -> Arc<[Dan
                 return false;
             }
             let second = row.position.as_secs();
-            if index.is_some_and(|n| second / 360 + 1 != n) {
+            if index.is_some_and(|n| second / (SEGMENT_MS / 1000) + 1 != n) {
                 return false;
             }
             if second != bucket {
@@ -707,28 +783,31 @@ impl Window {
     }
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
+fn fixture_row(id: u64, ms: u64, text: &str) -> Danmaku {
+    Danmaku {
+        id: NonZeroU64::new(id).unwrap_or(NonZeroU64::MIN),
+        position: Duration::from_millis(ms),
+        mode: Mode::Scroll,
+        font_size: None,
+        color: 0xffffff,
+        colorful: false,
+        likes: 0,
+        user_hash: None,
+        text: text.into(),
+        advanced: None,
+        picture: None,
+        weight: 1,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::comments::{Control, Rule};
-    use std::time::Duration;
 
-    fn row(id: u64, ms: u64, text: &str) -> Danmaku {
-        Danmaku {
-            id: NonZeroU64::new(id).unwrap(),
-            position: Duration::from_millis(ms),
-            mode: Mode::Scroll,
-            font_size: None,
-            color: 0xffffff,
-            colorful: false,
-            likes: 0,
-            user_hash: None,
-            text: text.into(),
-            advanced: None,
-            picture: None,
-            weight: 1,
-        }
-    }
+    use super::fixture_row as row;
+
     fn rows(items: Vec<Danmaku>, segment: u64) -> Arc<[Danmaku]> {
         normalize(
             Segment {
@@ -738,6 +817,78 @@ mod tests {
             Some(segment),
             360 * CANDIDATES_PER_SECOND,
         )
+    }
+
+    #[test]
+    fn danmaku_refresh_bypasses_fresh_cache_and_playback_rechecks_only_when_due() {
+        use WindowRequest::*;
+        let mut cache = SegmentCache::default();
+        let now = Instant::now();
+        let fetch = |id| {
+            Ok(Some(Segment {
+                comments: vec![row(id, 1, "new")],
+                closed: false,
+            }))
+        };
+        let first = cache.read(1, Playing, now, || Ok(None)).unwrap();
+        assert!(first.is_empty());
+        let fresh = cache.read(1, Refresh, now, || fetch(1)).unwrap();
+        assert_eq!(fresh[0].id.get(), 1);
+        let due = now + REFRESH_INTERVAL;
+        for (mode, at) in [(Playing, now + Duration::from_secs(45)), (Cached, due)] {
+            let kept = cache.read(1, mode, at, || fetch(2)).unwrap();
+            assert!(Arc::ptr_eq(&fresh, &kept));
+        }
+        let replaced = cache.read(1, Playing, due, || fetch(3)).unwrap();
+        assert_eq!(replaced[0].id.get(), 3);
+        let unchanged = cache.read(1, Refresh, due, || Ok(None)).unwrap();
+        assert!(Arc::ptr_eq(&replaced, &unchanged));
+        assert!(
+            cache
+                .read(1, Refresh, due, || Err("timeout".into()))
+                .is_err()
+        );
+        let retry = due + REFRESH_INTERVAL;
+        let stale = cache
+            .read(1, Playing, retry, || Err("timeout".into()))
+            .unwrap();
+        assert!(Arc::ptr_eq(&replaced, &stale));
+        let held = cache.read(1, Playing, retry, || fetch(4)).unwrap();
+        assert!(Arc::ptr_eq(&replaced, &held));
+        let empty = cache
+            .read(1, Refresh, retry, || {
+                Ok(Some(Segment {
+                    comments: vec![],
+                    closed: false,
+                }))
+            })
+            .unwrap();
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn danmaku_refresh_merges_local_sends_once_and_keeps_recalls_hidden() {
+        let mut edits = OverlayEdits::default();
+        let sent = row(1, 100, "sent");
+        edits.record_sent(sent.clone());
+        let mut window = Window::at(100);
+        let display = |edits: &OverlayEdits, window: &Window| {
+            edits.apply(&Arc::new(window.clone())).display_comments(
+                &Comments::default(),
+                None,
+                true,
+            )
+        };
+        assert_eq!(display(&edits, &window).len(), 1);
+        extend_window(
+            &mut window,
+            &rows(vec![sent.clone(), row(2, 120, "other")], 1),
+        );
+        assert_eq!(display(&edits, &window).len(), 2);
+        edits.recall(sent.id);
+        let comments = display(&edits, &window);
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].text, "other");
     }
 
     #[test]

@@ -55,6 +55,7 @@ fn followed_page(data: &Value, offset: Option<&str>) -> Result<Page<FollowedAuth
                 Some(FollowedAuthor {
                     person: person(item)?,
                     has_update: flag(&item["has_update"]),
+                    room: None,
                 })
             })
             .collect(),

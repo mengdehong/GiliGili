@@ -20,7 +20,11 @@ pub(crate) enum Swipe {
 }
 
 impl Swipe {
-    fn from_pan(event: &PanEvent) -> Option<Self> {
+    pub(crate) fn from_pan(event: &PanEvent) -> Option<Self> {
+        Self::from_drag(event, SWIPE_DISTANCE_DP)
+    }
+
+    pub(crate) fn from_drag(event: &PanEvent, distance: f32) -> Option<Self> {
         let x = event.translation.x.0;
         let y = event.translation.y.0;
         if event.cancelled || x.abs() < SWIPE_DIRECTION_RATIO * y.abs() {
@@ -29,7 +33,7 @@ impl Swipe {
         let flick = x.abs() >= SWIPE_FLICK_DISTANCE_DP
             && event.velocity_x * x > 0.
             && event.velocity_x.abs() >= SWIPE_FLICK_VELOCITY_DP_PER_SEC;
-        if !flick && x.abs() < SWIPE_DISTANCE_DP {
+        if !flick && x.abs() < distance {
             return None;
         }
         Some(if x < 0. { Self::Next } else { Self::Previous })
@@ -65,34 +69,12 @@ pub(crate) fn swipe_from(
     if input.ui_ctx.get_untracked().is_tv() {
         return view();
     }
-    swipe_surface(
-        view().pan_activation(PanActivation::horizontal(
+    let start = stored(None);
+    view()
+        .pan_activation(PanActivation::horizontal(
             px(SWIPE_ACTIVATION_X_DP),
             px(SWIPE_ACTIVATION_Y_DP),
-        )),
-        input,
-        on_swipe,
-    )
-}
-
-pub(crate) fn swipe_over_scroll(
-    input: impl Into<super::InputContext>,
-    on_swipe: impl Fn(Swipe, f32) + 'static,
-) -> View {
-    swipe_surface(
-        view().pan_values(Some(&animated_value(0.)), None),
-        input.into(),
-        on_swipe,
-    )
-}
-
-fn swipe_surface(
-    surface: View,
-    input: super::InputContext,
-    on_swipe: impl Fn(Swipe, f32) + 'static,
-) -> View {
-    let start = stored(None);
-    surface
+        ))
         .on_touch(move |event: &TouchEvent| {
             if event.phase == TouchPhase::Cancel || event.points.len() != 1 {
                 start.replace(None);

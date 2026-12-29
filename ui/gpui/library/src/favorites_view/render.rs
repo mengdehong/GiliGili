@@ -750,7 +750,7 @@ impl FavoritesView {
         }
         let owner = cx.weak_entity();
         match data.next() {
-            Append::Ready(_) if self.work.is_some() => body,
+            Append::Ready(_) if self.work.is_some() || self.data.is_refreshing() => body,
             Append::Ready(number) => {
                 let number = *number;
                 ui::page::on_list_near_bottom(
@@ -787,6 +787,7 @@ impl FavoritesView {
 
 impl Render for FavoritesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.apply_pending_folder();
         if std::mem::take(&mut self.reset_input) {
             self.input.update(cx, |input, cx| {
                 input.set_value("", window, cx);

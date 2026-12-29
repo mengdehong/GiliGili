@@ -23,18 +23,24 @@ fn phone_settings_align_compact_rows_inline_hold_and_speed_grid() -> Result<(), 
 
     ui.wait_for("id:settings-viewing")?;
     ui.press("id:settings-viewing")?;
-    ui.wait_for("id:settings-cat-0")?;
     ui.wait_for("id:settings-hold-option-0")?;
-
-    let sub0 = ui
-        .screen()
-        .layout("id:settings-cat-0")?
-        .ok_or("missing playback subtab")?;
-    let sub1 = ui
-        .screen()
-        .layout("id:settings-cat-2")?
-        .ok_or("missing danmaku subtab")?;
-    assert!((sub0.bounds.size.width.0 - sub1.bounds.size.width.0).abs() < 2.);
+    for id in [
+        "settings-cat-0",
+        "settings-cat-2",
+        "settings-cat-3",
+        "settings-pause-disconnect",
+        "settings-quality",
+    ] {
+        assert!(ui.screen().id(&format!("id:{id}")).is_err(), "{id}");
+    }
+    for id in [
+        "settings-autoplay",
+        "settings-danmaku",
+        "settings-subtitles",
+        "settings-player",
+    ] {
+        ui.wait_for(&format!("id:{id}"))?;
+    }
 
     assert!(
         ui.screen()
@@ -65,7 +71,7 @@ fn phone_settings_align_compact_rows_inline_hold_and_speed_grid() -> Result<(), 
         hold_row.bounds.size.height.0
     );
 
-    ui.press("id:settings-engine")?;
+    ui.press("id:settings-player")?;
     ui.wait_for("id:settings-codec")?;
     let codec_row = ui
         .screen()
@@ -101,6 +107,7 @@ fn phone_settings_align_compact_rows_inline_hold_and_speed_grid() -> Result<(), 
             && s.matches("id:settings-rate >> text:2×").unwrap_or(false)
     })?;
 
+    ui.press("id:settings-rate")?;
     ui.press("id:settings-rates")?;
     ui.wait_for("id:rate-option-grid")?;
     let mut rows = Vec::new();
@@ -129,15 +136,21 @@ fn phone_settings_align_compact_rows_inline_hold_and_speed_grid() -> Result<(), 
     ui.press("id:rate-option-5")?;
     ui.press("id:rates-save")?;
     ui.wait_for("id:settings-rate >> text:1×")?;
-    ui.wait_for("id:settings-rates >> text:6 档")?;
-    ui.press("id:settings-rates")?;
+    ui.press("id:settings-search")?;
+    ui.type_text("id:settings-query", "自定义倍速")?;
+    ui.press("id:find-settings-rates")?;
     ui.wait_for("id:rates-reset")?;
     ui.press("id:rates-reset")?;
     wait_selected(&mut ui, "id:rate-option-5")?;
     ui.press("id:rates-save")?;
-    ui.wait_for("id:settings-rates >> text:7 档")?;
+    ui.wait_until("restored rate list saved", Duration::from_secs(4), |s| {
+        s.id("id:rates-save").is_err() && s.id("id:settings-rate").is_ok()
+    })?;
+    ui.press("id:settings-rate")?;
+    ui.wait_for("id:setting-choice-6 >> text:3×")?;
+    ui.back()?;
 
-    ui.press("id:settings-cat-2")?;
+    ui.press("id:settings-danmaku-options")?;
     ui.wait_for("id:settings-dm-opacity")?;
     let opacity_row = ui
         .screen()

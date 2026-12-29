@@ -1,4 +1,5 @@
 use super::*;
+use crate::icons::IconMotion;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonVariant {
@@ -11,6 +12,41 @@ pub enum ButtonVariant {
 }
 
 impl Control {
+    pub(crate) fn with_icon(
+        &self,
+        target: View,
+        source: &'static str,
+        scale: f32,
+        ink: impl Fn() -> Rgba + Clone + 'static,
+    ) -> View {
+        let motion = IconMotion::new();
+        motion
+            .attach_icon(
+                target,
+                source,
+                self.bind(|s| s.enabled() && s.style().layout != ControlLayout::Tv),
+            )
+            .child(dynamic(self.bind(move |s| {
+                motion.icon(source, s.style().scale.icon * scale, false, ink.clone())
+            })))
+    }
+
+    pub(crate) fn check_mark(
+        &self,
+        size: impl Fn(&dyn ControlState) -> f32 + Copy + 'static,
+    ) -> View {
+        view()
+            .flex_none()
+            .size(self.bind(move |s| px(size(s))))
+            .pointer_events(PointerEvents::None)
+            .opacity(self.bind(|s| if s.active() { 1_f32 } else { 0. }))
+            .transition_opacity()
+            .duration(tokens::motion::FEEDBACK_MS)
+            .child(dynamic(self.bind(move |s| {
+                icon(tokens::icons::DONE, size(s), || tokens::ACCENT.rgba())
+            })))
+    }
+
     fn action(&self, press: Listener<PressEvent>) -> View {
         view()
             .flex_none()
@@ -28,7 +64,7 @@ impl Control {
     }
 }
 
-const CHECK_PADDING: f32 = tokens::space::SM;
+const CHECK_PADDING: f32 = 6.;
 const CHECK_ICON: f32 = 12.;
 const CHECK_GAP: f32 = 3.;
 
@@ -36,11 +72,7 @@ fn check_width(ctx: impl ControlContext, caption: &str) -> f32 {
     let style = ctx.controls();
     let size = style.typography.label * font_scale();
     let text = measure_text(&format!("500 {size}px sans-serif"), caption).0;
-    let inset = if style.layout == ControlLayout::Desktop {
-        CHECK_ICON + CHECK_GAP + 12.
-    } else {
-        2. * CHECK_PADDING
-    };
+    let inset = CHECK_ICON + CHECK_GAP + 2. * CHECK_PADDING;
     (text + inset + 2. * focus_border_width(ctx))
         .ceil()
         .max(48.)
@@ -76,16 +108,10 @@ pub fn check_button(
     press: impl Fn() + 'static,
 ) -> View {
     let state = Control::new(ctx, move || enabled() && focused(), checked, enabled);
-    let desktop = ctx.get_untracked().controls().layout == ControlLayout::Desktop;
-    check_button_inner(&state, caption, desktop, state.press(press))
+    check_button_inner(&state, caption, state.press(press))
 }
 
-fn check_button_inner(
-    state: &Control,
-    caption: &'static str,
-    desktop: bool,
-    press: Listener<PressEvent>,
-) -> View {
+fn check_button_inner(state: &Control, caption: &'static str, press: Listener<PressEvent>) -> View {
     let ink = state.bind(|s| {
         if s.active() {
             tokens::ACCENT.rgba()
@@ -102,30 +128,33 @@ fn check_button_inner(
         .h(px(30.))
         .px(px(CHECK_PADDING))
         .hit_slop(state.bind(|s| touch_insets(s.style(), 30., Some(4.))))
-        .when(desktop, |button| {
-            let tint = ink.clone();
-            button.px(px(6.)).gap(px(CHECK_GAP)).child(
-                view()
-                    .size(px(CHECK_ICON))
-                    .child(when(state.bind(|s| s.active()), move || {
-                        icon(tokens::icons::DONE, CHECK_ICON, tint.clone())
-                    })),
-            )
-        })
+        .gap(px(CHECK_GAP))
         .child(
             text(caption)
                 .text_size(state.bind(|s| px(s.style().typography.label)))
                 .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(1)
                 .text_color(ink),
-        );
+        )
+        .child(state.check_mark(|_| CHECK_ICON));
     state
         .chrome(base, tokens::radius::SM.into_reactive())
+        .border_color(state.bind(|s| {
+            if s.ring() {
+                tokens::FOCUS_RING.rgba()
+            } else if s.active() {
+                tokens::transparent()
+            } else {
+                tokens::BORDER.rgba()
+            }
+        }))
         .bg(state.bind(|s| {
             if s.active() {
                 tokens::active_fill_rgba()
+            } else if s.ring() {
+                tokens::FOCUS_SURFACE.rgba()
             } else {
-                tokens::INK.rgba().opacity(0.05)
+                tokens::transparent()
             }
         }))
 }
@@ -192,6 +221,7 @@ pub(crate) fn render_icon_button_outer(
         })
         .rgba()
     });
+    let motion = IconMotion::new();
     let plate = view()
         .pointer_events(PointerEvents::None)
         .items_center()
@@ -230,11 +260,14 @@ pub(crate) fn render_icon_button_outer(
                 }
             }))
         })
-        .child(dynamic(
-            state.bind(move |s| icon(glyph, icon_size(s.style()), ink.clone())),
-        ));
-    state
-        .action(state.press(press))
+        .map(crate::focus::feedback)
+        .child(dynamic(state.bind(move |s| {
+            motion.icon(glyph, icon_size(s.style()), false, ink.clone())
+        })));
+    motion
+        .attach_icon(state.action(state.press(press)), glyph, move || {
+            enabled() && ctx.get().controls().layout != ControlLayout::Tv
+        })
         .group()
         .size(state.bind(move |s| px(outer(s.style()))))
         .hit_slop(state.bind(move |s| {
@@ -301,15 +334,17 @@ fn icon_button_inner(
         })
         .rgba()
     });
-    state
-        .action(press)
+    let motion = IconMotion::new();
+    let run = state.bind(|s| s.enabled() && s.style().layout != ControlLayout::Tv);
+    motion
+        .attach_icon(state.action(press), glyph, run)
         .size(state.bind(move |s| px(side(s))))
         .hit_slop(state.bind(move |s| touch_insets(s.style(), side(s), None)))
         .label(name)
         .tooltip(icon_hint(name))
         .child(dynamic(state.bind(move |s| {
             let size = size.map_or_else(|| s.style().scale.icon, |value| value * 0.5);
-            icon(glyph, size, ink.clone())
+            motion.icon(glyph, size, false, ink.clone())
         })))
 }
 
@@ -381,10 +416,9 @@ fn button_inner(
         .gap(px(tokens::space::SM))
         .hit_slop(state.bind(|s| phone_hit_slop(s.style())))
         .label(caption.clone())
-        .children(glyph.map(|source| {
-            let ink = ink.clone();
-            dynamic(state.bind(move |s| icon(source, s.style().scale.icon * 0.82, ink.clone())))
-        }))
+        .when_some(glyph, |v, source| {
+            state.with_icon(v, source, 0.82, ink.clone())
+        })
         .child(
             text(caption)
                 .text_size(state.bind(|s| px(s.style().typography.label)))
@@ -418,7 +452,7 @@ fn button_inner(
         }))
         .bg(state.bind(move |s| {
             if primary {
-                tokens::ACCENT.rgba()
+                tokens::ACCENT_FILL.rgba()
             } else if s.active() {
                 tokens::active_fill_rgba()
             } else if s.ring() {
@@ -440,7 +474,16 @@ fn button_inner(
                 }
             }))
         })
-        .active(|s| s.opacity(0.76))
+        .active(|s| {
+            if primary {
+                s.bg(tokens::ACCENT_ACTIVE)
+            } else if variant == ButtonVariant::Destructive {
+                s.bg(tokens::status::DANGER_TINT)
+            } else {
+                s.bg(tokens::PRESSED)
+            }
+        })
+        .map(crate::focus::feedback)
 }
 
 pub fn pill_button(
@@ -484,12 +527,8 @@ pub fn action_pill(
 }
 
 pub fn icon_hint(name: impl IntoReactive<SharedString>) -> View {
-    view()
-        .bg(tokens::POPOVER)
+    crate::sheet::popover_surface(view())
         .px(px(tokens::space::SM))
         .py(px(tokens::space::XS))
-        .rounded(px(tokens::radius::SM))
-        .border_1()
-        .border_color(tokens::hairline)
         .child(text(name).text_size(px(13.)).text_color(tokens::INK))
 }

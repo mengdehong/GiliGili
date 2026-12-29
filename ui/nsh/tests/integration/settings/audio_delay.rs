@@ -83,8 +83,8 @@ fn settings_audio_delay_persists_across_tv_tablet_and_phone() -> Result<(), Stri
         phone.press("id:nav-mine")?;
         phone.wait_for("id:mine-settings")?;
         phone.press("id:mine-settings")?;
-        phone.wait_for("id:settings-interaction")?;
-        phone.press("id:settings-interaction")?;
+        phone.wait_for("id:settings-player")?;
+        phone.press("id:settings-player")?;
         phone.wait_for("id:settings-audio-delay")?;
         assert!(phone.shows("+100 ms"));
         phone.press("id:settings-audio-delay-decrease")?;

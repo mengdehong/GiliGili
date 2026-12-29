@@ -1,7 +1,218 @@
+use std::time::{Duration, Instant};
+
 use super::*;
-use crate::kit::focus::focus_chrome;
+use crate::{kit::focus::focus_chrome, layouts::detail::StageHeightMode};
 use actions::{Button, Panel};
 use widgets::{statistics_with_online, title_row};
+
+const STAGE_SCROLL_COLLAPSE_THRESHOLD: f32 = 48.;
+const STAGE_SCROLL_EXPAND_TOP: f32 = 4.;
+const STAGE_SCROLL_COOLDOWN: Duration = Duration::from_millis(260);
+const STAGE_DRAG_RATIO: f32 = 0.32;
+const STAGE_FLICK_VELOCITY: f32 = 450.;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum StagePreference {
+    #[default]
+    Auto,
+    Pinned(StageHeightMode),
+}
+
+pub(super) fn resolve_stage_mode(
+    tab: Tab,
+    in_replies: bool,
+    about_scrolled: bool,
+    preference: StagePreference,
+) -> StageHeightMode {
+    if in_replies {
+        return StageHeightMode::Compact;
+    }
+    if let StagePreference::Pinned(mode) = preference {
+        return mode;
+    }
+    match tab {
+        Tab::About => {
+            if about_scrolled {
+                StageHeightMode::Compact
+            } else {
+                StageHeightMode::Expanded
+            }
+        }
+        _ => StageHeightMode::Compact,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PhoneStage {
+    preference: Signal<StagePreference>,
+    about_scrolled: Signal<bool>,
+    about_dragging: Stored<bool>,
+    comments_start: Stored<Option<f32>>,
+    changed_at: Stored<Option<Instant>>,
+    preview: Signal<Option<f32>>,
+    dragging: Stored<Option<(f32, f64)>>,
+    anim: Task,
+}
+
+impl PhoneStage {
+    pub(super) fn new() -> Self {
+        Self {
+            preference: signal(StagePreference::Auto),
+            about_scrolled: signal(false),
+            about_dragging: stored(false),
+            comments_start: stored(None),
+            changed_at: stored(None),
+            preview: signal(None),
+            dragging: stored(None),
+            anim: Task::new(),
+        }
+    }
+
+    pub(super) fn preview_height(self) -> Option<f32> {
+        self.preview.get()
+    }
+
+    pub(super) fn resolve(self, tab: Tab, in_replies: bool) -> StageHeightMode {
+        resolve_stage_mode(
+            tab,
+            in_replies,
+            self.about_scrolled.get(),
+            self.preference.get(),
+        )
+    }
+
+    pub(super) fn cancel_resize(self) {
+        self.anim.cancel();
+        self.preview.set(None);
+        self.dragging.replace(None);
+        self.comments_start.replace(None);
+    }
+
+    pub(super) fn clear_pin(self) {
+        self.cancel_resize();
+        self.preference.set(StagePreference::Auto);
+        self.changed_at.replace(Some(Instant::now()));
+    }
+
+    pub(super) fn reset_for_tab(self) {
+        self.clear_pin();
+        self.about_scrolled.set(false);
+        self.about_dragging.replace(false);
+    }
+
+    fn pin(self, mode: StageHeightMode) {
+        self.cancel_resize();
+        self.preference.set(StagePreference::Pinned(mode));
+        self.changed_at.replace(Some(Instant::now()));
+    }
+
+    fn settle(self, from: f32, to: f32) {
+        if reduce_motion() || (from - to).abs() < 1. {
+            self.preview.set(None);
+            return;
+        }
+        self.preview.set(Some(from));
+        self.anim.start(async move {
+            let start = next_frame().await;
+            loop {
+                let t = next_frame().await.duration_since(start).as_secs_f32() / 0.18;
+                if t >= 1. {
+                    self.preview.set(None);
+                    break;
+                }
+                self.preview.set(Some(to + (from - to) * (1. - t).powi(3)));
+            }
+        });
+    }
+
+    fn toggle(self, current: StageHeightMode) {
+        self.pin(match current {
+            StageHeightMode::Expanded => StageHeightMode::Compact,
+            StageHeightMode::Compact => StageHeightMode::Expanded,
+        });
+    }
+
+    fn on_about_drag_start(self) {
+        self.about_dragging.replace(true);
+    }
+
+    fn on_about_scroll(self, event: &ScrollEvent, bounds: Option<(f32, f32)>, usable_h: f32) {
+        let Some((_, compact_h)) = bounds else {
+            return;
+        };
+        if self.preference.get_untracked() != StagePreference::Auto {
+            return;
+        }
+        let y = event.offset.y.0;
+        if !self.about_scrolled.get_untracked() {
+            let compact_panel_h = (usable_h - compact_h).max(1.);
+            if self.about_dragging.get()
+                && y > STAGE_SCROLL_COLLAPSE_THRESHOLD
+                && event.content_size.height.0 > compact_panel_h + STAGE_SCROLL_COLLAPSE_THRESHOLD
+            {
+                self.about_scrolled.set(true);
+                self.changed_at.replace(Some(Instant::now()));
+            }
+        } else {
+            let cooled = self
+                .changed_at
+                .get()
+                .is_none_or(|t| t.elapsed() >= STAGE_SCROLL_COOLDOWN);
+            if y <= STAGE_SCROLL_EXPAND_TOP && cooled {
+                self.about_scrolled.set(false);
+                self.changed_at.replace(Some(Instant::now()));
+            }
+        }
+    }
+
+    fn drag(self, event: &ResponderEvent, (expanded, compact): (f32, f32)) {
+        if let Some((start, _)) = self.dragging.get() {
+            self.dragging.replace(Some((start, event.timestamp)));
+            self.preview.set(Some(
+                (start + event.gesture.delta.y.0).clamp(compact, expanded),
+            ));
+        }
+    }
+
+    fn release(
+        self,
+        mode: StageHeightMode,
+        (expanded, compact): (f32, f32),
+        event: &ResponderEvent,
+        policy: crate::policy::UiContext,
+    ) {
+        let Some((_, last_move)) = self.dragging.replace(None) else {
+            return;
+        };
+        let velocity = if event.timestamp - last_move >= nsh_core::input::VELOCITY_WINDOW {
+            0.
+        } else {
+            event.gesture.vy
+        };
+        let Some(height) = self.preview.get_untracked() else {
+            return;
+        };
+        let threshold = (expanded - compact) * STAGE_DRAG_RATIO;
+        let expand = match mode {
+            StageHeightMode::Expanded => {
+                expanded - height <= threshold && velocity >= -STAGE_FLICK_VELOCITY
+            }
+            StageHeightMode::Compact => {
+                height - compact > threshold || velocity > STAGE_FLICK_VELOCITY
+            }
+        };
+        let target = if expand {
+            StageHeightMode::Expanded
+        } else {
+            StageHeightMode::Compact
+        };
+        if mode != target {
+            crate::kit::trigger_haptic(policy, Haptic::Selection);
+            self.pin(target);
+        }
+        self.settle(height, if expand { expanded } else { compact });
+    }
+}
 
 pub(super) const TABS: [Tab; 2] = [Tab::About, Tab::Comments];
 
@@ -36,6 +247,7 @@ fn hairline() -> View {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Item {
+    StageToggle,
     Author,
     Button(Button),
     Title,
@@ -44,6 +256,122 @@ pub(super) enum Item {
 }
 
 impl Details {
+    pub(super) fn phone_stage_bounds(self) -> Option<(f32, f32)> {
+        if self.shell.family != UiFamily::Phone
+            || self.player_fills_window()
+            || self.player.showing_story()
+            || self.player.audio_only()
+            || self.shell.in_pip.get()
+        {
+            return None;
+        }
+        let policy = self.shell.policy();
+        if keyboard_height().0 > policy.safe_area.bottom {
+            return None;
+        }
+        Layout::phone_stage_bounds(policy, self.player.inline_aspect())
+    }
+
+    pub(super) fn phone_stage_mode(self) -> StageHeightMode {
+        if self.phone_stage_bounds().is_none() {
+            return StageHeightMode::Expanded;
+        }
+        self.phone_stage
+            .resolve(self.tab.get(), self.discussion.in_replies())
+    }
+
+    fn resize_bounds(self) -> Option<(f32, f32)> {
+        if self.discussion.in_replies() || self.modal_open() {
+            return None;
+        }
+        self.phone_stage_bounds()
+    }
+
+    pub(super) fn phone_comment_list(self, list: List) -> View {
+        if self.shell.family != UiFamily::Phone {
+            return self.discussion.wrap_pull_refresh(list);
+        }
+        let stage = self.phone_stage;
+        let list = list
+            .on_scroll_drag_start(move |offset: &Point<Points>| {
+                self.shell.note_touch_input();
+                stage.comments_start.replace(Some(offset.y.0.max(0.)));
+            })
+            .on_scroll_drag_end(move |_: &Point<Points>| {
+                stage.comments_start.replace(None);
+            })
+            .on_scroll(move |event: &ScrollEvent| {
+                if let Some(start) = stage.comments_start.get()
+                    && event.offset.y.0 > STAGE_SCROLL_EXPAND_TOP
+                    && (event.offset.y.0 - start).abs() > STAGE_SCROLL_COLLAPSE_THRESHOLD
+                    && let Some((_, compact)) = untracked(|| self.resize_bounds())
+                    && untracked(|| self.phone_stage_mode()) == StageHeightMode::Expanded
+                {
+                    let from = self.inline.get_untracked().player_h;
+                    stage.clear_pin();
+                    stage.settle(from, compact);
+                }
+            });
+        self.discussion.wrap_pull(
+            list,
+            move || {
+                (self.resize_bounds().is_some()
+                    && self.phone_stage_mode() == StageHeightMode::Compact)
+                    .then_some("下拉刷新评论并展开视频")
+            },
+            move || {
+                if let Some((expanded, _)) = untracked(|| self.resize_bounds()) {
+                    let from = self.inline.get_untracked().player_h;
+                    stage.pin(StageHeightMode::Expanded);
+                    stage.settle(from, expanded);
+                }
+            },
+        )
+    }
+
+    fn stage_handle(self) -> View {
+        let ctx = self.shell.ui_ctx;
+        let focused = move || self.phone_focused(Item::StageToggle);
+        let compact = move || self.phone_stage_mode() == StageHeightMode::Compact;
+        let base = view()
+            .test_id("detail-stage-handle")
+            .w_full()
+            .h(px(16.))
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .bg(tokens::BG)
+            .border_t(move || px(1. / pixel_ratio().max(1.)))
+            .border_color(tokens::hairline)
+            .role(AccessibilityRole::Button)
+            .label(move || {
+                if compact() {
+                    "展开视频画面"
+                } else {
+                    "收起视频画面"
+                }
+            })
+            .accessibility_state(move || AccessibilityState {
+                expanded: Some(!compact()),
+                ..Default::default()
+            })
+            .active(|s| s.opacity(0.68))
+            .on_press(move || {
+                self.shell.note_touch_input();
+                crate::kit::trigger_haptic(self.shell.policy_untracked(), Haptic::Selection);
+                self.phone_stage
+                    .toggle(untracked(|| self.phone_stage_mode()));
+            })
+            .child(
+                view()
+                    .w(px(32.))
+                    .h(px(3.5))
+                    .rounded(px(2.))
+                    .bg(move || tokens::MUTED.rgba().opacity(0.38)),
+            );
+        focus_ring_only(base, ctx, focused, tokens::radius::XS)
+    }
+
     pub(super) fn phone_tabs(self) -> View {
         const TABS_WIDTH: f32 = 104.;
         let ctx = self.shell.ui_ctx;
@@ -58,10 +386,23 @@ impl Details {
             .flex_row()
             .flex_wrap()
             .items_center()
-            .min_h(px(48.))
+            .min_h(move || {
+                px(if self.phone_stage_bounds().is_some() {
+                    44.
+                } else {
+                    48.
+                })
+            })
             .flex_none()
             .px(px(12.))
-            .py(px(6.))
+            .pt(move || {
+                px(if self.phone_stage_bounds().is_some() {
+                    2.
+                } else {
+                    6.
+                })
+            })
+            .pb(px(6.))
             .gap(px(6.))
             .border_b(move || px(1. / pixel_ratio().max(1.)))
             .border_color(tokens::hairline)
@@ -242,6 +583,9 @@ impl Details {
     fn overview_items(self, panel: Panel) -> Vec<Item> {
         let data = self.data.get();
         let mut items = Vec::new();
+        if self.phone_stage_bounds().is_some() {
+            items.push(Item::StageToggle);
+        }
         let has_creator_row = data.series().is_none()
             && (self.author().is_some() || !data.video.owner.trim().is_empty());
         if let Some(series) = data.series().filter(|_| !data.is_course()) {
@@ -294,6 +638,10 @@ impl Details {
 
     fn activate_phone(self, panel: Panel, item: Item) {
         match item {
+            Item::StageToggle => {
+                self.phone_stage
+                    .toggle(untracked(|| self.phone_stage_mode()));
+            }
             Item::Author => self.open_author(),
             Item::Button(Button::Share) if self.tablet_upload() => panel.share(self),
             Item::Button(button) => panel.tap(self, button),
@@ -353,7 +701,8 @@ impl Details {
                     self.focus.set(Focus::Phone(item));
                     let offset = if matches!(
                         item,
-                        Item::Title
+                        Item::StageToggle
+                            | Item::Title
                             | Item::Author
                             | Item::Button(
                                 Button::Follow | Button::More | Button::Subscribe | Button::Reviews,
@@ -399,8 +748,18 @@ impl Details {
         .estimated_item_size(px(100.))
         .on_scroll(move |event: &ScrollEvent| {
             self.scroll.replace(*event);
+            if self.shell.family == UiFamily::Phone && !wide {
+                let bounds = untracked(|| self.phone_stage_bounds());
+                let usable_h = self.inline.get_untracked().h;
+                self.phone_stage.on_about_scroll(event, bounds, usable_h);
+            }
         })
-        .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
+        .on_scroll_drag_start(move |_: &Point<Points>| {
+            self.shell.note_touch_input();
+            if self.shell.family == UiFamily::Phone && !wide {
+                self.phone_stage.on_about_drag_start();
+            }
+        })
         .header(
             view()
                 .w_full()
@@ -919,8 +1278,45 @@ impl Details {
             )
     }
 
+    pub(super) fn portrait_actions(self) -> View {
+        use crate::kit::player_chrome::{HudAction, hud_action, hud_icon_button};
+        let ctx = self.shell.ui_ctx;
+        let mut row = view().flex_row().flex_none().items_center();
+        if let Some(panel) = self.workspace.phone() {
+            for button in [Button::Like, Button::Coin, Button::Favorite] {
+                let (_, label, _) = button.info();
+                let active = move || panel.active(button);
+                let action = hud_action(
+                    ctx,
+                    move || HudAction::new(button.glyph(active()), label),
+                    || false,
+                    active,
+                    move || panel.tap(self, button),
+                );
+                row = row.child(self.reaction_hold(action, panel, button));
+            }
+        }
+        row.child(when(
+            move || self.comments_enabled() && self.tabs.get().contains(&Tab::Comments),
+            move || {
+                hud_icon_button(
+                    ctx,
+                    COMMENT,
+                    "评论",
+                    || false,
+                    || false,
+                    move || {
+                        self.switch(Tab::Comments);
+                        self.player.show_details(true);
+                    },
+                )
+                .test_id("portrait-comments")
+            },
+        ))
+    }
+
     fn action_button(self, panel: Panel, button: Button) -> View {
-        widgets::reaction(
+        let action = widgets::reaction(
             self.shell.ui_ctx,
             button,
             move || self.phone_focused(Item::Button(button)),
@@ -934,32 +1330,40 @@ impl Details {
             },
             self.tablet_upload(),
         )
+        .when(button == Button::Coin, |v| {
+            v.element_ref(&panel.coin_anchor())
+        })
         .on_press(move || {
             self.shell.note_touch_input();
             self.activate_phone(panel, Item::Button(button))
-        })
-        .when(button == Button::Like, |v| {
-            let pending = stored(None);
-            widgets::hold_to_triple(
-                v,
-                || tokens::ACCENT.rgba(),
-                move || {
-                    self.shell.note_touch_input();
-                    let next = panel.prepare_triple(self);
-                    let ok = next.is_some();
-                    pending.replace(next);
-                    ok
-                },
-                move || {
-                    if let Some(status) = pending.replace(None) {
-                        panel.submit_triple(self, status);
-                    }
-                },
-            )
-        })
-        .when(button == Button::Favorite, |v| {
-            v.on_long_press(move || panel.manage_folders(self))
-        })
+        });
+        self.reaction_hold(action, panel, button)
+    }
+
+    fn reaction_hold(self, action: View, panel: Panel, button: Button) -> View {
+        action
+            .when(button == Button::Like, |v| {
+                let pending = stored(None);
+                widgets::hold_to_triple(
+                    v,
+                    || tokens::ACCENT.rgba(),
+                    move || {
+                        self.shell.note_touch_input();
+                        let next = panel.prepare_triple(self);
+                        let ok = next.is_some();
+                        pending.replace(next);
+                        ok
+                    },
+                    move || {
+                        if let Some(status) = pending.replace(None) {
+                            panel.submit_triple(self, status);
+                        }
+                    },
+                )
+            })
+            .when(button == Button::Favorite, |v| {
+                v.on_long_press(move || panel.manage_folders(self))
+            })
     }
 
     fn phone_related(self, panel: Panel, at: Position) -> View {
@@ -990,7 +1394,7 @@ impl Details {
 
 impl Details {
     pub(super) fn phone_workspace(self, panel: Option<Panel>) -> View {
-        let tabs = if panel.is_some() {
+        let header = if panel.is_some() {
             view().flex_none().child(
                 when(
                     move || matches!(self.tab.get(), Tab::About | Tab::Comments),
@@ -1031,6 +1435,86 @@ impl Details {
         } else {
             self.detail_tabs()
         };
+        let stage = self.phone_stage;
+        let tabs = view()
+            .flex_none()
+            .flex_col()
+            .claim_touches(
+                TouchClaim::on_pan(PanActivation::vertical(px(8.), px(12.))).ask(
+                    move |request: &ClaimRequest| {
+                        if untracked(|| self.player.detail_fraction()) > 0. {
+                            request.claim();
+                            return;
+                        }
+                        if untracked(|| self.resize_bounds()).is_some() {
+                            let start = self.inline.get_untracked().player_h
+                                + request.event.gesture.delta.y.0;
+                            stage
+                                .dragging
+                                .replace(Some((start, request.event.timestamp)));
+                            request.claim();
+                        }
+                    },
+                ),
+            )
+            .on_responder_grant(move |_: &ResponderEvent| {
+                self.shell.note_touch_input();
+                stage.anim.cancel();
+            })
+            .on_responder_move(move |e: &ResponderEvent| {
+                if untracked(|| self.player.portrait_fullscreen()) {
+                    self.player.drag_details(1., e.gesture.delta.y.0);
+                } else if let Some(bounds) = untracked(|| self.resize_bounds()) {
+                    stage.drag(e, bounds);
+                }
+            })
+            .on_responder_release(move |e: &ResponderEvent| {
+                if untracked(|| self.player.portrait_fullscreen()) {
+                    self.player.finish_details(false);
+                } else if let Some(bounds) = untracked(|| self.resize_bounds()) {
+                    stage.release(
+                        untracked(|| self.phone_stage_mode()),
+                        bounds,
+                        e,
+                        self.shell.policy_untracked(),
+                    );
+                } else {
+                    stage.cancel_resize();
+                }
+            })
+            .on_responder_terminate(move |_: &ResponderEvent| {
+                if untracked(|| self.player.portrait_fullscreen()) {
+                    self.player.finish_details(true);
+                } else {
+                    stage.cancel_resize();
+                }
+            })
+            .child(when(
+                move || self.player.detail_fraction() > 0.,
+                move || {
+                    view()
+                        .w_full()
+                        .h(px(24.))
+                        .items_center()
+                        .justify_center()
+                        .role(AccessibilityRole::Button)
+                        .label("收起详情")
+                        .test_id("portrait-expand")
+                        .on_press(move || self.player.show_details(false))
+                        .child(
+                            view()
+                                .w(px(40.))
+                                .h(px(4.))
+                                .rounded_full()
+                                .bg(tokens::BORDER),
+                        )
+                },
+            ))
+            .child(when(
+                move || self.phone_stage_bounds().is_some() && !self.discussion.in_replies(),
+                move || self.stage_handle(),
+            ))
+            .child(header);
         self.inspector(
             tabs,
             self.browser_body(
@@ -1047,7 +1531,7 @@ impl Details {
                 },
             ),
             when(
-                move || !self.player_fills_window(),
+                move || !self.inspector_hidden(),
                 move || {
                     self.discussion
                         .phone_replies(self.panel, move || self.action_login())
@@ -1060,11 +1544,20 @@ impl Details {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        num::{NonZeroU32, NonZeroU64},
+        rc::Rc,
+        sync::Arc,
+        time::Duration,
+    };
+
     use super::*;
-    use app_core::video::VideoStats;
+    use app_core::{VideoDetail, VideoPart, links::Bvid, video::VideoStats};
+    use mobile_client::catalog::Detail;
     use nsh_core::platform::Os;
     use nsh_engine::EngineConfig;
-    use nsh_testing::{Headless, windowed_root};
+    use nsh_testing::{DragOptions, Headless, windowed_root};
+    use serde_json::json;
 
     #[component]
     fn TitleFixture() -> impl IntoElement {
@@ -1082,6 +1575,484 @@ mod tests {
                 )
                 .test_id("long"),
             )
+    }
+
+    #[component]
+    fn PortraitStageFixture() -> impl IntoElement {
+        crate::with_shell(|shell| {
+            shell
+                .preferences
+                .update(|prefs| prefs.apply_layout(Default::default()));
+            let nav = Navigation::new();
+            let bvid = match Bvid::parse("BV1et411b73Z") {
+                Some(v) => v,
+                None => unreachable!(),
+            };
+            let video = VideoDetail {
+                bvid,
+                aid: NonZeroU64::new(1001),
+                title: "竖屏测试视频".into(),
+                owner: "测试UP主".into(),
+                owner_id: Some(NonZeroU64::MIN),
+                owner_avatar: None,
+                published_at: None,
+                stats: Some(VideoStats {
+                    views: Some(25_000),
+                    danmaku: Some(120),
+                    likes: Some(320),
+                    replies: Some(45),
+                    coins: Some(18),
+                    favorites: Some(64),
+                    shares: Some(9),
+                }),
+                staff: vec![],
+                supporter: Default::default(),
+                warning: None,
+                description: "测试竖屏视频简介".into(),
+                cover: None,
+                collection: None,
+                interactive: false,
+                redirected_episode: None,
+                parts: vec![
+                    VideoPart {
+                        number: NonZeroU32::MIN,
+                        cid: NonZeroU64::new(7001).unwrap_or(NonZeroU64::MIN),
+                        title: "第一话".into(),
+                        duration: Some(Duration::from_secs(120)),
+                    },
+                    VideoPart {
+                        number: NonZeroU32::new(2).unwrap_or(NonZeroU32::MIN),
+                        cid: NonZeroU64::new(7002).unwrap_or(NonZeroU64::MIN),
+                        title: "第二话".into(),
+                        duration: Some(Duration::from_secs(140)),
+                    },
+                ],
+                playback: Ok(()),
+            };
+            let detail = Arc::new(Detail::upload_fixture(video));
+            nav.start(Target::Online(detail.requested.clone()));
+            let grid_link: GridLink = stored(Rc::new(|_, _| {}));
+            let d = Details::new(
+                shell,
+                detail,
+                nav,
+                grid_link,
+                None,
+                None,
+                LaunchMode::Fresh {
+                    start_audio: false,
+                    follow: None,
+                    watch_later: false,
+                },
+            );
+            if let Some(panel) = d.workspace.actions() {
+                panel.set_guest_for_test();
+            }
+            d.discussion.test_fill_comments(12);
+            on_host_event("test.active", move |_| {
+                d.player.set_active_for_test();
+            });
+            let refreshed = signal(false);
+            effect(move || {
+                if d.discussion.is_refreshing() {
+                    refreshed.set(true);
+                }
+            });
+            d.render().bind_test_id(move || {
+                if refreshed.get() {
+                    "portrait-refreshed"
+                } else {
+                    "portrait-initial"
+                }
+            })
+        })
+    }
+
+    fn start_portrait_phone() -> Result<(mobile_client::IsolatedProcessGuard, Headless), String> {
+        start_phone(Os::Android)
+    }
+
+    fn start_phone(os: Os) -> Result<(mobile_client::IsolatedProcessGuard, Headless), String> {
+        let private = crate::fixture_root();
+
+        let root = windowed_root::<PortraitStageFixture>().capabilities_json(
+            r#"{"clipboard":true,"picker":true,"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.rotate","giligili.canRotate","giligili.pipMode","giligili.multiWindow","giligili.secure","test.active"]}"#,
+        );
+        let mut cfg = EngineConfig::new(root);
+        cfg.clock = nsh_engine::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        cfg.environment.os = os;
+        cfg.environment.clipboard_write_result = true;
+        cfg.viewport = Size {
+            width: px(390.),
+            height: px(750.),
+        };
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
+        cfg.host
+            .send(
+                "giligili.environment",
+                json!({
+                    "tv": false,
+                    "smallest_width_dp": 390,
+                    "can_rotate": true,
+                    "online_audio": true,
+                    "offline": true,
+                    "pip": false,
+                    "secure_storage": true,
+                    "clipboard": true,
+                    "offline_replay":true, "files": private.files(),
+                    "cache": private.cache()
+                }),
+            )
+            .map_err(|e| e.to_string())?;
+        cfg.host
+            .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
+        cfg.host
+            .handle("giligili.fullscreen", |call| call.resolve(Value::Null));
+        cfg.host
+            .handle("giligili.rotate", |call| call.resolve(json!(false)));
+        cfg.host
+            .handle("giligili.secure", |call| call.resolve(json!(true)));
+        let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+        ui.first_render().map_err(|e| e.to_string())?;
+        ui.wait_for("id:detail-player-surface")
+            .map_err(|e| e.to_string())?;
+        ui.send_host_event("test.active", Value::Null)
+            .map_err(|e| e.to_string())?;
+        Ok((private, ui))
+    }
+
+    fn node_height(ui: &Headless, id: &str) -> Result<f32, String> {
+        Ok(ui
+            .screen()
+            .layout(id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("missing layout for {id}"))?
+            .bounds
+            .size
+            .height
+            .0)
+    }
+
+    fn emit_video_size(ui: &mut Headless, width: u32, height: u32) -> Result<(), String> {
+        ui.native_event(
+            "id:native-player",
+            "status",
+            json!({
+                "id": 1,
+                "phase": "ready",
+                "foreground": true,
+                "firstFrame": true,
+                "positionMs": 5000,
+                "durationMs": 120000,
+                "width": width,
+                "height": height,
+                "pixelRatio": 1.0
+            }),
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn portrait_menu_preserves_fitting_video_and_releases_space_for_tall_video()
+    -> Result<(), String> {
+        let (_private, mut ui) = start_portrait_phone()?;
+        ui.set_viewport(Size::new(px(390.), px(844.)))?;
+        emit_video_size(&mut ui, 1080, 1920)?;
+        ui.wait(Duration::from_millis(350))?;
+        let full = node_height(&ui, "id:native-player")?;
+        assert!(full >= 390. * 16. / 9.);
+        ui.press("id:player-stage")?;
+        ui.wait(Duration::from_millis(350))?;
+        assert_eq!(node_height(&ui, "id:native-player")?, full);
+        emit_video_size(&mut ui, 1080, 2400)?;
+        ui.wait(Duration::from_millis(350))?;
+        assert_eq!(node_height(&ui, "id:native-player")?, 844.);
+        ui.press("id:player-stage")?;
+        ui.wait(Duration::from_millis(350))?;
+        assert_eq!(node_height(&ui, "id:native-player")?, full);
+        ui.drag(
+            "id:player-stage",
+            Point {
+                x: px(0.),
+                y: px(-180.),
+            },
+            DragOptions::default(),
+        )?;
+        ui.wait(Duration::from_millis(350))?;
+        assert!(node_height(&ui, "id:native-player")? < 400.);
+        ui.drag(
+            "id:portrait-expand",
+            Point {
+                x: px(0.),
+                y: px(160.),
+            },
+            DragOptions::default(),
+        )?;
+        ui.wait(Duration::from_millis(350))?;
+        assert_eq!(node_height(&ui, "id:native-player")?, full);
+        Ok(())
+    }
+
+    #[test]
+    fn portrait_controls_clear_safe_areas_and_follow_rotation() -> Result<(), String> {
+        let (_private, mut ui) = start_phone(Os::Ios)?;
+        ui.set_viewport(Size::new(px(320.), px(690.)))?;
+        ui.set_environment("cutout", |env| {
+            env.safe_area = Edges {
+                top: px(48.),
+                bottom: px(24.),
+                left: px(0.),
+                right: px(0.),
+            };
+        })?;
+        emit_video_size(&mut ui, 0, 0)?;
+        assert!(node_height(&ui, "id:detail-player-surface")? < 300.);
+        emit_video_size(&mut ui, 1080, 2400)?;
+        ui.wait(Duration::from_millis(350))?;
+        let screen = ui.screen();
+        let frame = screen.layout("id:native-player")?.ok_or("video")?.bounds;
+        let exit = screen
+            .layout("id:player-exit-fullscreen")?
+            .ok_or("exit")?
+            .bounds;
+        let bottom = screen
+            .layout("id:player-bottom-bar")?
+            .ok_or("bottom")?
+            .bounds;
+        assert!(exit.origin.y.0 >= 48.);
+        assert!(exit.origin.y.0 + exit.size.height.0 <= frame.origin.y.0);
+        assert!(frame.origin.y.0 + frame.size.height.0 <= bottom.origin.y.0);
+        assert!(bottom.origin.y.0 + bottom.size.height.0 <= 666.);
+        for id in [
+            "id:player-progress",
+            "id:portrait-comments",
+            "id:player-compose",
+            "id:player-danmaku",
+        ] {
+            let control = screen.layout(id)?.ok_or(id)?;
+            assert!(
+                !control.clipped && !control.hidden && control.bounds.size.width.0 >= 44.,
+                "{id}"
+            );
+        }
+        ui.set_viewport(Size::new(px(690.), px(320.)))?;
+        ui.wait_for("id:lock-controls")?;
+        assert!(ui.screen().id("id:portrait-comments").is_err());
+        ui.set_viewport(Size::new(px(320.), px(690.)))?;
+        ui.wait_for("id:portrait-comments")?;
+        ui.press("id:player-more")?;
+        ui.wait_for("id:more-lock")?;
+        Ok(())
+    }
+
+    #[test]
+    fn portrait_fullscreen_starts_once_and_keeps_details_reachable() -> Result<(), String> {
+        for os in [Os::Android, Os::Ios] {
+            let (_private, mut ui) = start_phone(os)?;
+            emit_video_size(&mut ui, 1080, 1920)?;
+            assert_eq!(node_height(&ui, "id:detail-player-surface")?, 750.);
+            ui.press("id:portrait-comments")?;
+            ui.wait(Duration::from_millis(350))?;
+            assert!(node_height(&ui, "id:native-player")? < 400.);
+            ui.press("id:portrait-expand")?;
+            ui.wait(Duration::from_millis(350))?;
+            ui.press("id:player-exit-fullscreen")?;
+            emit_video_size(&mut ui, 1080, 1920)?;
+            assert!(node_height(&ui, "id:detail-player-surface")? < 550.);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn portrait_video_collapses_on_comments_and_subtabs_and_toggles_via_handle()
+    -> Result<(), String> {
+        let (_private, mut ui) = start_portrait_phone()?;
+        emit_video_size(&mut ui, 1920, 1080)?;
+        let landscape_h = node_height(&ui, "id:detail-player-surface")?;
+        assert!((landscape_h - 219.375).abs() < 1.);
+        assert!(ui.screen().id("id:detail-stage-handle").is_err());
+
+        ui.press("id:detail-tab-1").map_err(|e| e.to_string())?;
+        assert!((node_height(&ui, "id:detail-player-surface")? - landscape_h).abs() < 1.);
+        assert!(ui.screen().id("id:detail-stage-handle").is_err());
+
+        ui.press("id:detail-tab-0").map_err(|e| e.to_string())?;
+        emit_video_size(&mut ui, 1080, 1920)?;
+        let expanded_h = node_height(&ui, "id:detail-player-surface")?;
+        assert!(expanded_h > landscape_h + 200.);
+        ui.wait_for("id:detail-stage-handle")
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            ui.screen()
+                .accessibility_state("id:detail-stage-handle")
+                .map_err(|e| e.to_string())?
+                .expanded,
+            Some(true)
+        );
+
+        ui.press("id:detail-tab-1").map_err(|e| e.to_string())?;
+        let compact_h = node_height(&ui, "id:detail-player-surface")?;
+        assert!((compact_h - landscape_h).abs() < 1.);
+        assert!(expanded_h - compact_h > 200.);
+        assert_eq!(
+            ui.screen()
+                .accessibility_state("id:detail-stage-handle")
+                .map_err(|e| e.to_string())?
+                .expanded,
+            Some(false)
+        );
+
+        ui.press("id:detail-stage-handle")
+            .map_err(|e| e.to_string())?;
+        assert!((node_height(&ui, "id:detail-player-surface")? - expanded_h).abs() < 1.);
+
+        ui.press("id:detail-stage-handle")
+            .map_err(|e| e.to_string())?;
+        assert!((node_height(&ui, "id:detail-player-surface")? - compact_h).abs() < 1.);
+
+        ui.drag_and_hold(
+            "id:detail-stage-handle",
+            Point {
+                x: px(0.),
+                y: px(40.),
+            },
+            DragOptions::default(),
+        )?;
+        ui.wait(Duration::from_millis(150))?;
+        ui.drop_held()?;
+        ui.wait(Duration::from_millis(300))?;
+        assert!((node_height(&ui, "id:native-player")? - compact_h).abs() < 1.);
+
+        ui.drag_and_hold(
+            "id:detail-stage-handle",
+            Point {
+                x: px(0.),
+                y: px(160.),
+            },
+            DragOptions::default(),
+        )
+        .map_err(|e| e.to_string())?;
+        let mid = node_height(&ui, "id:detail-player-surface")?;
+        assert!(mid > compact_h + 120. && mid < expanded_h);
+        assert!((node_height(&ui, "id:native-player")? - mid).abs() < 1.);
+        assert!((node_height(&ui, "id:phone-detail")? + mid - 750.).abs() < 1.);
+        ui.pause_clock()?;
+        ui.drop_held()?;
+        ui.run_for(Duration::from_millis(90))?;
+        let settling = node_height(&ui, "id:native-player")?;
+        assert!(
+            settling > mid && settling < expanded_h,
+            "{mid} -> {settling} -> {expanded_h}"
+        );
+        ui.resume_clock()?;
+        assert!((node_height(&ui, "id:phone-detail")? + settling - 750.).abs() < 1.);
+        ui.wait_until("drag expand", Duration::from_secs(2), |screen| {
+            screen
+                .layout("id:detail-player-surface")
+                .ok()
+                .flatten()
+                .is_some_and(|l| (l.bounds.size.height.0 - expanded_h).abs() < 1.)
+        })
+        .map_err(|e| e.to_string())?;
+
+        ui.drag(
+            "id:detail-stage-handle",
+            Point {
+                x: px(0.),
+                y: px(-160.),
+            },
+            DragOptions::default(),
+        )
+        .map_err(|e| e.to_string())?;
+        ui.wait_until("drag collapse", Duration::from_secs(2), |screen| {
+            screen
+                .layout("id:detail-player-surface")
+                .ok()
+                .flatten()
+                .is_some_and(|l| (l.bounds.size.height.0 - compact_h).abs() < 1.)
+        })
+        .map_err(|e| e.to_string())?;
+
+        ui.press("id:detail-tab-0").map_err(|e| e.to_string())?;
+        assert!((node_height(&ui, "id:detail-player-surface")? - expanded_h).abs() < 1.);
+
+        ui.press("id:detail-parts").map_err(|e| e.to_string())?;
+        assert!((node_height(&ui, "id:detail-player-surface")? - compact_h).abs() < 1.);
+
+        ui.press("label:返回简介").map_err(|e| e.to_string())?;
+        assert!((node_height(&ui, "id:detail-player-surface")? - expanded_h).abs() < 1.);
+
+        ui.set_viewport(Size {
+            width: px(844.),
+            height: px(390.),
+        })
+        .map_err(|e| e.to_string())?;
+        assert!((node_height(&ui, "id:detail-player-surface")? - 390.).abs() < 1.);
+        assert!(ui.screen().id("id:detail-stage-handle").is_err());
+
+        ui.set_viewport(Size {
+            width: px(390.),
+            height: px(750.),
+        })
+        .map_err(|e| e.to_string())?;
+        assert!((node_height(&ui, "id:detail-player-surface")? - expanded_h).abs() < 1.);
+        ui.wait_for("id:detail-stage-handle")
+            .map_err(|e| e.to_string())?;
+
+        emit_video_size(&mut ui, 1920, 1080)?;
+        assert!((node_height(&ui, "id:detail-player-surface")? - landscape_h).abs() < 1.);
+        assert!(ui.screen().id("id:detail-stage-handle").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn portrait_video_expands_only_on_pull_past_top_and_shrinks_when_reading() -> Result<(), String>
+    {
+        let (_private, mut ui) = start_portrait_phone()?;
+        emit_video_size(&mut ui, 1080, 1920)?;
+        ui.press("id:player-exit-fullscreen")?;
+        let expanded = node_height(&ui, "id:native-player")?;
+        ui.press("id:detail-tab-1")?;
+        let compact = node_height(&ui, "id:native-player")?;
+        assert!(expanded > compact + 200.);
+        let drag = |ui: &mut Headless, y| {
+            ui.drag(
+                "id:comment-0",
+                Point {
+                    x: px(0.),
+                    y: px(y),
+                },
+                DragOptions::default(),
+            )?;
+            ui.wait(Duration::from_millis(350))
+        };
+        assert!(ui.screen().id("id:pull-refresh-indicator").is_err());
+        drag(&mut ui, -90.)?;
+        drag(&mut ui, 90.)?;
+        assert!((node_height(&ui, "id:native-player")? - compact).abs() < 1.);
+        assert!(ui.screen().id("id:portrait-initial").is_ok());
+        drag(&mut ui, 140.)?;
+        assert!(ui.screen().id("id:portrait-refreshed").is_ok());
+        assert!((node_height(&ui, "id:native-player")? - expanded).abs() < 1.);
+        assert!(ui.screen().id("id:pull-refresh-indicator").is_ok());
+        drag(&mut ui, -120.)?;
+        assert!((node_height(&ui, "id:native-player")? - compact).abs() < 1.);
+        drag(&mut ui, 260.)?;
+        assert!((node_height(&ui, "id:native-player")? - expanded).abs() < 1.);
+        ui.pause_clock()?;
+        ui.drag(
+            "id:comment-0",
+            Point {
+                x: px(0.),
+                y: px(-120.),
+            },
+            DragOptions::default(),
+        )?;
+        ui.press("id:detail-tab-0")?;
+        ui.run_for(Duration::from_millis(350))?;
+        assert!((node_height(&ui, "id:native-player")? - expanded).abs() < 1.);
+        Ok(())
     }
 
     #[test]

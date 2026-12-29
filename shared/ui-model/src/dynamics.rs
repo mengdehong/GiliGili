@@ -1,10 +1,47 @@
-use std::{ops::Range, sync::LazyLock};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    ops::Range,
+    sync::LazyLock,
+};
 
-use app_core::dynamics::Topic;
+use app_core::{
+    dynamics::{FollowedAuthor, Person, Topic},
+    live_browse::LiveRoomCard,
+};
 use regex::Regex;
 use url::Url;
 
 use crate::content_links;
+
+pub fn merge_followed(authors: &mut Vec<FollowedAuthor>, rooms: &[LiveRoomCard]) {
+    let mut positions = HashMap::new();
+    authors.retain(|author| {
+        let index = positions.len();
+        let Entry::Vacant(entry) = positions.entry(author.person.id) else {
+            return false;
+        };
+        entry.insert(index);
+        true
+    });
+    for room in rooms.iter().filter(|room| room.live) {
+        let Some(id) = room.streamer_id else { continue };
+        if let Some(&index) = positions.get(&id) {
+            authors[index].room.get_or_insert(room.room);
+        } else if let Some(name) = &room.streamer {
+            positions.insert(id, authors.len());
+            authors.push(FollowedAuthor {
+                person: Person { id, name: name.clone(), avatar: None },
+                has_update: false,
+                room: Some(room.room),
+            });
+        }
+    }
+    authors.sort_by_key(|author| match (author.room, author.has_update) {
+        (Some(_), _) => 0,
+        (None, true) => 1,
+        (None, false) => 2,
+    });
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PlainAction {

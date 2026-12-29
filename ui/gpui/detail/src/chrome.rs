@@ -391,7 +391,7 @@ impl DetailView {
         let fullscreen = controls.fullscreen;
         let (icon, label) = match active.map(|status| &status.phase) {
             Some(Phase::Loading | Phase::Playing | Phase::Buffering) => ("pause", "暂停"),
-            Some(Phase::Ended) => ("play", "重播"),
+            Some(Phase::Ended) => ("restart", "重播"),
             _ => ("play", "播放"),
         };
         let video = !self.media.audio_only;

@@ -9,7 +9,7 @@ use crate::rich::{Picture, Prose, Run};
 use app_core::{
     Application, RequestError,
     accounts::{Identity, Purpose},
-    comments::{Emote, EmoteSize},
+    comments::Emote,
     messages::*,
     space::relations::{FollowOrder, RelationList},
 };
@@ -268,7 +268,10 @@ impl Row {
         let mut avatar = None;
         let mut commands = Vec::new();
         if let InboxEntry::Conversation(c) = &entry {
-            avatar = c.avatar.clone();
+            avatar = c
+                .avatar
+                .as_deref()
+                .and_then(|url| crate::rich::thumbnail(url, 128));
             commands.push(Command::Read(c.id));
             commands.push(Command::Pin(c.id, !c.pinned));
             if c.id.is_direct() {
@@ -438,28 +441,24 @@ fn session(
 
 pub type Emotes = BTreeMap<String, Emote>;
 
-pub fn emotes(app: &Application, owner: NonZeroU64) -> Result<Emotes, RequestError> {
-    Ok(emote_list(app, owner)?
-        .into_iter()
-        .map(|e| (e.token.clone(), e))
-        .collect())
+pub fn emotes(
+    app: &Application,
+    owner: NonZeroU64,
+    source: EmoteSource,
+) -> Result<Vec<Emote>, RequestError> {
+    session(app, Some(owner))?.emotes(source)
 }
 
 pub fn emote_list(app: &Application, owner: NonZeroU64) -> Result<Vec<Emote>, RequestError> {
-    session(app, Some(owner))?.emotes()
+    emotes(app, owner, EmoteSource::Panel)
 }
 
 pub fn inline_runs(content: &str, emotes: &Emotes) -> Vec<Run> {
     if emotes.is_empty() || !content.contains('[') {
         return Vec::new();
     }
-    let used: Emotes = content
-        .split_inclusive(']')
-        .filter_map(|part| {
-            let token = &part[part.rfind('[')?..];
-            emotes.get(token).map(|e| (token.to_owned(), e.clone()))
-        })
-        .take(96)
+    let used: Emotes = ui_model::messages::emote_tokens(content)
+        .filter_map(|token| emotes.get(token).map(|e| (token.to_owned(), e.clone())))
         .collect();
     if used.is_empty() {
         Vec::new()
@@ -512,21 +511,6 @@ pub fn read(
             if cursor.is_none() {
                 receipt = result.receipt.map(Receipt::Chat);
             }
-            let emotes = result
-                .emotes
-                .into_iter()
-                .map(|(token, url)| {
-                    (
-                        token.clone(),
-                        Emote {
-                            label: token.clone(),
-                            token,
-                            url,
-                            size: EmoteSize::Small,
-                        },
-                    )
-                })
-                .collect();
             let rows = result
                 .messages
                 .into_iter()
@@ -555,7 +539,7 @@ pub fn read(
                         title,
                         m.timestamp,
                         m.body,
-                        &emotes,
+                        &result.emotes,
                         commands,
                     )
                 })
@@ -781,7 +765,10 @@ pub fn contacts(
                     InboxEntry::Conversation(c) => Some(Contact {
                         id: c.id,
                         name: c.name,
-                        avatar: c.avatar,
+                        avatar: c
+                            .avatar
+                            .as_deref()
+                            .and_then(|url| crate::rich::thumbnail(url, 128)),
                         subtitle: c.preview,
                     }),
                     _ => None,
@@ -830,7 +817,10 @@ pub fn contacts(
                 .map(|u| Contact {
                     id: ConversationId::Direct(u.uid),
                     name: u.name,
-                    avatar: u.avatar,
+                    avatar: u
+                        .avatar
+                        .as_deref()
+                        .and_then(|url| crate::rich::thumbnail(url, 128)),
                     subtitle: u.signature.unwrap_or_default(),
                 })
                 .collect();
@@ -1225,7 +1215,7 @@ mod tests {
                 label: token.clone(),
                 token,
                 url: "https://i0.hdslb.com/test.png".into(),
-                size: EmoteSize::Small,
+                size: app_core::comments::EmoteSize::Small,
             },
         )]);
         let row = Row::message(

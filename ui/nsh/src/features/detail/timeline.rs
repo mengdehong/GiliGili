@@ -3,10 +3,21 @@ use super::*;
 impl Details {
     pub(super) fn timeline(self, drawer: bool) -> View {
         self.player.browse_danmaku();
+        let can_pull = computed(move || self.player.can_refresh_danmaku());
+        view()
+            .flex_1()
+            .min_h_0()
+            .test_id("detail-timeline")
+            .child(dynamic(move || self.timeline_list(drawer, can_pull.get())))
+    }
+
+    fn timeline_list(self, drawer: bool, can_pull: bool) -> View {
         let ctx = self.shell.ui_ctx;
         let scale = TypeScale::for_distance(ctx.get_untracked().distance);
         let tab = FullscreenDrawerTab::Danmaku;
         let rows = move || self.player.danmaku_rows();
+        let pull = animated_value(0.);
+        let refreshing = move || self.player.refreshing_danmaku();
         let timeline = list(
             move || rows().len(),
             move |at| {
@@ -85,7 +96,11 @@ impl Details {
             },
         )
         .flex_1()
-        .estimated_item_size(px(44.));
+        .test_id("danmaku-list")
+        .estimated_item_size(px(44.))
+        .on_scroll(move |event: &ScrollEvent| {
+            self.player.hold_danmaku_rows(event.offset.y.0 > 0.);
+        });
         let timeline = if drawer {
             self.drawer_list(tab, timeline)
         } else {
@@ -93,11 +108,14 @@ impl Details {
                 .element_ref(&self.panel)
                 .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
         };
-        view()
-            .flex_1()
-            .min_h_0()
-            .test_id("detail-timeline")
-            .child(when(
+        let timeline = timeline
+            .when(can_pull, |list| {
+                list.refreshing(refreshing)
+                    .pull_value(&pull)
+                    .refresh_indicator(Some(px(ui_nsh_widgets::status::pull_refresh_height())))
+                    .on_refresh(move || self.player.refresh_danmaku())
+            })
+            .header(when(
                 move || rows().is_empty(),
                 move || {
                     dynamic(move || {
@@ -113,7 +131,9 @@ impl Details {
                         Notice::Empty.inline(ctx, message)
                     })
                 },
-            ))
-            .child(timeline)
+            ));
+        view().relative().flex_1().min_h_0().child(timeline).child(
+            can_pull.then(|| ui_nsh_widgets::status::pull_refresh_indicator(pull, refreshing)),
+        )
     }
 }

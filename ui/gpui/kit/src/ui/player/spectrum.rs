@@ -10,21 +10,37 @@ const EDGE_SAMPLE: f32 = 79. / SPREAD_SPEED;
 const SAMPLES: usize = EDGE_SAMPLE as usize + 3;
 
 struct Spectrum {
-    gate: OutputGate,
+    gate: Option<OutputGate>,
     samples: [f32; SAMPLES],
     accent: u32,
-    stream: Option<Task<()>>,
+    stream: Option<(async_channel::Receiver<f32>, Task<()>)>,
     _visibility: Subscription,
 }
 
+impl Drop for Spectrum {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 impl Spectrum {
+    fn stop(&mut self) {
+        if let Some((rx, task)) = self.stream.take() {
+            rx.close();
+            drop(task);
+        }
+        self.samples.fill(0.);
+    }
+
     fn listen(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if !visible || cx.reduce_motion() {
-            self.stream = None;
-            self.samples.fill(0.);
-        } else if self.stream.is_none() {
-            let rx = self.gate.subscribe_levels();
-            self.stream = Some(cx.spawn(async move |view, cx| {
+        let Some(gate) = self.gate.as_ref().filter(|_| visible && !cx.reduce_motion()) else {
+            self.stop();
+            return;
+        };
+        if self.stream.is_none() {
+            let rx = gate.subscribe_levels();
+            let handle = rx.clone();
+            let task = cx.spawn(async move |view, cx| {
                 while let Ok(level) = rx.recv().await {
                     if view
                         .update(cx, |view, cx| {
@@ -42,7 +58,8 @@ impl Spectrum {
                         break;
                     }
                 }
-            }));
+            });
+            self.stream = Some((handle, task));
         }
     }
 }
@@ -94,10 +111,22 @@ pub fn spectrum(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Div> {
-    let gate = gate.filter(|_| !cx.reduce_motion())?;
-    let slot = window.use_keyed_state("audio-spectrum", cx, |window, cx| {
-        cx.new(|cx| Spectrum {
-            gate: gate.clone(),
+    let gate = gate.filter(|_| !cx.reduce_motion());
+    let slot = window.use_keyed_state("audio-spectrum", cx, |_, _| None::<Entity<Spectrum>>);
+    let Some(gate) = gate else {
+        if let Some(child) = slot.read(cx).clone() {
+            child.update(cx, |view, cx| {
+                view.gate = None;
+                view.listen(false, cx);
+            });
+        }
+        return None;
+    };
+    let child = if let Some(child) = slot.read(cx).clone() {
+        child
+    } else {
+        let child = cx.new(|cx| Spectrum {
+            gate: Some(gate.clone()),
             accent,
             samples: [0.; SAMPLES],
             stream: None,
@@ -108,14 +137,14 @@ pub fn spectrum(
                     cx.notify();
                 },
             ),
-        })
-    });
-    let child: Entity<Spectrum> = slot.read(cx).clone();
+        });
+        slot.update(cx, |stored, _| *stored = Some(child.clone()));
+        child
+    };
     child.update(cx, |view, cx| {
-        if !view.gate.same_player(&gate) {
-            view.stream = None;
-            view.samples.fill(0.);
-            view.gate = gate;
+        if !view.gate.as_ref().is_some_and(|current| current.same_player(&gate)) {
+            view.stop();
+            view.gate = Some(gate);
             cx.notify();
         }
         if view.accent != accent {
@@ -198,5 +227,49 @@ mod tests {
         assert_eq!(height(0.5), 0.5);
         assert!(height(0.75) > 0.75);
         assert_eq!(height(1.), 1.);
+    }
+
+    #[test]
+    fn spectrum_unsubscribes_immediately_when_gate_clears() {
+        use gpui_kit::{TestAppContext, TestDispatcher, WindowVisibility};
+
+        struct Host {
+            gate: Option<OutputGate>,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().children(spectrum(self.gate.clone(), 0x00ff00, window, cx))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let gate = OutputGate::default();
+        let (view, cx) = app.add_window_view(|_, _| Host { gate: Some(gate.clone()) });
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert!(gate.levels_requested());
+
+        cx.update(|window, cx| {
+            view.update(cx, |host, cx| {
+                host.gate = None;
+                cx.notify();
+            });
+            let _ = window.draw(cx);
+            assert!(!gate.levels_requested());
+        });
+        cx.simulate_visibility_change(WindowVisibility::Hidden);
+        cx.simulate_visibility_change(WindowVisibility::Visible);
+        assert!(!gate.levels_requested());
+
+        cx.update(|window, cx| {
+            view.update(cx, |host, cx| {
+                host.gate = Some(gate.clone());
+                cx.notify();
+            });
+            let _ = window.draw(cx);
+        });
+        assert!(gate.levels_requested());
     }
 }

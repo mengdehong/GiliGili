@@ -66,6 +66,72 @@ impl MediaRail {
             true,
         );
     }
+    pub fn visible_columns(self) -> usize {
+        let ctx = self.ctx.get_untracked();
+        let width = self.width.get_untracked();
+        let available = if width > 1. {
+            width
+        } else {
+            ctx.content_width().max(320.)
+        };
+        let stride = (self.item_width() + self.gap()).max(1.);
+        ((available / stride).ceil() as usize + 1).clamp(2, 8)
+    }
+
+    pub fn row_height(self) -> f32 {
+        let border = 2. * crate::kit::focus::focus_border_width(self.ctx.get());
+        (self.item_width() - border) * 9. / 16. + self.style().caption_height() + border
+    }
+
+    pub fn placeholder(self) -> View {
+        let style = self.style();
+        let large = self.large();
+        let radius = TileMetrics::cover_radius(large);
+        let count = self.visible_columns();
+        let bar = |width: f32, height: f32| {
+            view()
+                .w(relative(width))
+                .h(px(height))
+                .rounded(px(tokens::radius::XS))
+                .bg(tokens::hairline)
+        };
+        let cards = (0..count).map(move |_| {
+            view()
+                .flex_none()
+                .w(move || px(self.item_width()))
+                .gap(px(style.gap))
+                .child(
+                    view()
+                        .w_full()
+                        .aspect_ratio(16. / 9.)
+                        .rounded(px(radius))
+                        .bg(tokens::RAISED),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .h(px(style.title_height()))
+                        .justify_evenly()
+                        .child(bar(0.88, style.title_size * 0.78))
+                        .child(bar(0.62, style.title_size * 0.78)),
+                )
+                .child(
+                    view()
+                        .w_full()
+                        .h(px(style.metadata_height()))
+                        .justify_center()
+                        .child(bar(0.45, style.subtitle_size * 0.85)),
+                )
+        });
+        view()
+            .w_full()
+            .overflow_hidden()
+            .h(move || px(self.row_height()))
+            .on_layout(move |bounds: &Bounds<Points>| self.width.set(bounds.size.width.0))
+            .child(ui_nsh_widgets::MediaRail::strip(self.gap(), cards).px(px(self.inset())))
+            .map(crate::kit::transition::skeleton_pulse(self.ctx))
+    }
+
     pub fn row(
         self,
         id: &str,
@@ -76,17 +142,11 @@ impl MediaRail {
     ) -> Scroll {
         ui_nsh_widgets::MediaRail::scroll(&self.scroller, initial, track, drag)
             .on_layout(move |bounds: &Bounds<Points>| self.width.set(bounds.size.width.0))
-            .h(move || {
-                let border = 2. * crate::kit::focus::focus_border_width(self.ctx.get());
-                px(
-                    (self.item_width() - border) * 9. / 16.
-                        + self.style().caption_height()
-                        + border,
-                )
-            })
+            .h(move || px(self.row_height()))
             .test_id(id)
             .child(ui_nsh_widgets::MediaRail::strip(self.gap(), items).px(px(self.inset())))
     }
+
     pub fn item(
         self,
         id: &str,
@@ -94,6 +154,18 @@ impl MediaRail {
         more: Option<impl Fn() + Copy + 'static>,
         focused: impl Fn() -> bool + Copy + 'static,
         press: impl Fn() + 'static,
+    ) -> View {
+        self.item_revealed(id, video, more, focused, press, None)
+    }
+
+    pub(crate) fn item_revealed(
+        self,
+        id: &str,
+        video: Video,
+        more: Option<impl Fn() + Copy + 'static>,
+        focused: impl Fn() -> bool + Copy + 'static,
+        press: impl Fn() + 'static,
+        reveal: Option<RevealSlot>,
     ) -> View {
         let ctx = self.ctx;
         let large = self.large();
@@ -155,14 +227,15 @@ impl MediaRail {
             })
         };
         let base = style
-            .tile(
+            .tile_with_caption_opacity(
                 cover
-                    .render(Format::Rail(if large { scale.badge } else { 11. }))
+                    .render_revealed(Format::Rail(if large { scale.badge } else { 11. }), reveal)
                     .w_full(),
                 title,
                 owner,
                 [tokens::INK, tokens::MUTED],
                 details,
+                reveal.map(|slot| slot.text),
             )
             .test_id(id)
             .element_ref(&reveal_focused(ctx, focused))

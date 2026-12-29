@@ -522,7 +522,11 @@ impl DynamicsView {
                     .when(feed || detail, |text| {
                         text.text_size(px(super::body::FONT_SIZE * content_scale))
                     })
-                    .line_height(px(super::body::LINE_HEIGHT * content_scale))
+                    .line_height(px(if !fit_text && plan.has_large_emote() {
+                        44.
+                    } else {
+                        super::body::LINE_HEIGHT
+                    } * content_scale))
                     .when(quote, |text| text.line_clamp(3).text_ellipsis().overflow_hidden())
                     .when(!quote && !fit_text && (long || open_full) && !expanded, |text| {
                         text.line_clamp(5).text_ellipsis().overflow_hidden()
@@ -901,7 +905,7 @@ impl DynamicsView {
             .font_features(ui::tabular_numbers())
             .child(
                 ui::chip("dynamic-like", likes.clone(), liked, self.palette)
-                    .icon(Icon::new(IconName::ThumbsUp).size(ui::rem(15.)))
+                    .map(|button| ui::icons::motion::button(button, IconName::ThumbsUp))
                     .when(!liked, |button| button.pl_0().pr_1p5().text_color(muted))
                     .toggled(liked)
                     .disabled(busy)
@@ -916,7 +920,7 @@ impl DynamicsView {
                     .ghost()
                     .small()
                     .text_color(muted)
-                    .icon(Icon::new(IconName::Repeat2).size(ui::rem(15.)))
+                    .map(|button| ui::icons::motion::button(button, IconName::Repeat2))
                     .disabled(busy)
                     .label(forwards.clone())
                     .tooltip("转发")
@@ -930,7 +934,7 @@ impl DynamicsView {
                     .ghost()
                     .small()
                     .text_color(muted)
-                    .icon(Icon::new(IconName::MessageCircle).size(ui::rem(15.)))
+                    .map(|button| ui::icons::motion::button(button, IconName::MessageCircle))
                     .disabled(!detail && post.comment_subject.is_none())
                     .when(!detail, |button| button.aria_expanded(comments_open))
                     .label(replies.clone())

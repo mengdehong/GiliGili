@@ -59,6 +59,34 @@ pub fn snapshot(app: &Application) -> Result<AccountSnapshot, AccountError> {
     Ok(AccountSnapshot { accounts, selected })
 }
 
+pub fn cached_avatar(app: &Application, mid: NonZeroU64) -> Option<String> {
+    use app_core::snapshots::{account_profile, mine_profile};
+
+    let store = app.snapshots();
+    account_profile(mid)
+        .read(store)
+        .into_value()
+        .and_then(|profile| profile.avatar)
+        .or_else(|| {
+            mine_profile(mid)
+                .read(store)
+                .into_value()
+                .filter(|profile| profile.uid == mid)
+                .and_then(|profile| profile.avatar)
+        })
+}
+
+pub fn refresh_avatar(
+    app: &Application,
+    mid: NonZeroU64,
+) -> Result<Option<String>, app_core::RequestError> {
+    let store = app.snapshots();
+    let revision = store.revision();
+    let summary = app.account_summary(mid)?;
+    app_core::snapshots::account_profile(mid).write_at(store, revision, &summary);
+    Ok(summary.avatar)
+}
+
 pub fn select(
     app: &Application,
     purpose: Option<Purpose>,

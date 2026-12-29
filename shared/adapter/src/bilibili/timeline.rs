@@ -40,7 +40,7 @@ impl Timeline for Api {
         cid: NonZeroU64,
         cookie: Option<&HeaderValue>,
     ) -> Result<Vec<Chapter>, RequestError> {
-        let info = self.play_info(bvid, cid, &format!("{SITE}video/{bvid}/"), cookie, None)?;
+        let info = self.cached_play_info(bvid, cid, &format!("{SITE}video/{bvid}/"), cookie, None)?;
         Ok(chapters(&info.view_points))
     }
 

@@ -296,6 +296,11 @@ impl WireMessage {
     }
 }
 
+fn history_emote(value: Value) -> Option<(String, super::comments::Emote)> {
+    let token = value["text"].as_str()?;
+    Some((token.to_owned(), super::comments::emote(&value, token)?))
+}
+
 fn message_body(kind: i32, status: i32, raw: &str) -> MessageBody {
     if status == 1 || matches!(kind, RECALL | 8) {
         return MessageBody::Recalled;
@@ -307,9 +312,10 @@ fn message_body(kind: i32, status: i32, raw: &str) -> MessageBody {
         TEXT | 15 => value_text(&content, &["content"])
             .map(MessageBody::Text)
             .unwrap_or(MessageBody::Unsupported),
-        IMAGE | CUSTOM_FACE => image(&content, &["url"])
+        IMAGE | CUSTOM_FACE => super::comments::emote_sources(&content)
+            .find_map(image_url)
             .map(|url| MessageBody::Image {
-                url,
+                url: url.into(),
                 width: number(&content["width"])
                     .and_then(|n| n.try_into().ok())
                     .unwrap_or_default(),
@@ -555,8 +561,16 @@ fn share_fields(card: ShareCard) -> Result<(i32, Value), RequestError> {
 }
 
 impl MessagesSession for MessagesClient {
-    fn emotes(&self) -> Result<Vec<super::comments::Emote>, RequestError> {
-        self.api.comment_emotes(Some(&self.cookie))
+    fn emotes(&self, source: EmoteSource) -> Result<Vec<super::comments::Emote>, RequestError> {
+        match source {
+            EmoteSource::Panel => self.api.comment_emotes(Some(&self.cookie)),
+            EmoteSource::Comment(subject, id) => Ok(self
+                .api
+                .comment_at(subject, id, Some(&self.cookie))?
+                .emotes
+                .into_values()
+                .collect()),
+        }
     }
 
     fn owner(&self) -> NonZeroU64 {
@@ -622,14 +636,7 @@ impl MessagesSession for MessagesClient {
         Ok(History {
             receipt: receipt.filter(|_| !messages.is_empty()),
             messages,
-            emotes: page
-                .e_infos
-                .into_iter()
-                .flatten()
-                .filter_map(|emote| {
-                    Some((value_text(&emote, &["text"])?, image(&emote, &["url", "gif_url"])?))
-                })
-                .collect(),
+            emotes: page.e_infos.into_iter().flatten().filter_map(history_emote).collect(),
             next,
         })
     }
@@ -821,6 +828,25 @@ impl app_core::Sessions for Api {
 mod tests {
     use super::*;
     use app_core::{dynamics::Person, links::LinkTarget};
+
+    #[test]
+    fn history_emotes_preserve_size_and_prefer_animation_with_static_fallback() {
+        use app_core::comments::EmoteSize;
+        let (token, large) = history_emote(json!({
+            "text":"[测试_开心]", "size":2,
+            "url":"//i0.hdslb.com/a.png", "gif_url":"//i0.hdslb.com/a.gif"
+        }))
+        .unwrap();
+        assert_eq!(token, "[测试_开心]");
+        assert_eq!(large.size, EmoteSize::Large);
+        assert_eq!(large.url, "https://i0.hdslb.com/a.gif");
+        let (_, small) = history_emote(json!({
+            "text":"[赞]", "gif_url":"invalid", "url":"//i0.hdslb.com/b.png"
+        }))
+        .unwrap();
+        assert_eq!(small.size, EmoteSize::Small);
+        assert_eq!(small.url, "https://i0.hdslb.com/b.png");
+    }
 
     #[test]
     fn service_actions_resolve_each_slot_independently() {

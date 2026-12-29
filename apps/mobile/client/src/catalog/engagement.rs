@@ -40,6 +40,15 @@ pub fn relation(
     })
 }
 
+pub fn coin_balance(
+    app: &Application,
+    expected: NonZeroU64,
+) -> Result<Option<app_core::space::account::CoinBalance>, RequestError> {
+    let summary = app.own_space_client(expected)?.summary()?;
+    app.verify_reader(Purpose::Main, Identity::Saved(expected))?;
+    Ok(summary.coin_balance)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Subscription {
     pub actor: NonZeroU64,
@@ -99,6 +108,9 @@ pub fn triple(
         } else {
             confirmed = false;
         }
+    }
+    if result.liked || result.coined {
+        app_core::snapshots::mine_profile(current.actor).remove(app.snapshots());
     }
     app.verify_reader(Purpose::Main, Identity::Saved(current.actor))?;
     Ok((current, confirmed))
@@ -226,6 +238,7 @@ pub fn toggle_follow(app: &Application, current: Follow) -> Result<Follow, Reque
         current.actor,
         RelationEdit::Relationship(current.owner, change),
     )?;
+    app_core::snapshots::mine_following(current.actor).remove(app.snapshots());
     app.verify_reader(Purpose::Main, Identity::Saved(current.actor))?;
     Ok(Follow {
         following: !current.following,
@@ -409,6 +422,11 @@ pub fn change(
             current.favorited = any_selected;
         }
     }
+    if matches!(edit, Edit::Like | Edit::Coin(_) | Edit::CoinLike(_)) {
+        app_core::snapshots::mine_profile(current.actor).remove(app.snapshots());
+    } else if matches!(edit, Edit::Folder { .. }) {
+        app_core::snapshots::favorite_folders(current.actor).remove(app.snapshots());
+    }
     app.verify_reader(Purpose::Main, Identity::Saved(current.actor))?;
     Ok(current)
 }
@@ -503,6 +521,7 @@ pub fn transfer_watch_later(
     app.library()
         .transfer_watch_later(account.cookie, csrf, aids, destination, transfer, uid)?;
     app.invalidate_folders(uid, &[destination]);
+    app_core::snapshots::favorite_folders(uid).remove(app.snapshots());
     if matches!(transfer, app_core::list::WatchLaterTransfer::Move) {
         app.invalidate_watch_later(uid);
     }
@@ -523,6 +542,7 @@ pub fn save_folder(
         .favorites()
         .save_favorite_folder(&user.account(), folder, draft)?;
     app.invalidate_folders(uid, &[saved.id]);
+    app_core::snapshots::favorite_folders(uid).remove(app.snapshots());
     app.verify_reader(Purpose::Main, Identity::Saved(uid))?;
     Ok(saved)
 }
@@ -545,6 +565,7 @@ pub fn delete_folder(
     }
     app.favorites().delete_favorite_folder(&account, folder)?;
     app.invalidate_folders(uid, &[folder]);
+    app_core::snapshots::favorite_folders(uid).remove(app.snapshots());
     app.verify_reader(Purpose::Main, Identity::Saved(uid))
 }
 
@@ -563,6 +584,7 @@ pub fn clean_folder(
     }
     app.favorites().clean_favorite_folder(&account, folder)?;
     app.invalidate_folders(uid, &[folder]);
+    app_core::snapshots::favorite_folders(uid).remove(app.snapshots());
     app.verify_reader(Purpose::Main, Identity::Saved(uid))
 }
 
@@ -644,11 +666,13 @@ pub fn change_favorites(
             app.favorites()
                 .transfer_favorite_resources(&account, transfer, folder, target, resources)?;
             app.invalidate_folders(uid, &[folder, target]);
+            app_core::snapshots::favorite_folders(uid).remove(app.snapshots());
         }
         Batch::Remove => {
             app.favorites()
                 .set_favorite_resources(&account, resources, &[], &[folder])?;
             app.invalidate_folders(uid, &[folder]);
+            app_core::snapshots::favorite_folders(uid).remove(app.snapshots());
         }
     }
     app.verify_reader(Purpose::Main, Identity::Saved(uid))
@@ -739,6 +763,7 @@ pub fn sort_folders(
     }
     app.favorites().sort_favorite_folders(&account, order)?;
     app.invalidate_folders(uid, order);
+    app_core::snapshots::favorite_folders(uid).remove(app.snapshots());
     app.verify_reader(Purpose::Main, Identity::Saved(uid))
 }
 

@@ -52,6 +52,20 @@ fn follows_stay_account_bound_under_the_active_catalog() -> Result<(), String> {
         ui.press("text:在看")?;
         assert!(ui.screen().id("id:choices").is_err());
         ui.wait_for("id:library-sign-in")?;
+        for (dx, id) in [
+            (-135., "id:follow-3"),
+            (-135., "id:follow-3"),
+            (135., "id:follow-2"),
+            (135., "id:follow-1"),
+            (135., "id:follow-0"),
+        ] {
+            ui.drag("id:videos", point(px(dx), px(3.)), DragOptions::default())?;
+            assert!(ui.screen().accessibility_state(id)?.selected);
+        }
+        ui.press("id:workspace-back")?;
+        ui.press("id:workspace-back")?;
+        ui.press("id:workspace-back")?;
+        ui.press("id:workspace-back")?;
         ui.press("id:workspace-back")?;
         ui.press("id:workspace-back")?;
         ui.wait_for("id:channel-option-0")?;

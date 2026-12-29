@@ -4,13 +4,41 @@ use super::*;
 use crate::{
     kit::{
         controls,
-        focus::{focus_border_width, shows_focus},
         tabs::{ScrollableTabs, TabItem},
     },
     picker::{Choice, Picker},
 };
 use app_core::space::content::{ContentKind, SpaceTab};
 use mobile_client::creator::{self, Query, Section as AccountSection, Shelf};
+
+const RECORD_SHELVES: [Shelf; 2] = [
+    Shelf::Account(AccountSection::Coins),
+    Shelf::Account(AccountSection::Experience),
+];
+
+pub(in crate::features::feed) fn secondary_slide(old: Shelf, new: Shelf) -> Option<f32> {
+    if old == new {
+        return None;
+    }
+    let pair = if RECORD_SHELVES.contains(&old) && RECORD_SHELVES.contains(&new) {
+        Some((
+            RECORD_SHELVES.iter().position(|shelf| *shelf == old)?,
+            RECORD_SHELVES.iter().position(|shelf| *shelf == new)?,
+        ))
+    } else if matches!(old, Shelf::Fans | Shelf::MutualFans)
+        && matches!(new, Shelf::Fans | Shelf::MutualFans)
+    {
+        Some((
+            usize::from(old == Shelf::MutualFans),
+            usize::from(new == Shelf::MutualFans),
+        ))
+    } else {
+        None
+    };
+    let (old_index, new_index) = pair?;
+    let delta = crate::kit::transition::ordered(&old_index, &new_index);
+    (delta != 0.).then_some(delta)
+}
 
 pub(in crate::features::feed) fn own(route: &Browse) -> bool {
     matches!(route, Browse::Creator(q) if q.mine)
@@ -335,7 +363,10 @@ impl Space {
         self.profile.cancel();
         self.loaded.replace(Some(uid));
         let mut info = Info {
-            banner: profile.banner.as_deref().and_then(catalog::image_source),
+            banner: profile
+                .banner
+                .as_deref()
+                .and_then(|url| mobile_client::rich::width_thumbnail(url, 1280)),
             medals: !tv && profile.medals_visible,
             loaded: true,
             ..Default::default()
@@ -360,10 +391,14 @@ impl Space {
         }
         user.update(|u| {
             u.name = profile.name;
-            u.level = profile.level.map(u32::from);
+            u.level = profile.level.and_then(crate::kit::user_level);
             u.following = profile.following;
             u.followers = profile.followers;
-            if let Some(avatar) = profile.avatar.as_deref().and_then(catalog::image_source) {
+            if let Some(avatar) = profile
+                .avatar
+                .as_deref()
+                .and_then(|url| mobile_client::rich::thumbnail(url, 160))
+            {
                 u.avatar = Some(avatar);
             }
         });
@@ -406,10 +441,21 @@ impl Space {
 
     pub(in crate::features::feed) fn swipe(self, b: Browser, q: &Query, swipe: Swipe) {
         let tabs = self.info.get_untracked().tabs();
-        if let Some(index) = tabs.iter().position(|s| group(*s) == group(q.at.shelf))
-            && let Some(next) = swipe.adjacent(index, tabs.len())
-        {
-            self.visit(b, q, tabs[next], false);
+        if let Some(index) = tabs.iter().position(|s| group(*s) == group(q.at.shelf)) {
+            if let Some(next) = swipe.adjacent(index, tabs.len()) {
+                self.visit(b, q, tabs[next], false);
+            }
+            return;
+        }
+        if RECORD_SHELVES.contains(&q.at.shelf) {
+            if let Some(next) = swipe.index(&RECORD_SHELVES, q.at.shelf) {
+                self.visit(b, q, RECORD_SHELVES[next], true);
+            }
+            return;
+        }
+        let shelves = b.follows.swipe_shelves(q.at.shelf);
+        if let Some(next) = swipe.index(&shelves, q.at.shelf) {
+            self.visit(b, q, shelves[next], false);
         }
     }
 
@@ -687,9 +733,8 @@ impl Space {
                             .test_id("space-name"),
                         )
                         .child(
-                            user.level.map(|lv| {
-                                badge("space-level-badge", format!("LV{lv}"), rgb(0xffce70))
-                            }),
+                            user.level
+                                .map(|lv| lv.view(11.).test_id("space-level-badge")),
                         )
                         .child(
                             user.vip
@@ -791,62 +836,14 @@ impl Space {
                 }
                 Action::More => {
                     metrics = metrics.child(
-                        view()
-                            .flex_none()
-                            .size(px(34.))
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(tokens::radius::PILL))
-                            .hit_slop(move || {
-                                if ctx.get().is_phone() {
-                                    EdgeInsets {
-                                        top: px(5.),
-                                        bottom: px(5.),
-                                        left: px(5.),
-                                        right: px(5.),
-                                    }
-                                } else {
-                                    EdgeInsets::default()
-                                }
-                            })
-                            .bg(move || {
-                                if shows_focus(ctx.get(), focused()) {
-                                    tokens::FOCUS_SURFACE.rgba()
-                                } else {
-                                    rgb(tokens::player::SCRIM).opacity(0.62)
-                                }
-                            })
-                            .border(move || {
-                                px(if shows_focus(ctx.get(), focused()) {
-                                    focus_border_width(ctx.get())
-                                } else {
-                                    1.
-                                })
-                            })
-                            .border_color(move || {
-                                if shows_focus(ctx.get(), focused()) {
-                                    tokens::FOCUS_RING.rgba()
-                                } else {
-                                    rgb(white).opacity(0.28)
-                                }
-                            })
-                            .hover(|s| s.bg(rgb(tokens::player::SCRIM).opacity(0.76)))
-                            .active(|s| s.opacity(0.76))
-                            .role(AccessibilityRole::Button)
-                            .label("更多空间操作")
-                            .accessibility_state(move || {
-                                selection(shows_focus(ctx.get(), focused()))
-                            })
-                            .on_press(press)
-                            .tooltip(controls::icon_hint("更多空间操作"))
-                            .test_id("space-more")
-                            .child(icon(MORE_HORIZ, 18., move || {
-                                if shows_focus(ctx.get(), focused()) {
-                                    tokens::ACCENT.rgba()
-                                } else {
-                                    rgb(white)
-                                }
-                            })),
+                        ui_nsh_widgets::space::scrim_icon_button(
+                            ctx,
+                            MORE_HORIZ,
+                            "更多空间操作",
+                            focused,
+                            press,
+                        )
+                        .test_id("space-more"),
                     )
                 }
                 _ => {}

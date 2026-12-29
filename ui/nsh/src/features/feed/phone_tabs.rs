@@ -2,7 +2,7 @@ use super::*;
 use crate::kit::focus::{focus_chrome, shows_focus};
 
 impl Browser {
-    pub(super) fn phone_tabs(self, social: bool) -> View {
+    pub(super) fn phone_tabs(self, social: bool, pager: Stored<Option<phone::Pager>>) -> View {
         use crate::kit::tabs::{TopTabItem, TopTabs};
 
         let items = if social {
@@ -42,8 +42,7 @@ impl Browser {
                 if social {
                     social::phone_index(route)
                 } else {
-                    let current = Tab::of(route)?.primary();
-                    PHONE_TABS.iter().position(|&t| t == current)
+                    phone::home_index(route)
                 }
             })
         };
@@ -62,6 +61,8 @@ impl Browser {
                 self.shell.note_touch_input();
                 if social {
                     social::activate(self, i);
+                } else if let Some(page) = pager.get() {
+                    page.select(self, i);
                 } else {
                     self.select_tool(navigation::tool(PHONE_TABS[i]));
                 }
@@ -103,39 +104,23 @@ impl Browser {
         )
         .test_id("chart-back");
         let title = dynamic(move || {
-            use app_core::pgc_browse::{BrowseKind, IndexCategory};
             let route = self.route.get();
-            let title = match &route {
-                Browse::Channel(Channel::Rank(category)) => {
-                    format!("排行榜 · {}", category.label())
-                }
-                Browse::Channel(Channel::Weekly(issue)) => {
-                    format!("每周必看 · 第{}期", issue.number)
-                }
-                Browse::Home(Home::Weekly) => "每周必看 · 最新一期".into(),
-                Browse::Home(Home::Ranking) => "排行榜 · 全站".into(),
-                Browse::Channel(Channel::Following(query)) => match query.kind {
-                    BrowseKind::Anime => "我的追番".into(),
-                    BrowseKind::Film => "我的追剧".into(),
-                },
-                Browse::Channel(Channel::Index(IndexCategory::Anime, _)) => "番剧索引".into(),
-                Browse::Channel(Channel::Index(IndexCategory::Film(cat), _)) => {
-                    format!("影视索引 · {}", cat.label())
-                }
-                Browse::Live(mobile_client::live::Browse::Following, _) => "关注直播".into(),
-                _ => Home::Classics.label().to_owned(),
-            };
-            let row = view()
+            let (title, caption) = self.chart_title(&route);
+            let label = caption.as_ref().map_or_else(
+                || title.clone(),
+                |number| format!("每周必看，{title}，{number}"),
+            );
+            let mut row = view()
                 .test_id("chart-title")
                 .flex_row()
                 .flex_shrink(1.)
                 .min_w_0()
-                .h(px(34.))
+                .h(px(if caption.is_some() { 44. } else { 34. }))
                 .px(px(8.))
                 .items_center()
                 .gap(px(4.))
                 .child(
-                    text(title.clone())
+                    text(title)
                         .flex_shrink(1.)
                         .min_w_0()
                         .text_size(move || {
@@ -149,13 +134,24 @@ impl Browser {
                         .font_weight(FontWeight::MEDIUM)
                         .number_of_lines(1),
                 );
+            if let Some(number) = caption {
+                row = row.child(
+                    text(number)
+                        .test_id("weekly-caption")
+                        .flex_none()
+                        .ml(px(4.))
+                        .text_size(px(13.))
+                        .text_color(tokens::MUTED)
+                        .number_of_lines(1),
+                );
+            }
             let inner = if !channels::has_picker(&route) {
                 row
             } else {
                 let focused = move || self.focused(Focus::Filter(0));
                 focus_chrome(
                     row.role(AccessibilityRole::Button)
-                        .label(title)
+                        .label(label)
                         .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
                         .on_press(move || {
                             self.shell.note_touch_input();
@@ -192,10 +188,6 @@ impl Browser {
                     .h(move || px(ctx.get().top_bar_height()))
                     .child(back)
                     .child(title)
-                    .child(when(
-                        move || self.route.with(|r| chart(r) && !r.portrait()),
-                        move || playlist::button(self, 1),
-                    ))
                     .child(dynamic(move || {
                         if let Browse::Channel(Channel::Following(query)) = self.route.get() {
                             let list = self.anime.list_mode.get();
@@ -267,78 +259,84 @@ impl Browser {
                         )
                     })),
             )
-            .child(dynamic(move || {
+    }
+
+    fn chart_title(self, route: &Browse) -> (String, Option<String>) {
+        use app_core::pgc_browse::{BrowseKind, IndexCategory};
+        let title = match route {
+            Browse::Channel(Channel::Rank(category)) => {
+                format!("排行榜 · {}", category.label())
+            }
+            Browse::Channel(Channel::Weekly(issue)) => return weekly_title(Some(issue)),
+            Browse::Home(Home::Weekly) => {
                 self.revision.get();
-                let count = self.count.get();
-                let subtitle = match self.route.get() {
-                    Browse::Home(Home::Weekly) => self.rows.with(|rows| {
-                        rows.issue
-                            .as_ref()
-                            .map(|issue| weekly_caption(issue, Some(count)))
-                    }),
-                    Browse::Channel(Channel::Weekly(issue)) => Some(weekly_caption(
-                        &issue,
-                        (count > 0 || self.load.with(|l| !l.is_loading() && l.error().is_none()))
-                            .then_some(count),
-                    )),
-                    _ => None,
-                };
-                subtitle.map(|title| {
-                    view()
-                        .test_id("weekly-caption")
-                        .h(px(28.))
-                        .justify_center()
-                        .px(px(12.))
-                        .child(
-                            text(title)
-                                .text_size(px(12.))
-                                .text_color(WEEKLY_CAPTION_TONE)
-                                .number_of_lines(1),
-                        )
+                return self.rows.with(|rows| weekly_title(rows.issue.as_ref()));
+            }
+            Browse::Home(Home::Ranking) => "排行榜 · 全站".into(),
+            Browse::Channel(Channel::Following(query)) => match query.kind {
+                BrowseKind::Anime => "我的追番".into(),
+                BrowseKind::Film => "我的追剧".into(),
+            },
+            Browse::Channel(Channel::Index(IndexCategory::Anime, _)) => "番剧索引".into(),
+            Browse::Channel(Channel::Index(IndexCategory::Film(cat), _)) => {
+                format!("影视索引 · {}", cat.label())
+            }
+            Browse::Live(
+                mobile_client::live::Browse::Following | mobile_client::live::Browse::History,
+                _,
+            ) => "关注与历史".into(),
+            Browse::Live(
+                mobile_client::live::Browse::Channel {
+                    area, detail: true, ..
+                },
+                name,
+            ) => self
+                .live_home
+                .areas
+                .with(|areas| {
+                    areas
+                        .iter()
+                        .find(|a| a.id == area.parent)
+                        .map(|a| a.name.clone())
                 })
-            }))
+                .unwrap_or_else(|| name.clone()),
+            Browse::Live(_, name) => name.clone(),
+            _ => Home::Classics.label().to_owned(),
+        };
+        (title, None)
     }
 }
 
-const WEEKLY_CAPTION_TONE: tokens::Tone = tokens::MUTED;
-
-fn weekly_caption(issue: &app_core::feed::WeeklyIssue, count: Option<usize>) -> String {
-    let mut parts = vec![format!("第{}期", issue.number)];
-    if let Some(dates) = issue.dates {
-        parts.push(format!(
-            "{} - {}",
-            dates.start.format("%m.%d"),
-            dates.end.format("%m.%d")
-        ));
+fn weekly_title(issue: Option<&app_core::feed::WeeklyIssue>) -> (String, Option<String>) {
+    let Some(issue) = issue else {
+        return ("每周必看 · 最新一期".into(), None);
+    };
+    let caption = format!("第{}期", issue.number);
+    match issue.subject.trim() {
+        "" => (caption, None),
+        subject => (subject.to_owned(), Some(caption)),
     }
-    if let Some(n) = count {
-        parts.push(format!("共{n}个视频"));
-    }
-    parts.join(" · ")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::weekly_caption;
-    use app_core::feed::{WeeklyIssue, WeeklyIssueDates};
+    use super::weekly_title;
+    use app_core::feed::WeeklyIssue;
 
     #[test]
-    fn captions_keep_zero_counts_distinct_from_missing_counts_and_dates() {
+    fn weekly_heading_prefers_the_subject_and_falls_back_to_the_issue_number() {
         let mut issue = WeeklyIssue {
             number: 35,
-            name: String::new(),
-            subject: String::new(),
+            name: "2019第35期 11.15 - 11.21".into(),
+            subject: "本期主题".into(),
             dates: None,
         };
-        assert_eq!(weekly_caption(&issue, None), "第35期");
-        assert_eq!(weekly_caption(&issue, Some(0)), "第35期 · 共0个视频");
-        issue.dates = Some(WeeklyIssueDates {
-            start: "2025-12-29".parse().unwrap(),
-            end: "2026-01-04".parse().unwrap(),
-        });
         assert_eq!(
-            weekly_caption(&issue, Some(7)),
-            "第35期 · 12.29 - 01.04 · 共7个视频"
+            weekly_title(Some(&issue)),
+            ("本期主题".into(), Some("第35期".into()))
         );
+        issue.subject.clear();
+        assert_eq!(weekly_title(Some(&issue)), ("第35期".into(), None));
+        assert_eq!(weekly_title(None), ("每周必看 · 最新一期".into(), None));
     }
 }

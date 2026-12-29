@@ -7,29 +7,33 @@ use crate::{
 };
 use nsh_core::{element::ImageSrc, prelude::*};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Level {
+    pub label: &'static str,
+    pub svg: &'static str,
+    pub width: u8,
+}
+
+impl Level {
+    pub fn view(self, size: f32) -> View {
+        let scale = size / 11.;
+        view().flex_none().label(self.label).child(
+            svg(ImageSrc::svg_markup(self.svg))
+                .w(px(f32::from(self.width) * scale))
+                .h(px(13. * scale)),
+        )
+    }
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Identity {
     pub name: String,
     pub avatar: Option<String>,
-    pub level: Option<u8>,
+    pub level: Option<Level>,
 }
 impl Identity {
     pub fn view(&self, details: impl IntoElement) -> View {
         let white = rgb(crate::player::INK);
-        let badge = |s: String, color| {
-            view()
-                .flex_none()
-                .rounded(px(tokens::radius::XS))
-                .bg(rgb(0).opacity(0.46))
-                .px(px(4.))
-                .child(
-                    text(s)
-                        .text_size(px(11.))
-                        .text_color(color)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .number_of_lines(1),
-                )
-        };
         view()
             .flex_row()
             .min_w_0()
@@ -57,10 +61,7 @@ impl Identity {
                                     .text_color(white)
                                     .test_id("creator-name"),
                             )
-                            .children(
-                                self.level
-                                    .map(|level| badge(format!("LV{level}"), rgb(0xffce70))),
-                            ),
+                            .children(self.level.map(|level| level.view(11.))),
                     )
                     .child(details),
             )
@@ -68,7 +69,7 @@ impl Identity {
     pub fn reactive_view(
         name: impl IntoReactive<SharedString>,
         avatar: impl Fn() -> Option<String> + Copy + 'static,
-        level: impl Fn() -> Option<u8> + Copy + 'static,
+        level: impl Fn() -> Option<Level> + Copy + 'static,
         details: impl IntoElement,
     ) -> View {
         let white = rgb(crate::player::INK);
@@ -100,22 +101,7 @@ impl Identity {
                                     .text_color(white)
                                     .test_id("creator-name"),
                             )
-                            .child(dynamic(move || {
-                                level.get().map(|level| {
-                                    view()
-                                        .flex_none()
-                                        .rounded(px(tokens::radius::XS))
-                                        .bg(rgb(0).opacity(0.46))
-                                        .px(px(4.))
-                                        .child(
-                                            text(format!("LV{level}"))
-                                                .text_size(px(11.))
-                                                .text_color(rgb(0xffce70))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .number_of_lines(1),
-                                        )
-                                })
-                            })),
+                            .child(dynamic(move || level.get().map(|level| level.view(11.)))),
                     )
                     .child(details),
             )
@@ -185,7 +171,9 @@ pub fn reactive_banner(
                 .gradient_from(rgb(tokens::player::SCRIM).opacity(0.83))
                 .gradient_via(rgb(tokens::player::SCRIM).opacity(0.5))
                 .gradient_via_position(Percentage(0.35))
-                .gradient_to(tokens::transparent())
+                .gradient_to(move || {
+                    rgb(tokens::player::SCRIM).opacity(if narrow.get() { 0.24 } else { 0. })
+                })
                 .pointer_events(PointerEvents::None),
         )
         .child(
@@ -257,13 +245,7 @@ pub fn scrim_actions() -> View {
         .flex_none()
         .flex_row()
         .items_center()
-        .gap(px(4.))
-        .px(px(4.))
-        .py(px(2.))
-        .rounded(px(tokens::radius::SM))
-        .bg(rgb(tokens::player::SCRIM).opacity(0.56))
-        .border_1()
-        .border_color(rgb(0xffffff).opacity(0.14))
+        .gap(px(tokens::space::XS))
 }
 
 pub fn scrim_divider() -> View {
@@ -384,17 +366,23 @@ pub fn scrim_button(
         .flex_row()
         .items_center()
         .justify_center()
-        .h(move || px(ctx.get().controls().scale.pill_height))
+        .h(move || {
+            px(ctx
+                .get()
+                .controls()
+                .scale
+                .pill_height
+                .max(tokens::MIN_TOUCH_TARGET))
+        })
         .px(move || {
             px(if ctx.get().controls().layout == ControlLayout::Tv {
                 tokens::space::LG
             } else {
-                tokens::space::MD
+                tokens::space::SM
             })
         })
-        .gap(px(tokens::space::SM))
+        .gap(px(tokens::space::XS))
         .rounded(move || px(ctx.get().controls().radii.small))
-        .hit_slop(move || phone_hit_slop(ctx.get()))
         .role(AccessibilityRole::Button)
         .label(move || label.get())
         .disabled(move || !enabled())
@@ -440,6 +428,7 @@ pub fn scrim_button(
             text(caption)
                 .text_size(move || px(ctx.get().controls().typography.label))
                 .text_color(ink)
+                .map(tokens::overlay_text)
                 .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(1),
         )
@@ -462,11 +451,17 @@ pub fn scrim_icon_button(
     };
     view()
         .flex_none()
-        .size(move || px(ctx.get().controls().scale.pill_height))
+        .size(move || {
+            px(ctx
+                .get()
+                .controls()
+                .scale
+                .pill_height
+                .max(tokens::MIN_TOUCH_TARGET))
+        })
         .items_center()
         .justify_center()
         .rounded(move || px(ctx.get().controls().radii.small))
-        .hit_slop(move || phone_hit_slop(ctx.get()))
         .role(AccessibilityRole::Button)
         .label(name)
         .tooltip(icon_hint(name))

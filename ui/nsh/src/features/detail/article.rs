@@ -83,7 +83,7 @@ fn visible_media(blocks: &[Block], first: usize, last: usize) -> Option<Inline> 
     let mut distance = usize::MAX;
     for row in first.max(1)..=last.min(blocks.len()) {
         match &blocks[row - 1] {
-            Block::Repost(items) => {
+            Block::Repost { blocks: items, .. } => {
                 if let Some(media) = visible_media(items, 1, items.len()) {
                     return Some(media);
                 }
@@ -437,6 +437,9 @@ impl Reader {
                     add(Entry::Section(index + 1), label.clone(), "章节", false);
                 }
                 for (i, reference) in doc.body.references.iter().enumerate() {
+                    if self.shell.tv && matches!(reference.target, service::Link::Web(_)) {
+                        continue;
+                    }
                     let label = if reference.label.is_empty() {
                         format!("链接 {}", i + 1)
                     } else {
@@ -445,6 +448,7 @@ impl Reader {
                     let kind = match &reference.target {
                         service::Link::Target(_) => "站内链接",
                         service::Link::Search(_) => "搜索",
+                        service::Link::Web(_) => "网页链接",
                     };
                     add(Entry::Link(i), label, kind, false);
                 }
@@ -513,6 +517,14 @@ impl Reader {
                 service::Link::Search(term) => {
                     self.nav
                         .search_article(self.location(), term.clone(), self.grid_link);
+                }
+                service::Link::Web(url) => {
+                    if !self.shell.tv {
+                        self.shell.open_web(
+                            crate::features::web::WebRequest::link(url.clone())
+                                .on_error(move |msg| self.feedback.set(msg.to_owned())),
+                        );
+                    }
                 }
             }
         }
@@ -998,10 +1010,16 @@ impl Reader {
                             .border_color(DIVIDER)
                             .child(self.sort_bar(false))
                     } else {
-                        view().px(px(18.)).py(px(7.)).child(self.row(i))
+                        view().px(px(16.)).py(px(5.)).child(self.row(i))
                     }
                 }),
-                move |list| if combined { self.track(list) } else { list },
+                move |list| {
+                    self.discussion.wrap_pull_refresh(if combined {
+                        self.track(list)
+                    } else {
+                        list
+                    })
+                },
             ))
             .child(self.discussion.phone_replies(self.panel, login))
     }
@@ -1093,8 +1111,8 @@ impl Reader {
             })
             .estimated_item_size(px(136.))
             .content_padding_x(px(pad_x))
-            .content_padding_y(px(16.))
-            .row_gap(px(14.))
+            .content_padding_y(px(14.))
+            .row_gap(px(10.))
             .flex_1()
             .w_full()
             .max_w(px(if self.shell.tv { 920. } else { 720. }))
@@ -1501,7 +1519,8 @@ impl Reader {
     fn title(self) -> View {
         let doc = self.document.get();
         let tv = self.shell.tv;
-        let topic = doc.dynamic.as_ref().and_then(|d| d.topic.clone());
+        let is_dynamic = doc.dynamic.is_some();
+        let topic = doc.dynamic.as_ref().and_then(|d| d.topic.as_ref());
         let uid = doc.author.as_ref().map(|a| a.id);
         view()
             .w_full()
@@ -1509,8 +1528,16 @@ impl Reader {
             .child(dynamic(move || {
                 let doc = self.document.get();
                 let mut info = vec![];
+                let mut badges = vec![];
                 if self.pinned.get() {
-                    info.push("置顶".to_owned());
+                    if is_dynamic {
+                        badges.push(("置顶".to_owned(), true));
+                    } else {
+                        info.push("置顶".to_owned());
+                    }
+                }
+                if doc.dynamic.as_ref().is_some_and(|d| d.private) {
+                    badges.push(("仅自己可见".to_owned(), false));
                 }
                 if let Some(date) = &doc.published {
                     info.push(date.to_owned());
@@ -1525,7 +1552,9 @@ impl Reader {
                 {
                     info.push(format!("{} 赞", number(likes)));
                 }
-                if let Some(comments) = doc.comments {
+                if (!is_dynamic || tv)
+                    && let Some(comments) = doc.comments
+                {
                     info.push(format!("{} 评论", number(comments)));
                 }
                 reader::Header {
@@ -1534,7 +1563,9 @@ impl Reader {
                         .author
                         .as_ref()
                         .map(|a| (a.name.clone(), a.avatar.clone())),
-                    meta: info.join("  ·  "),
+                    meta: info.join(" · "),
+                    badges,
+                    dynamic: is_dynamic,
                 }
                 .render(
                     tv,
@@ -1546,38 +1577,131 @@ impl Reader {
                     interactive.then(|| self.author_button()),
                 )
             }))
-            .child(topic.map(|tag| {
-                let topic_id = tag.id;
-                let label = format!("#{}#", tag.name.trim_matches('#'));
-                view().flex_row().child(
-                    view()
-                        .test_id("article-topic-chip")
-                        .px(px(10.))
-                        .py(px(4.))
-                        .rounded_full()
-                        .bg(tokens::SELECTION)
-                        .role(AccessibilityRole::Button)
-                        .label(label.clone())
-                        .on_press(move || {
-                            self.follow(Target::Social(social::Link::Topic(topic_id)));
-                        })
-                        .child(text(label).text_size(px(12.)).text_color(tokens::ACCENT)),
-                )
-            }))
+            .child(topic.and_then(|tag| self.topic(tag, None)))
+    }
+
+    fn topic(self, tag: &app_core::dynamics::Topic, repost_id: Option<&str>) -> Option<View> {
+        let id = tag.id;
+        reader::topic(
+            &tag.name,
+            self.shell.policy_untracked().is_phone(),
+            repost_id,
+            move || {
+                self.follow(Target::Social(social::Link::Topic(id)));
+            },
+        )
+    }
+
+    fn font_size(self) -> f32 {
+        (if self.shell.tv { 21. } else { 15. }) * ZOOM[self.scale.get()]
     }
 
     fn block(self, block: Option<&Block>) -> View {
+        self.block_in(block, false, 0)
+    }
+
+    fn block_in(self, block: Option<&Block>, quoted: bool, depth: usize) -> View {
         let doc = self.document.get();
         match block {
-            Some(Block::Repost(items)) => view()
-                .w_full()
-                .bg(tokens::SURFACE)
-                .border_1()
-                .border_color(DIVIDER)
-                .rounded(px(10.))
-                .p(px(12.))
-                .gap(px(10.))
-                .children(items.iter().map(|b| self.block(Some(b)))),
+            Some(Block::Repost { meta, blocks }) => {
+                let source = meta.source;
+                let author_uid = meta.author.as_ref().map(|a| a.id);
+                let header = reader::RepostHeader {
+                    author: meta
+                        .author
+                        .as_ref()
+                        .map(|a| (a.name.clone(), a.avatar.clone())),
+                    published: meta.published.clone(),
+                    title: meta.title.clone(),
+                };
+                let body_end = blocks
+                    .iter()
+                    .take_while(|b| matches!(b, Block::Paragraph(TextKind::Paragraph, _)))
+                    .count();
+                let (chars, newlines) =
+                    blocks[..body_end].iter().fold((0usize, 0usize), |acc, b| {
+                        if let Block::Paragraph(_, runs) = b {
+                            runs.iter().fold(acc, |(c, n), r| {
+                                (
+                                    c + r.span.text.chars().count(),
+                                    n + r.span.text.matches('\n').count(),
+                                )
+                            })
+                        } else {
+                            acc
+                        }
+                    });
+                let collapsible =
+                    !self.shell.tv && body_end > 0 && (body_end > 1 || chars > 160 || newlines > 4);
+                let mut children = Vec::new();
+                if collapsible {
+                    let expanded = signal(false);
+                    let id = format!("{depth}");
+                    let paragraphs: Rc<Vec<Vec<reader::Span<usize>>>> = Rc::new(
+                        blocks[..body_end]
+                            .iter()
+                            .filter_map(|b| match b {
+                                Block::Paragraph(_, runs) => Some(self.paragraph_spans(runs)),
+                                _ => None,
+                            })
+                            .collect(),
+                    );
+                    let paragraphs_view = paragraphs.clone();
+                    children.push(
+                        view()
+                            .w_full()
+                            .gap(px(6.))
+                            .child(dynamic(move || {
+                                if expanded.get() {
+                                    view().w_full().gap(px(6.)).children(
+                                        paragraphs_view.iter().cloned().map(|spans| {
+                                            reader::paragraph_with_lines(
+                                                reader::Kind::Paragraph,
+                                                spans,
+                                                move || self.font_size(),
+                                                None,
+                                                move |i| self.link(i),
+                                            )
+                                        }),
+                                    )
+                                } else {
+                                    let first =
+                                        paragraphs_view.first().cloned().unwrap_or_default();
+                                    reader::paragraph_with_lines(
+                                        reader::Kind::Paragraph,
+                                        first,
+                                        move || self.font_size(),
+                                        Some(5),
+                                        move |i| self.link(i),
+                                    )
+                                }
+                            }))
+                            .child(reader::expand_toggle(&id, expanded, move || {
+                                expanded.update(|v| *v = !*v);
+                            })),
+                    );
+                    for item in &blocks[body_end..] {
+                        children.push(self.block_in(Some(item), true, depth + 1));
+                    }
+                } else {
+                    for item in blocks {
+                        children.push(self.block_in(Some(item), true, depth + 1));
+                    }
+                }
+                let id = format!("{depth}");
+                reader::repost_card(
+                    &id,
+                    header,
+                    self.shell.tv,
+                    move || self.font_size(),
+                    move || self.follow(Target::Reading(source)),
+                    author_uid.map(|uid| move || self.follow(Target::Creator(uid.into()))),
+                    meta.topic
+                        .as_ref()
+                        .and_then(|tag| self.topic(tag, Some(&id))),
+                    children,
+                )
+            }
             Some(Block::Tag(label)) => view().flex_row().child(
                 view()
                     .bg(RAISED)
@@ -1587,7 +1711,12 @@ impl Reader {
                     .child(text(label.clone()).text_size(px(12.)).text_color(MUTED)),
             ),
             Some(Block::Paragraph(kind, runs)) => self.paragraph(*kind, runs),
-            Some(Block::Media { reference, cover }) => {
+            Some(Block::Media {
+                reference,
+                cover,
+                badge,
+                meta,
+            }) => {
                 let idx = *reference;
                 let label = &doc.body.references[idx].label;
                 let tv = self.shell.tv;
@@ -1596,25 +1725,39 @@ impl Reader {
                         && self.focus.get() == Focus::Body
                         && self.visible_media.get() == Some(Inline::Link(idx))
                 };
-                reader::media(idx, label.clone(), cover.clone(), tv, selected, move || {
-                    self.link(idx)
-                })
+                reader::media(
+                    idx,
+                    label.clone(),
+                    cover.clone(),
+                    badge.clone(),
+                    meta.clone(),
+                    tv,
+                    selected,
+                    move || self.link(idx),
+                )
             }
             Some(Block::Rule) => crate::kit::divider(),
             Some(Block::Album(range)) => {
                 let start = range.start;
-                view().items_center().child(rich::post_grid(
+                let grid = rich::post_grid(
                     &format!("article-{start}"),
                     &doc.body.images[range.clone()],
                     range.len(),
                     move |i| self.show_picture(start + i),
-                ))
+                );
+                if quoted {
+                    view().w_full().child(grid)
+                } else {
+                    view().w_full().items_start().child(grid)
+                }
             }
             Some(&Block::Image(i)) => {
                 let picture = &doc.body.images[i];
+                let display = mobile_client::rich::width_thumbnail(&picture.url, 960)
+                    .unwrap_or_else(|| picture.url.clone());
                 reader::picture(
                     i,
-                    picture.url.clone(),
+                    display,
                     picture.size,
                     move || {
                         self.shell.keys.get()
@@ -1630,24 +1773,25 @@ impl Reader {
             None => view(),
         }
     }
-    fn paragraph(self, kind: TextKind, runs: &[Run]) -> View {
-        let kind = match kind {
-            TextKind::Heading => reader::Kind::Heading,
-            TextKind::Quote => reader::Kind::Quote,
-            TextKind::Code => reader::Kind::Code,
-            TextKind::Paragraph => reader::Kind::Paragraph,
-        };
-        let spans = runs
-            .iter()
+    fn paragraph_spans(self, runs: &[Run]) -> Vec<reader::Span<usize>> {
+        let doc = self.document.get();
+        runs.iter()
             .map(|r| {
                 let s = &r.span;
+                let interactive_ref = r.reference.filter(|&idx| {
+                    !(self.shell.tv
+                        && matches!(
+                            doc.body.references.get(idx).map(|r| &r.target),
+                            Some(service::Link::Web(_))
+                        ))
+                });
                 let run = if let Some(source) = &s.emoji {
                     RichRun::Emote {
                         source: source.clone(),
                         label: s.text.clone(),
-                        large: false,
+                        large: s.emoji_size == app_core::comments::EmoteSize::Large,
                     }
-                } else if let Some(i) = r.reference {
+                } else if let Some(i) = interactive_ref {
                     RichRun::link(s.text.clone(), i)
                 } else {
                     RichRun::Plain(s.text.clone())
@@ -1659,11 +1803,20 @@ impl Reader {
                     strike: s.strike,
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    fn paragraph(self, kind: TextKind, runs: &[Run]) -> View {
+        let kind = match kind {
+            TextKind::Heading => reader::Kind::Heading,
+            TextKind::Quote => reader::Kind::Quote,
+            TextKind::Code => reader::Kind::Code,
+            TextKind::Paragraph => reader::Kind::Paragraph,
+        };
         reader::paragraph(
             kind,
-            spans,
-            move || (if self.shell.tv { 21. } else { 15.5 }) * ZOOM[self.scale.get()],
+            self.paragraph_spans(runs),
+            move || self.font_size(),
             move |i| self.link(i),
         )
     }

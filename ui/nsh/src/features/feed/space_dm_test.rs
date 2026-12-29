@@ -2,6 +2,7 @@ use std::{num::NonZeroU64, rc::Rc, time::Duration};
 
 use super::*;
 use app_core::space::{
+    UserLevel,
     account::{
         BalanceRecord, LoginDevice, LoginRecord, PrivacyKey, PrivacySetting, ProfileFields, Sex,
     },
@@ -27,7 +28,7 @@ fn sample_creator(id: u64, medals_visible: bool, live: bool) -> CreatorProfile {
         avatar: Some("https://i0.hdslb.com/bfs/face/member/noface.jpg".into()),
         banner: None,
         description: "测试个性签名".into(),
-        level: Some(6),
+        level: Some(UserLevel::Senior),
         following: Some(42),
         followers: Some(12800),
         tabs: vec![
@@ -182,7 +183,7 @@ fn OwnSpaceHarness() -> impl IntoElement {
             id: Some(uid),
             name: "测试主账号".into(),
             avatar: None,
-            level: Some(6),
+            level: crate::kit::user_level(UserLevel::Regular(6)),
             vip: true,
             coins: Some("128".into()),
             bcoins: Some("12".into()),
@@ -852,14 +853,27 @@ fn phone_creator_space_separates_tabs_filters_stats_and_medals_notices() -> Resu
         "portrait meta stays inside banner scrim"
     );
     assert!(
-        actions.bounds.origin.y.0 >= banner.bounds.origin.y.0 + banner.bounds.size.height.0 - 1.,
-        "portrait actions must sit below banner artwork"
+        actions.bounds.origin.y.0 >= banner.bounds.origin.y.0 - 1.
+            && actions.bounds.origin.y.0 + actions.bounds.size.height.0
+                <= banner.bounds.origin.y.0 + banner.bounds.size.height.0 + 1.,
+        "portrait secondary actions dock inside banner top-right"
     );
-    for id in ["id:follow-2002", "id:creator-whisper", "id:creator-actions"] {
+    assert!(
+        ui.screen()
+            .view_style("id:creator-banner-actions")?
+            .is_some_and(|style| {
+                style.background_color.is_none() && style.border_widths == [px(0.); 4]
+            })
+    );
+    for id in ["id:creator-whisper", "id:creator-actions"] {
         let cell = ui.screen().layout(id)?.ok_or(id)?;
+        assert!(cell.bounds.size.height.0 >= tokens::MIN_TOUCH_TARGET);
+        assert!(cell.bounds.size.width.0 >= tokens::MIN_TOUCH_TARGET);
         assert!(
-            cell.bounds.origin.y.0 >= banner.bounds.origin.y.0 + banner.bounds.size.height.0 - 1.,
-            "{id} must not overlap banner artwork in portrait"
+            cell.bounds.origin.y.0 >= banner.bounds.origin.y.0 - 1.
+                && cell.bounds.origin.y.0 + cell.bounds.size.height.0
+                    <= banner.bounds.origin.y.0 + banner.bounds.size.height.0 + 1.,
+            "{id} should sit inside banner top-right dock in portrait"
         );
     }
 
@@ -884,8 +898,12 @@ fn phone_creator_space_separates_tabs_filters_stats_and_medals_notices() -> Resu
     );
     let follow = ui.screen().layout("id:follow-2002")?.ok_or("follow")?;
     assert!(
-        follow.bounds.size.width.0 >= ui_nsh_widgets::UserCard::FOLLOW_WIDTH - 1.,
-        "portrait follow button fills attached card footer width"
+        follow.bounds.origin.y.0 >= banner.bounds.origin.y.0 + banner.bounds.size.height.0 - 1.,
+        "portrait follow sits in attached card footer below banner"
+    );
+    assert!(
+        (follow.bounds.size.width.0 - ui_nsh_widgets::UserCard::FOLLOW_WIDTH).abs() < 1.,
+        "portrait follow button keeps compact fixed width"
     );
     let stats = ui.screen().layout("id:creator-stats")?.ok_or("stats")?;
     let bio = ui.screen().layout("id:creator-bio")?.ok_or("bio")?;
@@ -898,14 +916,14 @@ fn phone_creator_space_separates_tabs_filters_stats_and_medals_notices() -> Resu
         "portrait stats sit below banner artwork"
     );
     assert!(
+        follow.bounds.origin.x.0 >= stats.bounds.origin.x.0 + stats.bounds.size.width.0 - 1.,
+        "portrait compact follow aligns to the right of stats on row 1"
+    );
+    assert!(
         bio.bounds.origin.x.0 >= card.bounds.origin.x.0 + 11.5,
         "portrait bio sits inside card footer"
     );
     assert!(bio.bounds.origin.y.0 >= stats.bounds.origin.y.0 + stats.bounds.size.height.0 - 1.);
-    assert!(
-        actions.bounds.origin.y.0 >= bio.bounds.origin.y.0 + bio.bounds.size.height.0 - 1.,
-        "portrait action row sits cleanly below stats and bio inside attached footer"
-    );
     assert!(ui.shows("1.3万 粉丝 · 42 关注"));
     assert!(ui.shows("测试个性签名"));
 
@@ -992,8 +1010,13 @@ fn phone_and_tablet_space_subfilters_switch_between_segmented_and_filter_strip()
         assert!(own.shows("图文"));
 
         let more = own.screen().layout("id:space-more")?.ok_or("space-more")?;
-        assert_eq!(more.bounds.size.width, px(34.));
-        assert_eq!(more.bounds.size.height, px(34.));
+        assert!(more.bounds.size.width.0 >= tokens::MIN_TOUCH_TARGET);
+        assert_eq!(more.bounds.size.width, more.bounds.size.height);
+        assert!(
+            own.screen()
+                .view_style("id:space-more")?
+                .is_some_and(|s| s.background_color.is_none())
+        );
 
         own.send_host_event("test.cmd", json!("open-rich-uploads"))?;
         own.wait_for("id:own-space-subfilters >> id:space-subfilters-strip")?;
@@ -1075,6 +1098,7 @@ fn light_glacier_palette() -> tokens::UiPalette {
         hover: rgb(0xe4eff8),
         pressed: rgb(0xd7e7f4),
         accent: rgb(0x165d95),
+        accent_fill: None,
         player_accent: rgb(0x165d95),
         accent_hover: rgb(0x124f7e),
         accent_active: rgb(0x0f436b),
@@ -1141,7 +1165,7 @@ fn CreatorBannerLightLandscapeFixture() -> impl IntoElement {
     let identity = ui_nsh_widgets::space::Identity {
         name: "测试 UP".into(),
         avatar: None,
-        level: Some(6),
+        level: crate::kit::user_level(UserLevel::Regular(6)),
     }
     .view(
         text("UID 2002")
@@ -1150,7 +1174,7 @@ fn CreatorBannerLightLandscapeFixture() -> impl IntoElement {
             .test_id("banner-meta"),
     );
     let actions = ui_nsh_widgets::space::scrim_actions()
-        .test_id("banner-glass")
+        .test_id("banner-actions")
         .child(
             ui_nsh_widgets::space::scrim_button(
                 ctx,
@@ -1161,7 +1185,7 @@ fn CreatorBannerLightLandscapeFixture() -> impl IntoElement {
                 || true,
                 || {},
             )
-            .test_id("glass-follow"),
+            .test_id("banner-follow"),
         )
         .child(
             ui_nsh_widgets::space::scrim_button(
@@ -1173,11 +1197,11 @@ fn CreatorBannerLightLandscapeFixture() -> impl IntoElement {
                 || true,
                 || {},
             )
-            .test_id("glass-whisper"),
+            .test_id("banner-whisper"),
         )
         .child(
             ui_nsh_widgets::space::scrim_icon_button(ctx, MORE_HORIZ, "空间操作", || false, || {})
-                .test_id("glass-more"),
+                .test_id("banner-more"),
         );
     view().size_full().child(
         ui_nsh_widgets::space::banner(None, false, identity, Some(actions))
@@ -1196,7 +1220,7 @@ fn CreatorBannerLightPortraitFixture() -> impl IntoElement {
     let identity = ui_nsh_widgets::space::Identity {
         name: "测试 UP".into(),
         avatar: None,
-        level: Some(6),
+        level: crate::kit::user_level(UserLevel::Regular(6)),
     }
     .view(
         text("UID 2002")
@@ -1245,7 +1269,41 @@ fn CreatorBannerLightPortraitFixture() -> impl IntoElement {
 }
 
 #[test]
-fn creator_banner_actions_match_frosted_glass_in_landscape_and_native_below_banner_in_portrait()
+fn level_badges_keep_their_aspect_ratios_at_phone_and_tv_sizes() -> Result<(), String> {
+    #[component]
+    fn LevelBadges() -> impl IntoElement {
+        let levels = (0..=6).map(UserLevel::Regular).chain([UserLevel::Senior]);
+        view().items_start().children(levels.flat_map(|level| {
+            [11., 16.].into_iter().filter_map(move |size| {
+                let badge = crate::kit::user_level(level)?;
+                Some(badge.view(size).test_id(&format!("{}-{size}", badge.label)))
+            })
+        }))
+    }
+
+    let mut core = nsh_core::Core::new(nsh_core::ApproxTextEngine, Size::new(px(120.), px(360.)));
+    core.mount_root(&nsh_core::element::Root::of::<LevelBadges>());
+    let batch = core.commit().ok_or("missing badges")?;
+    for level in ui_model::space::levels::all() {
+        for size in [11., 16.] {
+            let badge = find_id(&batch, &format!("{}-{size}", level.label))?;
+            let children = children_of(&batch, badge);
+            let [artwork] = children.as_slice() else {
+                return Err("expected one level badge".into());
+            };
+            assert!(batch.items.iter().any(|item| matches!(item,
+                nsh_core::MountItem::Canvas { id, .. } if id == artwork
+            )));
+            let frame = frame_of(&batch, *artwork)?.size;
+            assert!((frame.height.0 - 13. * size / 11.).abs() < 1.);
+            assert!((frame.width.0 - f32::from(level.width) * size / 11.).abs() < 1.);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn creator_banner_actions_use_the_image_for_contrast_and_keep_native_footer_buttons()
 -> Result<(), String> {
     let light = light_glacier_palette();
 
@@ -1260,18 +1318,11 @@ fn creator_banner_actions_match_frosted_glass_in_landscape_and_native_below_bann
         CreatorBannerLightLandscapeFixture,
     >());
     let lbatch = land.commit().ok_or("missing landscape batch")?;
-    let glass = find_id(&lbatch, "banner-glass")?;
-    let glass_style = style_of(&lbatch, glass)?;
-    assert_eq!(
-        glass_style.background_color,
-        rgb(tokens::player::SCRIM).opacity(0.56).to_packed()
-    );
-    assert_ne!(glass_style.background_color, light.chrome.to_packed());
-    assert_eq!(
-        glass_style.borders.colors[0],
-        rgb(0xffffff).opacity(0.14).to_packed()
-    );
-    assert_eq!(glass_style.borders.widths.top, px(1.));
+    let actions = find_id(&lbatch, "banner-actions")?;
+    if let Ok(style) = style_of(&lbatch, actions) {
+        assert_eq!(style.background_color, tokens::transparent().to_packed());
+        assert_eq!(style.borders.widths.top, px(0.));
+    }
     let has_white_follow_ink = lbatch.items.iter().any(|item| match item {
         nsh_core::MountItem::Text { text, .. } if text.text == "已关注" => text
             .spans
@@ -1666,5 +1717,147 @@ fn reactive_avatar_hides_placeholder_after_load_and_resets_only_on_url_change() 
     ui.send_host_event("avatar.cmd", json!("tick"))?;
     ui.wait_for("text:tick 5")?;
     assert!(icons.lock().map_err(|_| "lock")?.len() > icons_before_clear);
+    Ok(())
+}
+
+#[component]
+fn CreatorFollowStabilityHarness() -> impl IntoElement {
+    crate::with_shell(|shell| {
+        let b = browser(shell);
+        b.follows.observe(b);
+        let peer_uid = uid(2002);
+        let other_peer = uid(3003);
+        let viewer_uid = uid(1001);
+        b.mine_state.user.set(User {
+            id: Some(viewer_uid),
+            name: "测试账号".into(),
+            ..Default::default()
+        });
+        b.route.set(Browse::Creator(
+            Location {
+                uid: peer_uid,
+                shelf: Shelf::Uploads,
+            }
+            .into(),
+        ));
+        b.creator.apply(&sample_creator_rich_uploads(2002), false);
+        b.creator.owner.replace(Some(peer_uid));
+        on_host_event("test.cmd", move |event| {
+            let Some(cmd) = event.as_str() else { return };
+            match cmd {
+                "seed-following" => b.follows.seed_following(peer_uid, true),
+                "open-home" => b.route.set(Browse::Creator(
+                    Location {
+                        uid: peer_uid,
+                        shelf: Shelf::Overview,
+                    }
+                    .into(),
+                )),
+                "open-dynamics" => b.route.set(Browse::Creator(
+                    Location {
+                        uid: peer_uid,
+                        shelf: Shelf::Posts,
+                    }
+                    .into(),
+                )),
+                "open-uploads" => b.route.set(Browse::Creator(
+                    Location {
+                        uid: peer_uid,
+                        shelf: Shelf::Uploads,
+                    }
+                    .into(),
+                )),
+                "open-videos" => b.route.set(Browse::Creator(
+                    Location {
+                        uid: peer_uid,
+                        shelf: Shelf::Videos,
+                    }
+                    .into(),
+                )),
+                "open-collections" => b.route.set(Browse::Creator(
+                    Location {
+                        uid: peer_uid,
+                        shelf: Shelf::Collections,
+                    }
+                    .into(),
+                )),
+                "open-medals" => b.route.set(Browse::Creator(
+                    Location {
+                        uid: peer_uid,
+                        shelf: Shelf::Medals,
+                    }
+                    .into(),
+                )),
+                "bump-revision" => b.revision.update(|n| *n += 1),
+                "switch-creator" => {
+                    b.creator.apply(&sample_creator_rich_uploads(3003), false);
+                    b.creator.owner.replace(Some(other_peer));
+                    b.route.set(Browse::Creator(
+                        Location {
+                            uid: other_peer,
+                            shelf: Shelf::Uploads,
+                        }
+                        .into(),
+                    ));
+                }
+                _ => {}
+            }
+        });
+        view()
+            .size_full()
+            .bg(tokens::BG)
+            .child(if shell.family == UiFamily::Phone {
+                b.phone_workspace()
+            } else {
+                b.large_workspace()
+            })
+    })
+}
+
+#[test]
+fn creator_follow_button_stays_stable_across_space_tab_and_subfilter_switches() -> Result<(), String>
+{
+    for (width, height, dp) in [(360., 800., 360), (800., 600., 800)] {
+        let (_dir, mut ui) = start_harness::<CreatorFollowStabilityHarness>(width, height, dp)?;
+        ui.wait_for("id:follow-2002")?;
+        ui.send_host_event("test.cmd", json!("seed-following"))?;
+        ui.wait_for("text:已关注")?;
+        let follow_id = ui.screen().id("id:follow-2002")?;
+
+        for cmd in [
+            "open-home",
+            "bump-revision",
+            "open-dynamics",
+            "bump-revision",
+            "open-uploads",
+            "open-videos",
+            "bump-revision",
+            "open-collections",
+            "bump-revision",
+            "open-medals",
+        ] {
+            ui.send_host_event("test.cmd", json!(cmd))?;
+            assert!(
+                ui.shows("已关注"),
+                "follow state reset after {cmd} at {width}x{height}"
+            );
+            assert!(
+                !ui.shows("＋ 关注"),
+                "follow button flashed unfollowed after {cmd} at {width}x{height}"
+            );
+            assert_eq!(
+                ui.screen().id("id:follow-2002")?,
+                follow_id,
+                "follow button remounted after {cmd} at {width}x{height}"
+            );
+        }
+
+        ui.send_host_event("test.cmd", json!("switch-creator"))?;
+        ui.wait_for("id:follow-3003")?;
+        assert!(
+            ui.shows("＋ 关注") && !ui.shows("已关注"),
+            "switching to another creator should reset follow state at {width}x{height}"
+        );
+    }
     Ok(())
 }

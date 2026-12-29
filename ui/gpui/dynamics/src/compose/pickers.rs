@@ -271,6 +271,7 @@ impl Picker {
                     let choice = Segment::Emoji {
                         token: emote.token.clone(),
                         url: Some(emote.url.clone()),
+                        size: emote.size,
                     };
                     Button::new(("dynamic-emote", index))
                         .ghost()

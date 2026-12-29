@@ -3610,11 +3610,23 @@ impl Room {
                                     .test_id("live-paused-icon")
                                     .role(AccessibilityRole::Button)
                                     .label("继续直播")
-                                    .size(move || px(if ctx.get().is_tv() { 64. } else { 52. }))
+                                    .size(move || {
+                                        px(if ctx.get().is_tv() {
+                                            64.
+                                        } else {
+                                            tokens::MIN_TOUCH_TARGET
+                                        })
+                                    })
                                     .rounded(px(tokens::radius::PILL))
-                                    .bg(tokens::player::floating_btn_bg())
-                                    .border_1()
-                                    .border_color(tokens::hairline_strong)
+                                    .when(ctx.get().is_tv(), |v| {
+                                        v.bg(tokens::player::floating_btn_bg())
+                                            .border_1()
+                                            .border_color(tokens::hairline_strong)
+                                    })
+                                    .when(!ctx.get().is_tv(), |v| {
+                                        v.bg(rgb(tokens::player::SCRIM)
+                                            .opacity(tokens::player::COVER_ICON_BG_ALPHA))
+                                    })
                                     .items_center()
                                     .justify_center()
                                     .active(|s| s.opacity(0.76))
@@ -3652,6 +3664,9 @@ impl Room {
                                             .number_of_lines(2),
                                     )
                                     .into_element(),
+                            ),
+                            StageOverlay::Notice(message) if !ctx.get().is_tv() => Some(
+                                ui_nsh_widgets::player::hud_notice(message, ctx).into_element(),
                             ),
                             StageOverlay::Notice(message) => Some(
                                 view()

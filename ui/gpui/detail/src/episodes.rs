@@ -19,7 +19,7 @@ use gpui_kit::{
     Anchor, Context, Div, ElementId, FontWeight, Global, ScrollHandle, ScrollStrategy, Stateful, Task,
     Window,
     component::{
-        Disableable, Icon,
+        Disableable, Icon, Selectable,
         button::{Button, ButtonVariants},
         Sizable,
         menu::{DropdownMenu, PopupMenuItem},
@@ -85,6 +85,24 @@ const MIN_SIDEBAR_LIST_HEIGHT: f32 = 96.;
 const EPISODE_ROW_GAP: f32 = 2.;
 const EPISODE_LIST_END_INSET: f32 = 4.;
 const SEASON_VISIBLE_ROWS: usize = 5;
+const PAGE_GRID_COLUMNS: usize = 3;
+const GRID_ROW_GAP: f32 = 4.;
+const PAGE_GRID_GAP: f32 = 8.;
+const GRID_ROW_PITCH: f32 = SIDEBAR_ROW_HEIGHT + GRID_ROW_GAP;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EpisodeDisplay {
+    Horizontal,
+    Grid,
+}
+
+pub(super) fn grid_height(len: usize, columns: usize) -> f32 {
+    len.div_ceil(columns) as f32 * GRID_ROW_PITCH
+}
+
+pub(super) fn episode_scroll_row(index: usize, len: usize, order: Order, columns: usize) -> usize {
+    playback_position(index, len, order) / columns
+}
 
 fn episode_toolbar(count: String, title: Option<&str>, actions: Div, palette: Palette) -> Div {
     div()
@@ -104,7 +122,17 @@ fn episode_toolbar(count: String, title: Option<&str>, actions: Div, palette: Pa
                 .child(count),
         )
         .children(title.map(|title| div().flex_1().min_w_0().truncate().child(title.to_owned())))
-        .child(actions.flex_none().flex().items_center().gap(px(2.)).ml_auto())
+        .child(
+            actions
+                .flex_none()
+                .max_w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(px(2.))
+                .ml_auto(),
+        )
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -208,11 +236,55 @@ impl EpisodeListLayout<'_> {
         matches!(self, Self::PlayerSidebar(_) | Self::Popover(_))
     }
 
-    pub(super) fn columns(self) -> usize {
+    pub(super) fn columns(self, view: &DetailView) -> usize {
         match self {
             Self::PlayerSidebar(columns) => columns,
-            _ => 1,
+            Self::Bounded { tab, .. } => view.page_episode_columns(tab),
+            Self::Popover(_) => 1,
         }
+    }
+
+    pub(super) fn display_switch(self, view: &DetailView, cx: &Context<DetailView>) -> Option<Div> {
+        let Self::Bounded { tab, .. } = self else {
+            return None;
+        };
+        let display = view.episode_display(tab)?;
+        let palette = view.palette;
+        let choices = [
+            (EpisodeDisplay::Horizontal, "list", "横版选集"),
+            (EpisodeDisplay::Grid, "layout-dashboard", "网格选集"),
+        ];
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(2.))
+                .border_1()
+                .border_color(palette.panel_border())
+                .rounded(ui::rem(5.))
+                .children(choices.map(|(mode, icon, label)| {
+                    sidebar_tool_button(label, icon, label)
+                        .selected(mode == display)
+                        .when(mode == display, |button| {
+                            button
+                                .bg(palette.selection_fill())
+                                .text_color(rgb(palette.selection_ink()))
+                        })
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if mode == display {
+                                return;
+                            }
+                            view.episode_queue.page_display = Some(mode);
+                            if let Some(season) = view.mode.season_mut() {
+                                season.scroll = Default::default();
+                            } else {
+                                view.episode_scroll = Default::default();
+                            }
+                            view.episode_queue.reveal_current.set(true);
+                            cx.notify();
+                        }))
+                })),
+        )
     }
 
     pub(super) fn rows(
@@ -443,6 +515,13 @@ impl RowWatch {
         }
     }
 
+    fn sidebar_metadata(self, duration: Option<Duration>) -> Option<String> {
+        super::join_metadata([
+            duration.filter(|time| !time.is_zero()).map(ui::page::duration_label),
+            self.label(false).or_else(|| ui::page::progress_label(self.progress)),
+        ])
+    }
+
     pub(super) fn completed(self) -> bool {
         self.progress == Some(Progress::Completed)
     }
@@ -476,6 +555,7 @@ struct QueueHistory {
 
 pub(super) struct EpisodeQueue {
     history: QueueHistory,
+    page_display: Option<EpisodeDisplay>,
     pub(super) reveal_current: Cell<bool>,
     playlist_has_covers: bool,
     list_origin: Option<ListOrigin>,
@@ -577,6 +657,7 @@ impl EpisodeQueue {
         let source = playlist.is_some().then_some(EpisodeList::Playlist);
         Self {
             history: QueueHistory::default(),
+            page_display: None,
             parts: None,
             collection: None,
             reveal_current: Cell::new(true),
@@ -922,7 +1003,9 @@ impl DetailView {
         let playlist = keys(EpisodeList::Playlist);
         let collection = keys(EpisodeList::Collection);
         let api = self.api.clone();
+        let history_flush = LocalHistory::pending_flush(cx);
         let read = cx.background_executor().spawn_read(Priority::Background, async move {
+            history_flush.await;
             let store = api.playback_reader()?;
             let remote = cloud.as_ref().map_or(&[][..], |snapshot| snapshot.videos.as_slice());
             let load = |keys: &[EpisodeKey]| {
@@ -1083,7 +1166,7 @@ impl DetailView {
             )
         } else {
             let Some(PlaylistStart { index, order, from_beginning }) =
-                action.start(list.entries(), |_| None)
+                action.start(list.entries(), |_| Default::default())
             else {
                 return;
             };
@@ -1388,7 +1471,7 @@ impl DetailView {
         let identity = ui_core::feed::BrowseIdentity::recommendations(cx);
         let playback = ui_core::feed::BrowseIdentity::playback(cx);
         let filters = self.related_filters.clone();
-        let local = ui_core::feed::local_blocks(cx);
+        let local = ui_core::feed::LocalBlocks::current(cx).result();
         let seen = self.episode_queue.related_seen.clone();
         let cached = (!self.related_cards().is_empty()).then(|| self.related_cards().to_vec());
         let mut next = self.next_episode.take();
@@ -1400,10 +1483,10 @@ impl DetailView {
                 .spawn_read(Priority::Playback, async move {
                     let local = local?;
                     if let Some(mut cards) = cached {
-                        cards.retain(|card| card.owner_id.is_none_or(|id| !local.contains_key(&id)));
+                        cards.retain(|card| card.owner_id.is_none_or(|id| !local.contains(&id)));
                         return Ok(cards);
                     }
-                    super::video::related_videos(&client, &bvid, identity, &filters, &local)
+                    super::video::related_videos(&client, &bvid, identity, &filters, local.as_ref())
                 })
                 .await;
             let result = match entries {
@@ -1617,6 +1700,7 @@ impl DetailView {
                             row,
                             selected,
                             RowStyle::Text,
+                            false,
                             window,
                         )
                     };
@@ -2032,7 +2116,12 @@ impl DetailView {
             Some(SidebarRow::Episode(source, index)) => {
                 if let Some(list) = self.episode_queue.list(*source) {
                     self.episode_scroll.scroll_to_item(
-                        playback_position(*index, list.entries().len(), list.order()),
+                        episode_scroll_row(
+                            *index,
+                            list.entries().len(),
+                            list.order(),
+                            self.page_episode_columns(SidebarTab::Episodes(*source)),
+                        ),
                         ScrollStrategy::Nearest,
                     );
                 }
@@ -2040,10 +2129,11 @@ impl DetailView {
             Some(SidebarRow::Season { section, index }) => {
                 if let Some(season) = self.mode.season() {
                     season.scroll.scroll_to_item(
-                        playback_position(
+                        episode_scroll_row(
                             *index,
                             season.work.sections[*section].episodes.len(),
                             season.queue.order(),
+                            self.page_episode_columns(SidebarTab::Season),
                         ),
                         ScrollStrategy::Nearest,
                     );
@@ -2254,6 +2344,25 @@ impl DetailView {
         cx.notify();
     }
 
+    fn episode_display(&self, tab: SidebarTab) -> Option<EpisodeDisplay> {
+        let default = match tab {
+            SidebarTab::Season if self.mode.season().is_some_and(|season| !season.is_course()) => {
+                EpisodeDisplay::Grid
+            }
+            SidebarTab::Episodes(EpisodeList::Collection) => EpisodeDisplay::Horizontal,
+            _ => return None,
+        };
+        Some(self.episode_queue.page_display.unwrap_or(default))
+    }
+
+    fn page_episode_columns(&self, tab: SidebarTab) -> usize {
+        if self.episode_display(tab) == Some(EpisodeDisplay::Grid) {
+            PAGE_GRID_COLUMNS
+        } else {
+            1
+        }
+    }
+
     fn row_style(&self, source: QueueSource, in_player: bool) -> RowStyle {
         if self.media_prefs.playlist_covers
             && let QueueSource::Online(source) = source
@@ -2294,7 +2403,9 @@ impl DetailView {
             Some(SidebarTab::Episodes(source)) => self.row_style(QueueSource::Online(source), false),
             _ => RowStyle::Text,
         };
+        let columns = selected.map_or(1, |tab| self.page_episode_columns(tab));
         let default_height = match selected {
+            _ if columns > 1 => grid_height(SEASON_VISIBLE_ROWS * columns, columns) * scale,
             Some(SidebarTab::Season) => season_with_recommendations.map_or(maximum, |season| {
                 season.episode_list_height(Some(SEASON_VISIBLE_ROWS)) * scale
             }),
@@ -2304,6 +2415,17 @@ impl DetailView {
         }
         .clamp(MIN_SIDEBAR_LIST_HEIGHT, maximum);
         let list_maximum = match selected {
+            Some(tab) if columns > 1 => {
+                let len = match tab {
+                    SidebarTab::Season => season_with_recommendations
+                        .map_or(0, |season| season.work.sections[season.shown_section].episodes.len()),
+                    SidebarTab::Episodes(source) => {
+                        self.episode_queue.list(source).map_or(0, |list| list.entries().len())
+                    }
+                    _ => 0,
+                };
+                (grid_height(len, columns) * scale).min(maximum)
+            }
             Some(SidebarTab::Episodes(source)) => {
                 self.episode_queue.list(source).map_or(default_height, |list| {
                     (style.list_height(list.entries().len()) * scale).min(maximum)
@@ -2594,16 +2716,16 @@ impl DetailView {
         let heading = title.filter(|_| layout.in_player_sidebar());
         let title = title.filter(|_| !layout.in_player_sidebar());
         let len = list.entries().len();
+        let columns = layout.columns(self);
         if matches!(layout, EpisodeListLayout::Bounded { .. })
             && current
             && self.episode_queue.reveal_current.replace(false)
         {
             self.episode_scroll.scroll_to_item(
-                playback_position(list.current_index(), len, list.order()),
+                episode_scroll_row(list.current_index(), len, list.order(), columns),
                 ScrollStrategy::Nearest,
             );
         }
-        let columns = layout.columns();
         let history = self.episode_queue.history(source);
         let last_watched = history.latest().map(|index| {
             let label = match history.status(index) {
@@ -2618,7 +2740,7 @@ impl DetailView {
                 EpisodeListLayout::Popover(handle) => handle,
                 _ => &self.episode_scroll,
             };
-            (handle.clone(), playback_position(index, len, list.order()), label)
+            (handle.clone(), episode_scroll_row(index, len, list.order(), columns), label)
         });
         let count = if current {
             format!("{}/{len}", playback_position(list.current_index(), len, list.order()) + 1)
@@ -2724,11 +2846,11 @@ impl DetailView {
                             },
                         ),
                     )
-                    .children(last_watched.map(|(scroll, position, label)| {
+                    .children(last_watched.map(|(scroll, row, label)| {
                         sidebar_tool_button("last-watched", "clock", "定位到上次观看")
                             .tooltip(label)
                             .on_click(cx.listener(move |_, _, _, cx| {
-                                scroll.scroll_to_item(position / columns, ScrollStrategy::Nearest);
+                                scroll.scroll_to_item(row, ScrollStrategy::Nearest);
                                 cx.notify();
                             }))
                     }))
@@ -2739,6 +2861,7 @@ impl DetailView {
                             }),
                         )
                     }))
+                    .children(layout.display_switch(self, cx))
                     .when(columns == 1 && self.episode_queue.has_covers(source), |actions| {
                         let show = self.media_prefs.playlist_covers;
                         let (icon, label) = if show {
@@ -2781,12 +2904,17 @@ impl DetailView {
 
     pub(super) fn episode_grid(
         &self,
-        columns: usize,
+        layout: EpisodeListLayout<'_>,
         len: usize,
         queue: Option<QueueRows>,
+        keyboard_row: Option<&SidebarRow>,
         cx: &Context<Self>,
     ) -> gpui_kit::UniformList {
-        let palette = self.sidebar_palette();
+        let palette = layout.palette(self);
+        let columns = layout.columns(self);
+        let focused = keyboard_row.cloned();
+        let page = matches!(layout, EpisodeListLayout::Bounded { .. });
+        let gap = if page { PAGE_GRID_GAP } else { GRID_ROW_GAP };
         let owner = cx.weak_entity();
         uniform_list("episode-grid", len.div_ceil(columns), move |range, _, cx| {
             let Some(view) = owner.upgrade() else {
@@ -2797,13 +2925,27 @@ impl DetailView {
                 let owner = owner.clone();
                 if let Some(queue) = queue {
                     let (index, row) = queue.row(view, position)?;
+                    let focus = match queue.source {
+                        QueueSource::Online(source) => {
+                            focused == Some(SidebarRow::Episode(source, index))
+                        }
+                        QueueSource::Offline => false,
+                    };
                     return Some(
                         ui::chip(
                             ("grid-episode", position),
-                            row.number,
+                            if page {
+                                format!("第 {} 集", index + 1)
+                            } else {
+                                row.number
+                            },
                             queue.current == Some(index),
                             palette,
                         )
+                        .when(page && queue.current != Some(index), |button| {
+                            button.border_1().border_color(palette.panel_border())
+                        })
+                        .when(focus, |button| button.border_1().border_color(rgb(palette.accent)))
                         .tooltip(row.title)
                         .on_click(move |_, window, cx| {
                             let _ = owner.update(cx, |view, cx| queue.choose(view, index, window, cx));
@@ -2818,10 +2960,20 @@ impl DetailView {
                 Some(
                     ui::chip(
                         ("grid-episode", position),
-                        format!("{:02}", position + 1),
+                        if page {
+                            format!("第 {} 话", index + 1)
+                        } else {
+                            format!("{:02}", position + 1)
+                        },
                         selected,
                         palette,
                     )
+                    .when(page && !selected, |button| {
+                        button.border_1().border_color(palette.panel_border())
+                    })
+                    .when(focused == Some(SidebarRow::Season { section: group, index }), |button| {
+                        button.border_1().border_color(rgb(palette.accent))
+                    })
                     .tooltip(item.title.clone())
                     .disabled(item.bvid.is_none())
                     .on_click(move |_, window, cx| {
@@ -2832,15 +2984,19 @@ impl DetailView {
             };
             range
                 .map(|row| {
-                    div().flex().w_full().gap_1().pb_1().children((0..columns).map(|col| {
-                        let position = row * columns + col;
-                        div().flex_1().min_w_0().children(
-                            (position < len)
-                                .then(|| cell(position))
-                                .flatten()
-                                .map(|button| button.w_full().px_0().h(ui::rem(SIDEBAR_ROW_HEIGHT))),
-                        )
-                    }))
+                    div()
+                        .flex()
+                        .w_full()
+                        .gap(ui::rem(gap))
+                        .pb(ui::rem(gap))
+                        .children((0..columns).map(|col| {
+                            let position = row * columns + col;
+                            div().flex_1().min_w_0().children(
+                                (position < len).then(|| cell(position)).flatten().map(|button| {
+                                    button.w_full().px_0().h(ui::rem(GRID_ROW_PITCH - gap))
+                                }),
+                            )
+                        }))
                 })
                 .collect()
         })
@@ -2854,12 +3010,21 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> gpui_kit::AnyElement {
         let palette = layout.palette(self);
-        if layout.columns() > 1 {
-            let rows = self.episode_grid(layout.columns(), queue.len, Some(queue), cx);
-            return layout.rows(rows, &self.episode_scroll, 0.);
+        let columns = layout.columns(self);
+        if columns > 1 {
+            let rows = self.episode_grid(layout, queue.len, Some(queue), keyboard_row, cx);
+            let height = grid_height(queue.len, columns)
+                * cx.global::<ui_core::services::CurrentSettings>().0.scale();
+            return layout.rows(rows, &self.episode_scroll, height);
         }
         let style = self.row_style(queue.source, layout.in_player_sidebar());
         let popup = matches!(layout, EpisodeListLayout::Popover(_));
+        let stacked = style == RowStyle::Thumbnail
+            && match layout {
+                EpisodeListLayout::Bounded { .. } => self.has_sidebar_column(cx),
+                EpisodeListLayout::PlayerSidebar(_) => true,
+                EpisodeListLayout::Popover(_) => false,
+            };
         let selected = queue.current;
         let focused = match keyboard_row {
             Some(SidebarRow::Episode(tab, index)) if QueueSource::Online(*tab) == queue.source => {
@@ -2887,6 +3052,7 @@ impl DetailView {
                         row,
                         selected == Some(index),
                         style,
+                        stacked,
                         window,
                     )
                     .when(focused == Some(index), |button| {
@@ -2934,11 +3100,20 @@ impl DetailView {
         row: EpisodeRow,
         selected: bool,
         style: RowStyle,
+        stacked: bool,
         window: &Window,
     ) -> Button {
         let EpisodeRow { cover, number, title, duration, watch } = row;
         let thumbnail = style == RowStyle::Thumbnail && cover.is_some();
-        let watch_label = watch.label(thumbnail && duration.is_some_and(|time| !time.is_zero()));
+        let (watch_label, metadata) = if stacked {
+            (None, watch.sidebar_metadata(duration))
+        } else {
+            let label = watch.label(thumbnail && duration.is_some_and(|time| !time.is_zero()));
+            let time = duration
+                .filter(|_| thumbnail || label.is_none() || watch.completed())
+                .map(ui::page::duration_label);
+            (label, time)
+        };
         let title_color = if selected {
             palette.accent
         } else if watch.completed() {
@@ -2946,11 +3121,12 @@ impl DetailView {
         } else {
             palette.ink
         };
-        let duration = duration.filter(|_| thumbnail || watch_label.is_none() || watch.completed());
-        let label = ui::page::progress_label(watch.progress)
-            .or_else(|| watch_label.clone())
-            .as_ref()
-            .map_or_else(|| title.clone(), |watch| format!("{title} · {watch}"));
+        let description = if stacked {
+            metadata.clone()
+        } else {
+            ui::page::progress_label(watch.progress).or_else(|| watch_label.clone())
+        };
+        let label = description.map_or_else(|| title.clone(), |text| format!("{title} · {text}"));
         ui::chip(id, "", selected, palette)
             .h(ui::rem(style.height()))
             .flex_none()
@@ -3008,12 +3184,16 @@ impl DetailView {
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .items_center()
-                            .gap_1()
+                            .when_else(
+                                stacked,
+                                |content| content.flex_col().gap(ui::rem(2.)),
+                                |content| content.items_center().gap_1(),
+                            )
                             .child(
                                 div()
-                                    .flex_1()
                                     .min_w_0()
+                                    .debug_selector(|| "episode-title".into())
+                                    .when(!stacked, |title| title.flex_1())
                                     .when_else(
                                         style == RowStyle::PlayerText,
                                         |title| {
@@ -3027,16 +3207,17 @@ impl DetailView {
                             .children(watch_label.map(|label| {
                                 div().flex_none().text_xs().text_color(rgb(palette.muted)).child(label)
                             }))
-                            .children(duration.map(|duration| {
+                            .children(metadata.map(|line| {
                                 div()
-                                    .flex_none()
+                                    .debug_selector(|| "episode-metadata".into())
+                                    .when_else(stacked, |text| text.truncate(), |text| text.flex_none())
                                     .text_xs()
                                     .font_features(ui::tabular_numbers())
                                     .text_color(rgb(palette.meta))
                                     .when(palette.has_wallpaper(), |text| {
-                                        text.font_weight(gpui_kit::FontWeight::MEDIUM)
+                                        text.font_weight(FontWeight::MEDIUM)
                                     })
-                                    .child(super::timestamp(duration.as_secs_f64()))
+                                    .child(line)
                             })),
                     ),
             )
@@ -3087,6 +3268,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn switching_episode_layout_keeps_the_same_item_in_view_after_reordering() {
+        let len = 19;
+        let active = 7;
+        for (order, row) in [(Order::Forward, 2), (Order::Reverse, 3), (Order::Shuffle, 2)] {
+            let position = episode_scroll_row(active, len, order, 1);
+            assert_eq!(episode_scroll_row(active, len, order, PAGE_GRID_COLUMNS), row);
+            assert_eq!(playback_position(position, len, order), active);
+        }
+        let last_row = episode_scroll_row(0, len, Order::Reverse, PAGE_GRID_COLUMNS);
+        assert_eq!(last_row, 6);
+        assert_eq!(
+            grid_height(len, PAGE_GRID_COLUMNS),
+            (last_row + 1) as f32 * (SIDEBAR_ROW_HEIGHT + GRID_ROW_GAP)
+        );
+    }
+
+    #[test]
     fn compact_episode_height_caps_at_five_without_truncating_progress() {
         let context = |index, len| EpisodeContext { title: "", position: Some(index), len, queue: None };
         assert_eq!(context(1, 3).visible_rows(), 3);
@@ -3111,6 +3309,72 @@ mod tests {
         watch.latest = false;
         assert_eq!(watch.label(false), None);
         assert_eq!(RowWatch::default().label(true), None);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn sidebar_thumbnail_gives_the_title_the_full_line_above_metadata() {
+        use gpui_kit::{TestAppContext, TestDispatcher};
+
+        struct Row(f32, f32);
+
+        impl Render for Row {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(ui::BASE_REM_SIZE * self.1);
+                let episode = EpisodeRow {
+                    cover: None,
+                    number: "02".into(),
+                    title: "你需要多少钱，才能实现财务自由？".repeat(3),
+                    duration: Some(Duration::from_secs(81004)),
+                    watch: RowWatch {
+                        progress: Some(Progress::Elapsed(Duration::from_secs(3620))),
+                        latest: true,
+                    },
+                };
+                div().child(div().w(ui::rem(self.0)).child(DetailView::episode_button_styled(
+                    Palette::DARK,
+                    "episode",
+                    episode,
+                    false,
+                    RowStyle::Thumbnail,
+                    true,
+                    window,
+                )))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(Palette::DARK);
+        });
+        for (width, scale) in [(220., 1.), (304., 1.1), (360., 1.5)] {
+            let (_, cx) = app.add_window_view(|_, _| Row(width, scale));
+            cx.run_until_parked();
+            let title = cx.debug_bounds("episode-title").unwrap();
+            let metadata = cx.debug_bounds("episode-metadata").unwrap();
+            assert_eq!(title.left(), metadata.left());
+            assert_eq!(title.right(), metadata.right());
+            assert!(title.bottom() < metadata.top());
+            assert!(title.size.width >= px((width - 100.) * scale));
+            assert!(metadata.bottom() <= px(RowStyle::Thumbnail.height() * scale));
+        }
+    }
+
+    #[test]
+    fn sidebar_metadata_keeps_duration_and_watch_status_together() {
+        let duration = Some(Duration::from_secs(721));
+        let mut watch = RowWatch::default();
+        assert_eq!(watch.sidebar_metadata(None), None);
+        assert_eq!(watch.sidebar_metadata(duration).as_deref(), Some("12:01"));
+        watch.progress = Some(Progress::Elapsed(Duration::from_secs(13)));
+        assert_eq!(watch.sidebar_metadata(duration).as_deref(), Some("12:01 · 看到 00:13"));
+        watch.latest = true;
+        assert_eq!(watch.sidebar_metadata(duration).as_deref(), Some("12:01 · 上次看到 00:13"));
+        watch.progress = Some(Progress::Completed);
+        assert_eq!(watch.sidebar_metadata(Some(Duration::ZERO)).as_deref(), Some("上次看完"));
+        watch.latest = false;
+        assert_eq!(watch.sidebar_metadata(duration).as_deref(), Some("12:01 · 已看完"));
     }
 
     #[test]

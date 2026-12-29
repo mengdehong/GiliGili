@@ -77,6 +77,7 @@ pub use updates::check as check_for_updates;
 pub use view::{SettingsEvent, SettingsPersistence, SettingsView, SettingsVisit};
 
 const AUTO_CHECK: &str = "自动检查更新";
+const WINDOW_ACTION_WIDTH: gpui_kit::Rems = ui::rem(176.);
 #[cfg(any(target_os = "linux", windows))]
 const OPEN_WITH_TITLE: &str = "添加到视频文件的打开方式";
 #[cfg(windows)]
@@ -311,6 +312,7 @@ impl SettingsView {
                     |_, source, _, cx| cx.emit(SettingsEvent::ChooseRecommendationSource(source)),
                     cx,
                 )
+                .w(content::CONTROL_WIDTH)
                 .into_any_element(),
             ),
             row(
@@ -337,7 +339,9 @@ impl SettingsView {
                     .gap_2()
                     .items_center()
                     .when(settings.video.quick_favorite, |group| {
-                        group.child(self.video_favorite_settings(palette, cx))
+                        group
+                            .w(content::CONTROL_WIDTH)
+                            .child(self.video_favorite_settings(palette, cx))
                     })
                     .child(self.settings_toggle(
                         "quick-video-favorite",
@@ -486,6 +490,7 @@ impl SettingsView {
                         },
                         cx,
                     )
+                    .w(WINDOW_ACTION_WIDTH)
                     .into_any_element()
                 },
             ),
@@ -509,6 +514,7 @@ impl SettingsView {
                         },
                         cx,
                     )
+                    .w(WINDOW_ACTION_WIDTH)
                     .into_any_element()
                 },
             ),
@@ -602,7 +608,7 @@ impl SettingsView {
         let watching = WatchRows::new(visit, query, &matches, row_width).render(self, palette, cx);
         let appearance = if filtering || selected == Section::Appearance {
             let mut rows = self.display_rows(&matches, palette, cx);
-            rows.extend(self.navigation_rows(&matches, palette, cx));
+            rows.extend(self.navigation_rows(&matches, filtering, palette, cx));
             rows
         } else {
             Vec::new()
@@ -716,21 +722,24 @@ impl SettingsView {
                     .map(|folder| folder.title.clone())
                     .unwrap_or_else(|| "未设置".into());
                 return controls::toggle_group()
+                    .flex_1()
                     .items_center()
                     .child(
-                        choice(
-                            ("default-video-folder", mid.get()),
-                            "默认收藏夹",
-                            std::iter::once((None, "未设置".into())).chain(
-                                folders.iter().map(|folder| (Some(folder.id), folder.title.clone())),
-                            ),
-                            (selected, label),
-                            move |view, folder, window, cx| {
-                                view.set_video_favorite_folder(mid, folder, window, cx)
-                            },
-                            cx,
-                        )
-                        .dropdown(controls::SELECT_WIDTH),
+                        div().flex_1().min_w_0().child(
+                            choice(
+                                ("default-video-folder", mid.get()),
+                                "默认收藏夹",
+                                std::iter::once((None, "未设置".into())).chain(
+                                    folders.iter().map(|folder| (Some(folder.id), folder.title.clone())),
+                                ),
+                                (selected, label),
+                                move |view, folder, window, cx| {
+                                    view.set_video_favorite_folder(mid, folder, window, cx)
+                                },
+                                cx,
+                            )
+                            .dropdown(gpui_kit::relative(1.)),
+                        ),
                     )
                     .child(
                         ui::page::icon_button(

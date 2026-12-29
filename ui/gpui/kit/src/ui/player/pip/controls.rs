@@ -27,7 +27,7 @@ impl<T: PipSource> MiniPlayer<T> {
         dimmed: bool,
         action: PipAction,
     ) -> Button {
-        Self::control(cx, id, ui::player::control_glyph(icon), label, dimmed)
+        Self::shape(ui::player::icon_button(id, icon, label, cx), dimmed)
             .on_click(cx.listener(move |view, _, window, cx| view.action(action, window, cx)))
     }
 
@@ -38,7 +38,11 @@ impl<T: PipSource> MiniPlayer<T> {
         label: impl Into<SharedString>,
         dimmed: bool,
     ) -> Button {
-        ui::player::icon_button_with(id, icon, label, cx)
+        Self::shape(ui::player::icon_button_with(id, icon, label, cx), dimmed)
+    }
+
+    fn shape(button: Button, dimmed: bool) -> Button {
+        button
             .h(ui::rem(24.))
             .w(ui::rem(24.))
             .rounded_full()

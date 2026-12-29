@@ -329,7 +329,8 @@ impl Shell {
         });
         source["title"] = Value::String(if publish { title() } else { "GiliGili".into() });
         source["systemMedia"] = media.enabled.into();
-        source["pauseOnDisconnect"] = media.pause_on_disconnect.into();
+        source["pauseOnDisconnect"] =
+            (self.family == UiFamily::Phone || media.pause_on_disconnect).into();
         source["skipSeconds"] = step.into();
     }
 
@@ -539,6 +540,34 @@ impl Shell {
         let client = self.client.get();
         task.start(async move {
             let result = client.read(priority, load).await;
+            done(result);
+        });
+    }
+
+    fn load_local<T: Send + 'static>(
+        self,
+        task: Task,
+        load: impl FnOnce(&app_core::Application) -> Result<T, RequestError> + Send + 'static,
+        done: impl FnOnce(Result<T, RequestError>) + 'static,
+    ) {
+        self.load_local_any(
+            task,
+            Box::new(move |app| load(app).map(|value| Box::new(value) as Box<dyn Any + Send>)),
+            Box::new(move |result| {
+                done(result.and_then(|value| {
+                    value
+                        .downcast::<T>()
+                        .map(|value| *value)
+                        .map_err(|_| RequestError::InvalidResponse("加载结果类型不匹配".into()))
+                }))
+            }),
+        );
+    }
+
+    fn load_local_any(self, task: Task, load: Load, done: Box<dyn FnOnce(LoadResult)>) {
+        let client = self.client.get();
+        task.start(async move {
+            let result = client.read_local(load).await;
             done(result);
         });
     }
@@ -989,9 +1018,17 @@ fn with_shell(page: fn(Shell) -> View) -> impl IntoElement {
                         shell.codecs.replace(codec_order(&available));
                     }
                 });
+                let content = page(shell).into_element();
                 shell.observe_cloud();
                 shell.observe_updates();
-                page(shell).into_element()
+                if shell.offline {
+                    let client = shell.client.get();
+                    spawn(async move {
+                        next_frame().await;
+                        client.start_downloads();
+                    });
+                }
+                content
             }),
             Some(Err(reason)) => startup_error(startup(), reason, start).into_element(),
             None if missing.get() => {

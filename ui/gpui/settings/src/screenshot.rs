@@ -141,6 +141,7 @@ impl SettingsView {
                     },
                     cx,
                 )
+                .w(crate::controls::CONTROL_WIDTH)
                 .into_any_element(),
             ),
             cx,

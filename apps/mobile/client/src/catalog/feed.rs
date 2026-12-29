@@ -193,14 +193,7 @@ fn request(
     }
 }
 
-pub(super) fn list(
-    app: &Application,
-    listing: Listing,
-    reader: &Reader,
-    request: PageRequest,
-    filters: &Filters,
-) -> Result<Page, RequestError> {
-    let page = listing.fetch(app, request, reader)?;
+fn map_feed_page(listing: Listing, page: app_core::feed::Page, filters: &Filters) -> Page {
     let scope = listing.scope();
     let record_feedback = matches!(listing, Listing::Recommended(_));
     let mut items = Vec::with_capacity(page.cards.len());
@@ -218,13 +211,48 @@ pub(super) fn list(
             items.push(mapped);
         }
     }
-    Ok(Page {
+    Page {
         items,
         next: match listing {
             Listing::Recommended(_) => page.next.map(Cursor::Recommendation),
             _ => page.next.and_then(NonZeroU32::new).map(Cursor::Page),
         },
-    })
+    }
+}
+
+pub(super) fn list(
+    app: &Application,
+    listing: Listing,
+    reader: &Reader,
+    request: PageRequest,
+    filters: &Filters,
+) -> Result<Page, RequestError> {
+    let page = listing.fetch(app, request, reader)?;
+    Ok(map_feed_page(listing, page, filters))
+}
+
+pub(super) fn list_cached(
+    app: &Application,
+    listing: Listing,
+    reader: &Reader,
+    filters: &Filters,
+    snapshot: app_core::snapshots::Snapshot<app_core::feed::Page>,
+    mode: app_core::snapshots::SnapshotLoad,
+) -> Result<(Page, bool), RequestError> {
+    let revision = app.snapshots().revision();
+    let (cached, refresh) = mode.plan(|| snapshot.read(app.snapshots()));
+    if let Some(page) = cached {
+        return Ok((map_feed_page(listing, page, filters), refresh));
+    }
+    let page = listing.fetch(app, PageRequest::Initial, reader)?;
+    let identity = reader.uid().map_or(Identity::Guest, Identity::Saved);
+    if app
+        .verify_reader(Purpose::Recommendations, identity)
+        .is_ok()
+    {
+        snapshot.write_at(app.snapshots(), revision, &page);
+    }
+    Ok((map_feed_page(listing, page, filters), false))
 }
 
 #[cfg(test)]

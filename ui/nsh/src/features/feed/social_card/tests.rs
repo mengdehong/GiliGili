@@ -111,6 +111,10 @@ fn Fixture() -> impl IntoElement {
     };
     let mut video = sample();
     video.title = "溪流实录".into();
+    video.topic = Some(app_core::dynamics::Topic {
+        id: NonZeroU64::MIN,
+        name: "自然观察".into(),
+    });
     video.media = Some(media(
         "溪流实录",
         Target::Online(VideoLink {
@@ -193,6 +197,7 @@ fn narrow_feed_routes_each_tap_and_reserves_picture_space() -> Result<(), String
     };
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
     ui.first_render()?;
+    assert!(ui.screen().id("id:social-topic-0").is_err());
     let height = |ui: &Headless| {
         ui.screen()
             .layout("id:social-body-4")
@@ -813,7 +818,8 @@ fn inline_tags_render_as_topic_and_search_links_in_both_spans_and_plain_fallback
     from_text.topic = Some(topic.clone());
     from_text.text = "#鸣潮# 看看 #崩坏：星穹铁道# https://example.com/a".into();
     from_text.spans.clear();
-    let phone_card = model(&from_text, false, false, true);
+    let phone_card = model(&from_text, Experience::Phone, false, true);
+    assert!(phone_card.detail.is_some());
     assert!(matches!(
         &phone_card.runs[0],
         Run::Link { label, action: Action::Topic(matched), .. }
@@ -829,7 +835,9 @@ fn inline_tags_render_as_topic_and_search_links_in_both_spans_and_plain_fallback
         Run::Link { label, action: Action::OpenUrl(url), .. }
             if label == "https://example.com/a" && url == "https://example.com/a"
     ));
-    let tv_card = model(&from_text, false, true, false);
+    let tv_card = model(&from_text, Experience::Tv, true, false);
+    assert!(tv_card.detail.is_none());
+    assert!(tv_card.topic.is_some());
     assert!(matches!(
         &tv_card.runs[2],
         Run::Link { label, action: Action::Search(term), .. }
@@ -856,7 +864,7 @@ fn inline_tags_render_as_topic_and_search_links_in_both_spans_and_plain_fallback
             ..Default::default()
         },
     ];
-    let spans_card = model(&from_spans, false, false, true);
+    let spans_card = model(&from_spans, Experience::Phone, false, true);
     assert!(matches!(
         &spans_card.runs[0],
         Run::Link { label, action: Action::Topic(matched), .. }

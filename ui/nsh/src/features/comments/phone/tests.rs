@@ -78,6 +78,17 @@ pub(in crate::features::comments) fn item() -> Comment {
     }
 }
 
+impl Discussion {
+    pub(in crate::features) fn test_fill_comments(self, count: u64) {
+        self.rows.set(
+            (1..=count)
+                .filter_map(NonZeroU64::new)
+                .map(|id| Arc::new(Comment { id, ..item() }))
+                .collect(),
+        );
+    }
+}
+
 #[component]
 fn Fixture() -> impl IntoElement {
     with_shell(|shell| {
@@ -329,6 +340,24 @@ fn phone_comments_keep_guest_actions_local_and_reset_draft_on_account_change() -
     assert!(ui.screen().id("id:comment-mine").is_err());
     assert!(ui.screen().accessibility_state("id:comment-send")?.disabled);
     Ok(())
+}
+
+#[test]
+fn reply_context_stays_on_one_line_and_respects_folded_comments() {
+    let mut row = item();
+    row.message = " 第一行\n第二行 ".into();
+    assert_eq!(super::composer::reply_excerpt(&row), "第一行 第二行");
+    row.folded = true;
+    assert_eq!(super::composer::reply_excerpt(&row), "评论已折叠");
+    row.folded = false;
+    row.message.clear();
+    row.pictures.push(app_core::comments::Picture {
+        url: String::new(),
+        width: 1,
+        height: 1,
+        motion: None,
+    });
+    assert_eq!(super::composer::reply_excerpt(&row), "[图片]");
 }
 
 #[test]
@@ -584,7 +613,24 @@ fn composer_tools_and_comment_management_actions_work_end_to_end() -> Result<(),
     assert!(ui.screen().id("label:回复 路人评论者").is_ok());
     ui.press("id:comment-reply-102")?;
     ui.wait_for("text:回复 @路人评论者")?;
+    assert_eq!(ui.screen().count("text:路人评论内容")?, 2);
+    assert!(
+        ui.screen()
+            .accessibility_state("id:comment-reply-102")?
+            .selected
+    );
+    assert!(
+        !ui.screen()
+            .accessibility_state("id:comment-reply-101")?
+            .selected
+    );
     ui.press("label:取消回复")?;
+    assert!(ui.screen().id("id:comment-reply-excerpt").is_err());
+    assert!(
+        !ui.screen()
+            .accessibility_state("id:comment-reply-102")?
+            .selected
+    );
     ui.send_host_event("giligili.seedEmotes", json!(true))?;
     ui.send_host_event("giligili.seedAttachment", json!(true))?;
     ui.wait_for("id:comment-attachment-0")?;
@@ -655,7 +701,7 @@ fn RichDisplayFixture() -> impl IntoElement {
         let mut row = item();
         row.author.id = Some(NonZeroU64::new(88).unwrap());
         row.author.name = "粑粑柑的诚c".into();
-        row.author.level = Some(5);
+        row.author.level = Some(app_core::space::UserLevel::Senior);
         row.author.medal = Some(app_core::comments::FanMedal {
             name: "辞九門".into(),
             level: 13,
@@ -717,8 +763,8 @@ fn phone_comment_shows_medal_level_author_liked_and_owner_reply_preview() -> Res
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
     ui.first_render()?;
     ui.wait_for_within("id:comment-previews-1", Duration::from_secs(5))?;
+    assert!(ui.screen().id("label:LV6 硬核会员").is_ok());
     for expected in [
-        "LV5",
         "辞九門",
         "13",
         "UP 主觉得很赞",
@@ -824,6 +870,12 @@ fn PullRefreshFixture() -> impl IntoElement {
                 )
             }))
             .child(text(move || format!("total:{:?}", d.total.get())))
+            .child(d.tab_tools(
+                || None,
+                move |tool| {
+                    d.activate(tool, panel);
+                },
+            ))
             .child(d.phone_view(panel, |_| false, |_| {}, || {}))
     })
 }
@@ -861,7 +913,11 @@ fn phone_comments_pull_to_refresh_preserves_rows_and_recovers_from_errors() -> R
     ui.first_render()?;
     ui.wait_for_within("id:comment-0", Duration::from_secs(5))?;
 
-    assert!(ui.screen().id("id:pull-refresh-indicator").is_ok());
+    let indicator = ui
+        .screen()
+        .layout("id:pull-refresh-indicator")?
+        .ok_or("pull-refresh-indicator")?;
+    assert_eq!(indicator.bounds.size.height.0, 30.);
     assert!(ui.shows("refreshing:false"));
     assert!(ui.shows("sort:new"));
     assert!(ui.shows("初始评论内容"));
@@ -886,6 +942,16 @@ fn phone_comments_pull_to_refresh_preserves_rows_and_recovers_from_errors() -> R
     assert!(!ui.shows("初始评论内容"));
     assert!(ui.shows("total:Some(12)"));
 
+    ui.press("id:comment-sort-new")?;
+    ui.send_host_event("giligili.cancelRequest", json!(true))?;
+    assert!(ui.shows("refreshing:true"));
+    assert!(ui.shows("刷新后的评论"));
+    ui.send_host_event(
+        "giligili.finishRefreshOk",
+        json!({"id": 23, "message": "再次点击最新后的评论", "total": 13}),
+    )?;
+    assert!(ui.shows("再次点击最新后的评论"));
+
     ui.drag(
         "id:comment-0",
         point(px(0.), px(160.)),
@@ -895,14 +961,14 @@ fn phone_comments_pull_to_refresh_preserves_rows_and_recovers_from_errors() -> R
     assert!(ui.shows("refreshing:true"));
     ui.send_host_event("giligili.finishRefreshErr", json!("刷新超时"))?;
     assert!(ui.shows("refreshing:false"));
-    assert!(ui.shows("刷新后的评论"));
+    assert!(ui.shows("再次点击最新后的评论"));
     assert!(ui.shows("暂时无法查看此内容"));
     assert!(ui.shows("重试"));
 
     ui.press("text:重试")?;
     ui.send_host_event("giligili.cancelRequest", json!(true))?;
     assert!(ui.shows("refreshing:true"));
-    assert!(ui.shows("刷新后的评论"));
+    assert!(ui.shows("再次点击最新后的评论"));
     ui.send_host_event(
         "giligili.finishRefreshOk",
         json!({"id": 33, "message": "重试恢复后的评论", "total": 13}),
@@ -935,5 +1001,29 @@ fn phone_comments_pull_to_refresh_preserves_rows_and_recovers_from_errors() -> R
     assert!(ui.shows("refreshing:false"));
     assert!(ui.shows("暂时无法查看此内容"));
     assert!(ui.shows("重试"));
+    Ok(())
+}
+
+#[test]
+fn tablet_composer_does_not_double_pad_bottom_safe_area() -> Result<(), String> {
+    let (_dir, mut ui) = comments_ui(820, false)?;
+    ui.set_environment("tablet gesture bar", |env| {
+        env.safe_area = Edges {
+            top: px(24.),
+            right: px(0.),
+            bottom: px(24.),
+            left: px(0.),
+        };
+    })?;
+    let field = ui
+        .screen()
+        .layout("id:comment-input")?
+        .ok_or("comment-input")?
+        .bounds;
+    let bottom_gap = 660. - (field.origin.y.0 + field.size.height.0);
+    assert!(
+        (bottom_gap - 10.).abs() < 0.5,
+        "expected symmetric tablet composer bottom gap (~10pt), got bottom_gap={bottom_gap} (field={field:?})"
+    );
     Ok(())
 }

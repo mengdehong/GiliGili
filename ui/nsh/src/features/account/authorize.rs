@@ -51,8 +51,6 @@ pub(super) struct Authorize {
     pub(super) picking: Signal<bool>,
     picker: Picker,
     feedback: Option<Signal<String>>,
-    avatar: Signal<Option<String>>,
-    profile: Task,
     work: Task,
 }
 
@@ -67,8 +65,6 @@ impl Authorize {
             picking: signal(false),
             picker: Picker::for_shell(shell),
             feedback,
-            avatar: signal(None),
-            profile: Task::new(),
             work: Task::new(),
         }
     }
@@ -84,8 +80,6 @@ impl Authorize {
         self.env_index.set(None);
         self.error.set(String::new());
         self.picking.set(false);
-        self.profile.cancel();
-        self.avatar.set(None);
     }
 }
 
@@ -211,7 +205,7 @@ impl AccountPage {
             if let Some(image) = clipboard_image().await {
                 let url = image.url.to_string();
                 let decoded = client
-                    .read(Priority::Interactive, move |_| {
+                    .read_local(move |_| {
                         Ok(nsh_core::image::decode_data_uri(&url)
                             .ok()
                             .and_then(|(_, bytes)| account::decode_qr_image_bytes(&bytes)))
@@ -274,14 +268,7 @@ impl AccountPage {
     fn select_authorizer(self, mid: NonZeroU64) {
         let auth = self.authorize;
         auth.selected_account.set(Some(mid));
-        auth.avatar.set(None);
         auth.error.set(String::new());
-        self.shell.load(
-            auth.profile,
-            Priority::Background,
-            move |app| app.account_summary(mid).map(|profile| profile.avatar),
-            move |result| auth.avatar.set(result.ok().flatten()),
-        );
     }
 
     fn open_authorize_picker(self) {
@@ -526,9 +513,7 @@ impl AccountPage {
             .w_full()
             .items_center()
             .gap(px(tokens::space::XS))
-            .child(dynamic(move || {
-                crate::kit::media::avatar(auth.avatar.get().as_deref(), 48.).into_element()
-            }))
+            .child(mid.map(|mid| self.avatar(mid, 48.)))
             .child(
                 view()
                     .max_w(Percentage(1.))
@@ -711,9 +696,8 @@ impl AccountPage {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{directory, start};
     use super::*;
-    use app_core::accounts::{Account, LoginMethod};
-    use serde_json::json;
 
     #[component]
     fn Authorization() -> impl IntoElement {
@@ -726,29 +710,10 @@ mod tests {
     }
 
     fn test_page(shell: Shell, confirm: bool) -> View {
-        let page = account_page(
-            shell,
-            None,
-            None,
-            Entry::Directory,
-            None,
-            stored(Rc::new(|| {})),
-        );
-        let first = NonZeroU64::MIN;
-        let second = NonZeroU64::new(2).unwrap();
-        page.snapshot.replace(Some(AccountSnapshot {
-            accounts: [("主账号", first), ("另一个账号", second)]
-                .map(|(name, mid)| Account {
-                    mid,
-                    name: name.into(),
-                    method: LoginMethod::App,
-                })
-                .to_vec(),
-            selected: Purpose::ALL.map(|purpose| (purpose, Identity::Saved(first))),
-        }));
+        let page = directory(shell);
         if confirm {
             page.mode.set(AccountMode::Authorize);
-            page.authorize.selected_account.set(Some(first));
+            page.authorize.selected_account.set(Some(NonZeroU64::MIN));
             page.authorize
                 .stage
                 .set(AuthorizeStage::Ready(AuthorizeScene {
@@ -777,47 +742,10 @@ mod tests {
         ))
     }
 
-    fn start(
-        dir: &mobile_client::IsolatedProcessGuard,
-        confirm: bool,
-    ) -> Result<nsh_testing::Headless, String> {
-        let root = if confirm {
-            nsh_testing::windowed_root::<Confirmation>()
-        } else {
-            nsh_testing::windowed_root::<Authorization>()
-        };
-        let root = root.capabilities_json(
-            r#"{"clipboard":true,"host":["giligili.environment","giligili.getEnvironment","giligili.codecs","giligili.scanQr"]}"#,
-        );
-        let mut cfg = nsh_engine::EngineConfig::new(root);
-        cfg.clipboard = Some(std::sync::Arc::new(
-            nsh_core::clipboard::MemoryClipboard::new(None),
-        ));
-        cfg.environment.os = nsh_core::platform::Os::Android;
-        cfg.viewport = Size {
-            width: px(320.),
-            height: px(600.),
-        };
-        cfg.support_dir = Some(dir.runtime());
-        cfg.data_dir = Some(dir.state());
-        cfg.host.send("giligili.environment", json!({
-            "tv": false, "smallest_width_dp": 320, "secure_storage": false, "clipboard": true, "qr_scan": true,
-            "offline_replay": true, "files": dir.files(), "cache": dir.cache()
-        }))?;
-        cfg.host
-            .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
-        cfg.host.handle("giligili.scanQr", |call| {
-            call.resolve(json!({"paste": true}))
-        });
-        let mut ui = nsh_testing::Headless::start(cfg).map_err(|e| e.to_string())?;
-        ui.first_render()?;
-        Ok(ui)
-    }
-
     #[test]
     fn confirmation_is_centered_and_actions_stay_visible() -> Result<(), String> {
         let dir = crate::fixture_root();
-        let mut ui = start(&dir, true)?;
+        let mut ui = start::<Confirmation>(&dir)?;
         ui.wait_for("id:authorize-confirm")?;
         assert!(ui.shows("确认登录"));
         assert!(ui.shows("仍允许登录"));
@@ -853,7 +781,7 @@ mod tests {
     #[test]
     fn scanner_paste_can_retry_and_switch_accounts_on_a_narrow_phone() -> Result<(), String> {
         let dir = crate::fixture_root();
-        let mut ui = start(&dir, false)?;
+        let mut ui = start::<Authorization>(&dir)?;
         ui.wait_for("text:请先复制登录二维码或链接")?;
         ui.press("id:authorize-account")?;
         ui.wait_for("text:切换账号")?;

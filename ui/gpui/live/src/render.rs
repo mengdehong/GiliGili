@@ -1138,7 +1138,7 @@ impl LiveView {
     ) -> Stateful<Div> {
         let focus = self.danmaku_settings_focus.clone();
         let trigger =
-            player::vod::icon_control("live-danmaku-settings", "sliders-horizontal", "弹幕设置", cx)
+            player::vod::icon_control("live-danmaku-settings", "danmaku-settings", "弹幕设置", cx)
                 .track_focus(&focus)
                 .capture_any_mouse_down(move |event, window, cx| {
                     if event.button == MouseButton::Left {

@@ -24,13 +24,14 @@ use media_core::playback::{
 };
 
 use crate::ui::{
+    self,
     quality::ENHANCEMENT_TIERS,
     settings::{SECTION_GAP, SettingRow, hint, section},
 };
 
 use super::{
     Card, choice,
-    controls::step_control,
+    controls::{CONTROL_WIDTH, step_control},
     watching::{WatchRows, Row},
     segmented,
 };
@@ -218,6 +219,7 @@ impl SettingsView {
                             },
                             cx,
                         )
+                        .w(CONTROL_WIDTH)
                         .into_any_element(),
                     ),
                     cx,
@@ -242,7 +244,7 @@ impl SettingsView {
                 self.settings.media.hdr,
                 |view, value, window, cx| view.edit_settings(window, cx, |settings| settings.media.hdr = value),
                 cx,
-            ).into_any_element(),
+            ).w(CONTROL_WIDTH).into_any_element(),
         ), cx);
         self.interpolation_rows(rows, cx);
     }
@@ -269,9 +271,10 @@ impl SettingsView {
             },
             cx,
         );
+        let codec_width = ui::rem(216.);
         let decoding = [
-            SettingRow::new(CODEC, codec).help(codec_help(&prefs.stream)),
-            SettingRow::new(HARDWARE, hardware).help(
+            SettingRow::new(CODEC, codec.w(codec_width)).help(codec_help(&prefs.stream)),
+            SettingRow::new(HARDWARE, hardware.w(codec_width)).help(
                 "自动模式会尝试用显卡解码。出现绿屏或花屏时，可切换到兼容模式，仍有问题再关闭硬件解码。",
             ),
         ];
@@ -402,6 +405,7 @@ fn stream_rows(stream: &StreamPrefs, cx: &Context<SettingsView>) -> [Row; 3] {
                 },
                 cx,
             )
+            .dropdown(CONTROL_WIDTH)
             .into_any_element(),
         ),
         (
@@ -422,6 +426,7 @@ fn stream_rows(stream: &StreamPrefs, cx: &Context<SettingsView>) -> [Row; 3] {
                 },
                 cx,
             )
+            .dropdown(CONTROL_WIDTH)
             .into_any_element(),
         ),
         (
@@ -446,6 +451,7 @@ fn stream_rows(stream: &StreamPrefs, cx: &Context<SettingsView>) -> [Row; 3] {
                 },
                 cx,
             )
+            .dropdown(CONTROL_WIDTH)
             .into_any_element(),
         ),
     ]

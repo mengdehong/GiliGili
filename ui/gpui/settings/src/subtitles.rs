@@ -3,11 +3,11 @@ use media_core::playback::{SubtitleOptions, SubtitlePolicy};
 
 use crate::{
     Card, SettingsView,
-    controls::{disclosure_row, segmented, step_control},
+    controls::{CONTROL_WIDTH, disclosure_row, editable_presets, segmented, step_control},
     ui::{
         Palette,
         player::subtitles::caption as subtitle_caption,
-        settings::{grouped_controls, action_flow, row_inset, settings_switch},
+        settings::{grouped_controls, row_inset, setting_label, settings_switch},
     },
     watching::{Detail, WatchRows},
 };
@@ -166,12 +166,9 @@ impl SettingsView {
             .when(!sizes.iter().any(|&(size, _)| size == current), |button| {
                 button.text_color(rgb(palette.accent))
             });
-        let controls = rows.matches(card, SIZE).then(|| {
-            action_flow()
-                .justify_end()
-                .child(presets)
-                .when(!direct, |controls| controls.child(custom))
-        });
+        let controls = rows
+            .matches(card, SIZE)
+            .then(|| editable_presets(presets, (!direct).then_some(custom)));
         let details = precise.then(|| {
             let fields = Typography::ALL.map(|field| {
                 let value = *field.field(&mut options);
@@ -213,7 +210,7 @@ impl SettingsView {
             },
             cx,
         );
-        rows.add((card, OPACITY, "", opacity.into_any_element()), cx);
+        rows.add((card, OPACITY, "", opacity.w(CONTROL_WIDTH).into_any_element()), cx);
     }
 
     fn subtitle_preview(
@@ -228,20 +225,29 @@ impl SettingsView {
         let scale = preview_scale(options, fullscreen, width * self.content_scale());
         let side = px(f32::from(options.side_margin) * scale);
         let bottom = px(f32::from(options.bottom_margin) * scale);
+        let mode = segmented(
+            "subtitle-preview-mode",
+            [(false, "窗口"), (true, "全屏")],
+            fullscreen,
+            |view, fullscreen, _, cx| {
+                view.subtitle_fullscreen_preview = fullscreen;
+                cx.notify();
+            },
+            cx,
+        );
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(segmented(
-                "subtitle-preview-mode",
-                [(false, "窗口"), (true, "全屏")],
-                fullscreen,
-                |view, fullscreen, _, cx| {
-                    view.subtitle_fullscreen_preview = fullscreen;
-                    cx.notify();
-                },
-                cx,
-            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(setting_label(PREVIEW, None, cx))
+                    .child(mode.ml_auto().w(CONTROL_WIDTH)),
+            )
             .child(
                 div()
                     .relative()

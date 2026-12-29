@@ -1,7 +1,8 @@
+mod cloud;
 mod rules;
 
 use gpui_kit::{
-    AnyElement, App, Context, Entity, Subscription, Window,
+    App, Context, Entity, Subscription, Window,
     assets::IconName,
     base::input::{Escape, InputEvent, InputState},
     component::{ActiveTheme, button::Button},
@@ -19,16 +20,17 @@ use crate::{
         danmaku::{AREA_PRESETS, BLOCK_TYPES, Numeric, NumericSetting, Prefs, Rule, RuleKind, Style},
     },
     ui::{
-        Palette,
+        Palette, rem,
         page::icon_button,
-        settings::{CONTROL_HEIGHT, action_flow, hint, inset_input, row_inset},
+        settings::{CONTROL_HEIGHT, hint, inset_input, row_inset},
     },
 };
 
 use super::{
     Card,
     controls::{
-        SliderReset, choice, disclosure_row, segmented, step_control, toggle_chip, toggle_group,
+        CONTROL_WIDTH, SliderReset, choice, disclosure_row, editable_presets, multi_select, segmented,
+        segmented_control, step_control, toggle_segment,
     },
     watching::{Detail, WatchRows},
 };
@@ -139,8 +141,6 @@ impl SettingsView {
         let defaults = Card::DanmakuDefaults;
         let filters = Card::DanmakuFilters;
         let area = Numeric::Area.setting();
-        let cloud = Numeric::Cloud.setting();
-        let cloud_levels = cloud.minimum..=cloud.maximum;
         rows.extend(
             [
                 toggle(
@@ -151,12 +151,7 @@ impl SettingsView {
                     |settings| &mut settings.danmaku.enabled,
                 ),
                 number(defaults, Numeric::Opacity, "danmaku-default-opacity"),
-                (
-                    defaults,
-                    area.label,
-                    "",
-                    self.danmaku_number_choice("danmaku-default-area", area, AREA_PRESETS, cx),
-                ),
+                (defaults, area.label, "", self.danmaku_area(area, cx).into_any_element()),
                 (
                     defaults,
                     "按类型显示",
@@ -184,12 +179,7 @@ impl SettingsView {
                 button.text_color(rgb(palette.accent))
             });
         let show_style = rows.matches(defaults, STYLE);
-        let controls = show_style.then(|| {
-            action_flow()
-                .justify_end()
-                .child(presets)
-                .when(!direct, |controls| controls.child(custom))
-        });
+        let controls = show_style.then(|| editable_presets(presets, (!direct).then_some(custom)));
         let numbers = [
             (Numeric::WindowSize, "danmaku-font-size"),
             (Numeric::FullscreenSize, "danmaku-fullscreen-font-size"),
@@ -226,13 +216,26 @@ impl SettingsView {
                     .child(motion.entry(hint("时长、速度与悬停", cx), cx)),
             );
         }
+        let cloud = Numeric::Cloud.setting();
+        let cloud_label = cloud.label;
+        let cloud_scale = cloud::CloudScale {
+            selected: cloud.value(prefs),
+            palette,
+            commit: Box::new(cx.listener(move |view, &level, window, cx| {
+                if cloud.value(&view.settings.danmaku) != level {
+                    view.edit_settings(window, cx, |settings| {
+                        cloud.set(&mut settings.danmaku, level);
+                    });
+                }
+            })),
+        };
         rows.extend(
             [
                 (
                     filters,
-                    cloud.label,
+                    cloud_label,
                     "等级越高，屏蔽的弹幕越多",
-                    self.danmaku_number_choice("danmaku-default-cloud", cloud, cloud_levels, cx),
+                    cloud_scale.into_any_element(),
                 ),
                 toggle(
                     filters,
@@ -307,6 +310,7 @@ impl SettingsView {
                 },
                 cx,
             )
+            .when(kind == Numeric::Opacity, |stepper| stepper.w(CONTROL_WIDTH))
             .into_any_element(),
         )
     }
@@ -370,43 +374,51 @@ impl SettingsView {
             cx,
         )
     }
-    fn danmaku_number_choice(
-        &self,
-        id: &'static str,
-        setting: NumericSetting,
-        values: impl IntoIterator<Item = u16>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+    fn danmaku_area(&self, setting: NumericSetting, cx: &Context<Self>) -> gpui_kit::Div {
         let value = setting.value(&self.settings.danmaku);
-        let format = setting.format;
-        choice(
-            id,
-            setting.label,
-            values.into_iter().map(|value| (value, format(value))),
-            (value, format(value)),
-            move |view, value, window, cx| {
-                view.edit_settings(window, cx, |settings| {
-                    setting.set(&mut settings.danmaku, value);
-                });
-            },
+        let selected = AREA_PRESETS.iter().position(|&area| area == value);
+        let custom = selected.is_none().then(|| hint((setting.format)(value), cx));
+        let presets = segmented_control(
+            "danmaku-default-area",
+            AREA_PRESETS.map(|area| {
+                if area == setting.maximum {
+                    "全部".to_owned()
+                } else {
+                    (setting.format)(area)
+                }
+            }),
+            selected,
+            false,
+            cx.listener(move |view, &index: &usize, window, cx| {
+                if Some(index) != selected {
+                    view.edit_settings(window, cx, |settings| {
+                        setting.set(&mut settings.danmaku, AREA_PRESETS[index]);
+                    });
+                }
+            }),
             cx,
-        )
-        .dropdown(rems(6.))
-        .into_any_element()
+        );
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .max_w_full()
+            .children(custom)
+            .child(presets.w(CONTROL_WIDTH))
     }
 
     fn danmaku_default_types(&self, palette: Palette, cx: &Context<Self>) -> impl IntoElement {
         let blocked = &self.settings.danmaku.blocked;
-        toggle_group()
-            .id("danmaku-default-types")
-            .children(BLOCK_TYPES.map(|(kind, label)| {
+        multi_select(
+            BLOCK_TYPES.map(|(kind, label)| {
                 let shown = !blocked.contains(&kind);
-                toggle_chip(
+                toggle_segment(
                     ("danmaku-default-type", kind as usize),
                     label,
                     format!("显示{label}弹幕"),
                     shown,
                     palette,
+                    cx,
                 )
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.edit_settings(window, cx, |settings| {
@@ -416,7 +428,11 @@ impl SettingsView {
                         }
                     });
                 }))
-            }))
+            }),
+            cx,
+        )
+        .w(rem(296.))
+        .id("danmaku-default-types")
     }
 
     fn local_rule_edit(&self, edit: &RuleEdit, cx: &Context<Self>) -> impl IntoElement + use<> {

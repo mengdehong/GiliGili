@@ -50,27 +50,20 @@ fn note(value: impl IntoReactive<SharedString>) -> impl IntoElement {
     text(value).text_size(px(12.)).text_color(tokens::MUTED)
 }
 
-fn avatar(size: f32) -> View {
-    view()
-        .size(px(size))
-        .flex_none()
-        .rounded(px(size / 2.))
-        .overflow_hidden()
-        .items_center()
-        .justify_center()
-        .bg(tokens::SELECTION)
-        .child(icon(icons::PROFILE, size * 0.7, || tokens::MUTED.rgba()))
-}
-
-fn choice(
+fn choice<P>(
     ctx: Memo<impl ControlContext>,
-    name: String,
+    item: Row<P>,
     uid: NonZeroU64,
-    selected: bool,
+    avatar: View,
     focused: impl Fn() -> bool + Copy + 'static,
     enabled: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> View {
+    let Row {
+        label: name,
+        selected,
+        ..
+    } = item;
     let row = view()
         .w_full()
         .flex_row()
@@ -93,7 +86,7 @@ fn choice(
                 press()
             }
         })
-        .child(avatar(26.))
+        .child(avatar)
         .child(
             view()
                 .flex_1()
@@ -125,9 +118,9 @@ pub enum Command<P> {
 #[derive(Clone)]
 pub struct Row<P> {
     pub command: Command<P>,
-    label: String,
-    detail: String,
-    selected: bool,
+    pub label: String,
+    pub detail: String,
+    pub selected: bool,
 }
 
 impl<P: Copy + Eq + 'static> Manager<P> {
@@ -142,11 +135,40 @@ impl<P: Copy + Eq + 'static> Manager<P> {
         }
     }
 
+    fn selected(&self, scope: Option<P>, uid: Identity) -> bool {
+        match scope {
+            Some(key) => self.roles.iter().any(|r| r.key == key && r.selected == uid),
+            None => !self.roles.is_empty() && self.roles.iter().all(|r| r.selected == uid),
+        }
+    }
+
+    pub fn phone_rows(&self, scope: Option<P>) -> Vec<Row<P>> {
+        self.profiles
+            .iter()
+            .map(|p| (Some(p.uid), p.name.clone()))
+            .chain([(None, GUEST.to_owned())])
+            .map(|(uid, label)| Row {
+                command: Command::Select(uid),
+                selected: self.selected(scope, uid),
+                label,
+                detail: if scope.is_some() || self.selected(None, uid) {
+                    String::new()
+                } else {
+                    self.roles
+                        .iter()
+                        .filter(|role| role.selected == uid)
+                        .map(|role| role.label)
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                },
+            })
+            .collect()
+    }
+
     pub fn rows(
         &self,
         scope: Option<P>,
         remove: Identity,
-        large: bool,
         loaded: bool,
         target: Option<&str>,
         can_authorize: bool,
@@ -159,10 +181,10 @@ impl<P: Copy + Eq + 'static> Manager<P> {
                 "添加账号"
             }
             .into(),
-            detail: match (large, empty) {
-                (true, true) => "添加账号后可分场景指定账号，首次登录用于所有用途".into(),
-                (_, true) => "首次登录用于所有用途".into(),
-                _ => target.map_or_else(String::new, |label| format!("登录后用于「{label}」")),
+            detail: if empty {
+                "添加账号后可分场景指定账号，首次登录用于所有用途".into()
+            } else {
+                target.map_or_else(String::new, |label| format!("登录后用于「{label}」"))
             },
             command: Command::Login,
             selected: false,
@@ -175,7 +197,7 @@ impl<P: Copy + Eq + 'static> Manager<P> {
                 selected: false,
             });
         }
-        if large && empty {
+        if empty {
             return rows;
         }
         rows.push(Row {
@@ -196,13 +218,7 @@ impl<P: Copy + Eq + 'static> Manager<P> {
                 selected: scope == Some(role.key),
             });
         }
-        let selected = |uid: Identity| {
-            loaded
-                && match scope {
-                    Some(key) => self.roles.iter().any(|r| r.key == key && r.selected == uid),
-                    None => !self.roles.is_empty() && self.roles.iter().all(|r| r.selected == uid),
-                }
-        };
+        let selected = |uid: Identity| loaded && self.selected(scope, uid);
         rows.push(Row {
             label: GUEST.into(),
             detail: "仅切换所选用途，保留已登录账号".into(),
@@ -257,9 +273,7 @@ impl<P: Copy + Eq + 'static> Manager<P> {
 
     pub fn family_rows(&self, remove: Identity, loaded: bool) -> Vec<Row<P>> {
         let empty = loaded && self.profiles.is_empty();
-        let selected = |uid: Identity| {
-            loaded && !self.roles.is_empty() && self.roles.iter().all(|r| r.selected == uid)
-        };
+        let selected = |uid: Identity| loaded && self.selected(None, uid);
         let mut rows = vec![
             Row {
                 label: if empty {
@@ -319,14 +333,14 @@ impl<P: Copy + 'static> Row<P> {
     pub fn view(
         self,
         ctx: Memo<impl ControlContext>,
-        large: bool,
+        avatar: impl Fn(NonZeroU64) -> View,
         focused: impl Fn() -> bool + Copy + 'static,
         enabled: impl Fn() -> bool + Copy + 'static,
         press: impl Fn() + Copy + 'static,
     ) -> View {
         match self.command {
             Command::Select(Some(uid)) => {
-                choice(ctx, self.label, uid, self.selected, focused, enabled, press)
+                choice(ctx, self, uid, avatar(uid), focused, enabled, press)
             }
             Command::Scope(_) | Command::Select(None) => option_row(
                 ctx,
@@ -342,7 +356,7 @@ impl<P: Copy + 'static> Row<P> {
             _ => grouped_row(
                 ctx,
                 match self.command {
-                    Command::Login if large => Some(icons::PLUS),
+                    Command::Login => Some(icons::PLUS),
                     Command::AuthorizeDevice => Some(icons::SCAN_LINE),
                     _ => None,
                 },
@@ -377,7 +391,7 @@ mod tests {
             }],
         };
 
-        let normal = manager.rows(None, None, false, true, None, false);
+        let normal = manager.rows(None, None, true, None, false);
         let check = normal
             .iter()
             .find(|r| r.command == Command::CheckSession(uid))
@@ -394,7 +408,7 @@ mod tests {
             Command::ConfirmLocalRemove(_) | Command::ConfirmCloudLogout(_)
         )));
 
-        let expanded = manager.rows(None, Some(uid), false, true, None, false);
+        let expanded = manager.rows(None, Some(uid), true, None, false);
         let local = expanded
             .iter()
             .find(|r| r.command == Command::ConfirmLocalRemove(uid))

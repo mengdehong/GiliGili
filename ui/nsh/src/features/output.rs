@@ -428,10 +428,18 @@ impl Levels {
             };
             format!("{name}   {}%", self.value(channel))
         };
-        Some(
-            ui_nsh_widgets::player::level_indicator(title, move || self.value(channel))
-                .map(crate::kit::transition::fade(120.)),
-        )
+        let value = move || self.value(channel);
+        let indicator = if self.shell.policy().is_tv() {
+            ui_nsh_widgets::player::level_indicator(title, value)
+        } else {
+            ui_nsh_widgets::player::touch_level_indicator(
+                channel == Channel::Brightness,
+                title,
+                value,
+                move || self.silent(),
+            )
+        };
+        Some(indicator.map(crate::kit::transition::fade(120.)))
     }
 }
 

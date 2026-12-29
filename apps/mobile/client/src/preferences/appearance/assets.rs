@@ -1,5 +1,5 @@
 use crate::{Client, Preferences};
-use app_core::{RequestError, network::Priority};
+use app_core::RequestError;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
@@ -211,14 +211,12 @@ impl Client {
     }
 
     pub async fn font_bytes(&self, slot: Slot) -> Result<Vec<u8>, RequestError> {
-        self.read(Priority::Background, move |_| {
-            Asset::Font.read(slot).map_err(|_| file_error())
-        })
-        .await
+        self.read_local(move |_| Asset::Font.read(slot).map_err(|_| file_error()))
+            .await
     }
 
     pub async fn wallpaper(&self, slot: Slot) -> Result<Picture, RequestError> {
-        self.read(Priority::Background, move |_| {
+        self.read_local(move |_| {
             let bytes = Asset::Wallpaper.read(slot).map_err(|_| file_error())?;
             decode(&bytes).map(Picture::from_image)
         })

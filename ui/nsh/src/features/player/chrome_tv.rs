@@ -72,7 +72,7 @@ impl Player {
             ))
             .child(self.skip_button())
             .child(self.resume_button())
-            .child(dynamic(move || self.hold.indicator()))
+            .child(dynamic(move || self.hold.indicator(true)))
             .child(dynamic(move || self.levels.indicator()))
             .child(dynamic(move || {
                 self.hint.get().map(|s| {

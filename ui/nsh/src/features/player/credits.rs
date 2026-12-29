@@ -1830,17 +1830,11 @@ impl Player {
         dynamic(move || {
             let segment = active.get()?;
             let title = format!("{}{}", segment.behavior.action().label(), segment.label);
-            Some(
+            let tv = self.shell.tv;
+            let button = if tv {
                 view()
-                    .test_id("skip-credits")
                     .absolute()
-                    .right(move || {
-                        px(if self.is_fullscreen() {
-                            ctx.get().playback_hud_insets().right
-                        } else {
-                            tokens::space::LG
-                        })
-                    })
+                    .role(AccessibilityRole::Button)
                     .bottom(move || {
                         let base = if self.is_fullscreen() {
                             ctx.get().playback_hud_insets().bottom
@@ -1849,8 +1843,6 @@ impl Player {
                         };
                         px(base + if self.chrome.is_visible() { 96. } else { 22. })
                     })
-                    .role(AccessibilityRole::Button)
-                    .label(title.clone())
                     .rounded(px(tokens::radius::MD))
                     .border(move || px(kit::focus::focus_border_width(ctx.get())))
                     .border_color(tokens::FOCUS_RING)
@@ -1860,6 +1852,25 @@ impl Player {
                         px(tokens::ControlScale::for_distance(ctx.get().distance).pill_height)
                     })
                     .justify_center()
+            } else {
+                self.touch_prompt()
+                    .min_w(px(tokens::MIN_TOUCH_TARGET))
+                    .max_w(relative(0.4))
+                    .items_center()
+            };
+            Some(
+                button
+                    .test_id("skip-credits")
+                    .right(move || {
+                        px(if self.is_fullscreen() {
+                            ctx.get().playback_hud_insets().right
+                        } else if tv {
+                            tokens::space::LG
+                        } else {
+                            tokens::space::MD
+                        })
+                    })
+                    .label(title.clone())
                     .on_press(move || {
                         self.skip_credits();
                     })
@@ -1869,6 +1880,7 @@ impl Player {
                                 px(tokens::TypeScale::for_distance(ctx.get().distance).label)
                             })
                             .text_color(rgb(tokens::player::INK))
+                            .when(!tv, tokens::overlay_text)
                             .number_of_lines(1),
                     ),
             )

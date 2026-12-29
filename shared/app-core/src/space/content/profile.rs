@@ -9,7 +9,7 @@ pub struct Profile {
     pub avatar: Option<String>,
     pub banner: Option<String>,
     pub description: String,
-    pub level: Option<u8>,
+    pub level: Option<crate::space::UserLevel>,
     pub following: Option<u64>,
     pub followers: Option<u64>,
     pub tabs: Vec<Tab>,

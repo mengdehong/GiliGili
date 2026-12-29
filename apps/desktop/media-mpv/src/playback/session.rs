@@ -43,19 +43,13 @@ pub(super) struct SessionSlot {
     changed: Condvar,
 }
 
-#[cfg(test)]
-pub(super) enum RecordedGain {
-    Property(f64),
-    Filter(String),
-}
-
 #[derive(Default)]
 struct State {
     active: Option<Session>,
     native_owner: Option<ThreadId>,
     stopping: Vec<JoinHandle<()>>,
     #[cfg(test)]
-    last_gain: Option<RecordedGain>,
+    last_gain: Option<Result<f64, String>>,
 }
 
 enum WorkerActivity {
@@ -207,12 +201,12 @@ impl SessionSlot {
     }
 
     #[cfg(test)]
-    pub(super) fn record_last_gain(&self, gain: Option<RecordedGain>) {
-        self.lock().last_gain = gain;
+    pub(super) fn record_last_gain(&self, gain: Result<f64, String>) {
+        self.lock().last_gain = Some(gain);
     }
 
     #[cfg(test)]
-    pub(super) fn take_last_gain(&self) -> Option<RecordedGain> {
+    pub(super) fn take_last_gain(&self) -> Option<Result<f64, String>> {
         self.lock().last_gain.take()
     }
 

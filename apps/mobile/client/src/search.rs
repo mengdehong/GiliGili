@@ -134,7 +134,7 @@ fn card(item: SearchItem) -> Option<Card> {
         }
         SearchKind::Live(room) => {
             let badge = match room.is_live {
-                Some(true) => "直播中",
+                Some(true) => Card::LIVE_BADGE,
                 Some(false) => "未开播",
                 None => "直播",
             };

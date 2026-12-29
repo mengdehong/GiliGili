@@ -5,10 +5,13 @@ mod placement_tests;
 pub mod export;
 
 use std::{
+    fs::File,
+    io::Read,
     num::NonZeroU16,
     ops::Range,
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use gpui_kit::{
@@ -375,6 +378,101 @@ mod loading_spinner_tests {
     }
 }
 
+const MAX_LOCAL_IMAGE_BYTES: u64 = 48 * 1024 * 1024;
+
+struct LocalImage;
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum LocalFit {
+    Cover,
+    Contain,
+}
+
+impl From<&ObjectFit> for LocalFit {
+    fn from(fit: &ObjectFit) -> Self {
+        if matches!(fit, ObjectFit::Cover) {
+            Self::Cover
+        } else {
+            Self::Contain
+        }
+    }
+}
+
+impl From<LocalFit> for Fit {
+    fn from(fit: LocalFit) -> Self {
+        match fit {
+            LocalFit::Cover => Fit::Center,
+            LocalFit::Contain => Fit::Inside,
+        }
+    }
+}
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+pub(crate) struct LocalImageSource {
+    path: Arc<Path>,
+    size: CoverSize,
+    fit: LocalFit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LocalStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl LocalStamp {
+    fn from_metadata(metadata: std::fs::Metadata) -> Option<Self> {
+        (metadata.is_file() && metadata.len() <= MAX_LOCAL_IMAGE_BYTES).then(|| Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+struct LocalPicture {
+    stamp: Option<LocalStamp>,
+    image: Option<Arc<RenderImage>>,
+}
+
+impl PageImage for LocalImage {
+    fn key(source: &LocalImageSource) -> ImageKey {
+        ImageKey::Local(source.clone())
+    }
+
+    fn image(output: &LocalPicture) -> Option<&Arc<RenderImage>> {
+        output.image.as_ref()
+    }
+}
+
+impl Asset for LocalImage {
+    type Source = LocalImageSource;
+    type Output = LocalPicture;
+
+    fn load(
+        source: LocalImageSource,
+        cx: &mut App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        cx.background_executor().spawn(async move {
+            let Ok(file) = File::open(&source.path) else {
+                return LocalPicture::default();
+            };
+            let Some(stamp) = file.metadata().ok().and_then(LocalStamp::from_metadata) else {
+                return LocalPicture::default();
+            };
+            let mut bytes = Vec::with_capacity(stamp.len as usize);
+            let image = match file.take(MAX_LOCAL_IMAGE_BYTES + 1).read_to_end(&mut bytes) {
+                Ok(len) if len as u64 == stamp.len => {
+                    raster::decode(&bytes, |_| (source.size, source.fit.into()))
+                        .map(|decoded| decoded.image)
+                }
+                _ => None,
+            };
+            LocalPicture { stamp: Some(stamp), image }
+        })
+    }
+}
+
 struct CoverImage;
 
 #[derive(Clone, Hash, PartialEq, Eq)]
@@ -449,6 +547,18 @@ fn static_cover<T>(
     thumbnail_or_original(thumbnail(), decode, original)
 }
 
+fn emote_cover<T>(
+    url: &str,
+    thumbnail: impl FnOnce() -> Result<Arc<[u8]>, RequestError>,
+    decode: impl FnOnce(Arc<[u8]>) -> Option<T>,
+    original: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    if is_gif_url(url) {
+        return original();
+    }
+    thumbnail_or_original(thumbnail(), decode, original)
+}
+
 impl Asset for CoverImage {
     type Source = CoverSource;
     type Output = Option<Arc<RenderImage>>;
@@ -481,7 +591,15 @@ impl Asset for CoverImage {
                         || decode(catalog.original_cover(&source.url).ok()?),
                     )
                 }
-                CoverVariant::Emote => emote::decode(&catalog.original_cover(&source.url).ok()?),
+                CoverVariant::Emote => {
+                    let decode = |bytes: Arc<[u8]>| emote::decode(&bytes);
+                    emote_cover(
+                        &source.url,
+                        || catalog.width_cover(&source.url, emote::MAX_EDGE),
+                        decode,
+                        || decode(catalog.original_cover(&source.url).ok()?),
+                    )
+                }
             }
         })
     }
@@ -595,6 +713,11 @@ pub fn display_cover(url: Option<&str>, fit: ObjectFit, radius: Pixels) -> Div {
     DisplayCover::container(image, radius)
 }
 
+pub fn local_cover(path: Option<PathBuf>, fit: ObjectFit, radius: Pixels) -> Div {
+    let image = path.map(|path| display_local_picture(Arc::from(path), fit, radius));
+    DisplayCover::container(image, radius)
+}
+
 #[derive(IntoElement)]
 struct DisplayCover {
     image: Option<gpui_kit::AnyElement>,
@@ -619,6 +742,11 @@ fn display_picture(
     radius: Pixels,
     target: Option<CoverSize>,
 ) -> gpui_kit::AnyElement {
+    enum Picture {
+        Cover(feed_cover::LoadedCover),
+        Image(Arc<RenderImage>, ObjectFit),
+    }
+
     canvas(
         move |bounds, window, cx| {
             let actual = cover_size(bounds.size.width, bounds.size.height, window.scale_factor());
@@ -627,14 +755,53 @@ fn display_picture(
                 .unwrap_or(actual);
             if matches!(fit, ObjectFit::Cover) {
                 let visibility = image_policy::Visibility::for_window(bounds, window, cx);
-                return feed_cover::load(url, size, visibility, window, cx).map(|image| (image, fit));
+                return feed_cover::load(url, size, visibility, window, cx).map(Picture::Cover);
             }
             let source = CoverSource { url, variant: CoverVariant::Contained(size) };
             if !ImageCache::visible::<CoverImage>(&source, bounds, window, cx) {
                 return None;
             }
             let image = ImageCache::cover(&source, window, cx)?;
-            Some((image, fit))
+            Some(Picture::Image(image, fit))
+        },
+        move |bounds, loaded, window, cx| match loaded {
+            Some(Picture::Cover(cover)) => cover.paint(bounds, radius, window, cx),
+            Some(Picture::Image(image, fit)) => {
+                let image_bounds = fit.get_bounds(bounds, image.size(0));
+                ImageCache::paint(bounds, image_bounds, radius, image, window, cx);
+            }
+            None => {}
+        },
+    )
+    .size_full()
+    .into_any_element()
+}
+
+fn display_local_picture(path: Arc<Path>, fit: ObjectFit, radius: Pixels) -> gpui_kit::AnyElement {
+    canvas(
+        move |bounds, window, cx| {
+            let visibility = image_policy::Visibility::for_window(bounds, window, cx);
+            if visibility == image_policy::Visibility::Distant {
+                return None;
+            }
+            let size = cover_size(bounds.size.width, bounds.size.height, window.scale_factor());
+            let source = LocalImageSource {
+                path: path.clone(),
+                size,
+                fit: LocalFit::from(&fit),
+            };
+            match visibility {
+                image_policy::Visibility::Visible => {
+                    let picture = ImageCache::use_image::<LocalImage>(&source, window, cx)?;
+                    ImageCache::check_local(&source, picture.stamp, cx);
+                    Some((picture.image?, fit))
+                }
+                image_policy::Visibility::Nearby(distance) => {
+                    ImageCache::nearby(ImageKey::Local(source), distance, size.rgba_bytes(), window, cx);
+                    None
+                }
+                image_policy::Visibility::Distant => None,
+            }
         },
         move |bounds, loaded, window, cx| {
             if let Some((image, fit)) = loaded {
@@ -674,7 +841,7 @@ fn load_sized_cover(
     size: CoverSize,
     window: &mut Window,
     cx: &mut App,
-) -> Option<Arc<RenderImage>> {
+) -> Option<feed_cover::LoadedCover> {
     feed_cover::load(url.into(), size, image_policy::Visibility::Visible, window, cx)
 }
 
@@ -689,7 +856,7 @@ pub fn load_contained_image(
 }
 
 fn present_cover(
-    image: Option<Arc<RenderImage>>,
+    image: Option<feed_cover::LoadedCover>,
     visual: reveal::CoverVisual,
     radius: Pixels,
     cx: &App,
@@ -712,8 +879,7 @@ fn present_cover(
                     size(bounds.size.width * visual.scale, bounds.size.height * visual.scale),
                 )
             };
-            let image_bounds = ObjectFit::Cover.get_bounds(scaled, image.size(0));
-            ImageCache::paint(scaled, image_bounds, radius, image, window, cx);
+            image.paint(scaled, radius, window, cx);
         },
     )
     .size_full();
@@ -880,6 +1046,19 @@ pub fn composer_tool(
 
 pub fn submit_button(id: &'static str, label: &str, disabled: bool) -> Button {
     action_button(id).label(label.to_owned()).primary().disabled(disabled)
+}
+
+pub fn level_badge(level: app_core::space::UserLevel) -> Option<Div> {
+    let badge = ui_core::space::level_badge(level)?;
+    Some(
+        div().flex_none().flex().items_center().h(rem(17.)).child(
+            div()
+                .id("user-level")
+                .role(gpui_kit::Role::Image)
+                .aria_label(badge.label)
+                .child(img(badge.path).w(rem(f32::from(badge.width))).h(rem(13.))),
+        ),
+    )
 }
 
 pub fn badge(
@@ -1202,6 +1381,118 @@ mod tests {
             let preview = static_cover(url, || Ok(Arc::from([1])), |bytes| Some(bytes[0]), || None);
             assert_eq!(preview, Some(1));
         }
+    }
+
+    #[test]
+    fn emote_cover_uses_width_thumbnail_for_static_and_original_for_gif() {
+        for url in [
+            "//i0.hdslb.com/bfs/emote/anim.gif",
+            "https://i0.hdslb.com/bfs/emote/anim.GIF@128w.webp",
+        ] {
+            let loaded =
+                emote_cover(url, || panic!("gif emote must skip width_cover"), |_| Some(1), || Some(2));
+            assert_eq!(loaded, Some(2));
+        }
+        let static_hit = emote_cover(
+            "https://i0.hdslb.com/bfs/emote/smile.png",
+            || Ok(Arc::from([7])),
+            |bytes| Some(bytes[0]),
+            || panic!("unexpected fallback on thumbnail hit"),
+        );
+        assert_eq!(static_hit, Some(7));
+        let static_fallback = emote_cover(
+            "https://i0.hdslb.com/bfs/emote/smile.png",
+            || Err(RequestError::Unavailable("missing".into())),
+            |_| Some(1),
+            || Some(9),
+        );
+        assert_eq!(static_fallback, Some(9));
+    }
+
+    #[test]
+    fn local_cover_bounds_cache_reloads_on_change_and_reclaims_on_leave() {
+        use gpui_kit::{Context, Render, TestAppContext, TestDispatcher};
+        use std::io::Cursor;
+
+        struct LocalHost {
+            path: Option<PathBuf>,
+            visit: u64,
+        }
+
+        impl Render for LocalHost {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                begin_image_cache_frame(window, self.visit, ImageClaimScope::Visit, cx);
+                div().size_full().children(self.path.clone().map(|path| {
+                    div().w(px(64.)).h(px(64.)).child(local_cover(
+                        Some(path),
+                        ObjectFit::Cover,
+                        COVER_RADIUS,
+                    ))
+                }))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("cover.png");
+        let write_png = |edge: u32, color: [u8; 4]| {
+            let mut buf = Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(edge, edge, image::Rgba(color))
+                .write_to(&mut buf, image::ImageFormat::Png)
+                .unwrap();
+            std::fs::write(&file, buf.into_inner()).unwrap();
+        };
+        write_png(256, [255, 0, 0, 255]);
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let clock = app.executor();
+        let (view, cx) = app.add_window_view(|_, _| LocalHost { path: Some(file.clone()), visit: 1 });
+        for _ in 0..3 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        let first_bytes = cx.update(|_, cx| decoded_image_cache_bytes(cx));
+        assert!(first_bytes > 0 && first_bytes < 256 * 256 * 4);
+
+        cx.update(|_, cx| cx.set_global(ui_core::services::ReclaimCaches));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| decoded_image_cache_bytes(cx)), first_bytes);
+
+        let pixel = |window: &mut Window, cx: &mut App| {
+            let source = LocalImageSource {
+                path: Arc::from(file.clone()),
+                size: cover_size(px(64.), px(64.), window.scale_factor()),
+                fit: LocalFit::Cover,
+            };
+            cx.peek_asset::<LocalImage>(&source)
+                .and_then(|picture| picture.image)
+                .and_then(|image| image.as_bytes(0).map(|bytes| bytes[..4].to_vec()))
+        };
+        write_png(320, [0, 0, 255, 255]);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| decoded_image_cache_bytes(cx)), first_bytes);
+        assert_eq!(cx.update(pixel).as_deref(), Some(&[0, 0, 255, 255][..]));
+        clock.advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        for _ in 0..3 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        cx.update(|_, cx| cx.set_global(ui_core::services::ReclaimCaches));
+        cx.run_until_parked();
+        assert_eq!(cx.update(pixel).as_deref(), Some(&[255, 0, 0, 255][..]));
+        assert_eq!(cx.update(|_, cx| decoded_image_cache_bytes(cx)), first_bytes);
+
+        view.update(cx, |host, cx| {
+            host.path = None;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| cx.set_global(ui_core::services::ReclaimCaches));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| decoded_image_cache_bytes(cx)), 0);
     }
 
     #[test]

@@ -40,7 +40,6 @@ use ui_core::{notes::Page as NotesPage, qr};
 use ui_kit::ui::player::vod;
 use ui_core::snapshot::{Load, Read};
 use ui_core::accounts::AccountChanges;
-use ui_core::services::LocalHistory;
 use ui_core::actions::OpenContentLink;
 use ui_core::actions::ShareMessage;
 use ui_kit::gallery::{VideoCardMenu, VideoCreator};
@@ -93,18 +92,11 @@ pub(super) struct CoinPicker {
 
 impl CoinPicker {
     fn choice(&self, submitted: Option<u8>, amount: CoinAmount) -> CoinChoice {
-        let Some(submitted) = submitted else {
-            return CoinChoice::Waiting;
+        let balance = match self.balance {
+            ActiveLoad::Ready(balance) => balance,
+            _ => None,
         };
-        if !amount.fits(submitted) {
-            return CoinChoice::Limit {
-                remaining: CoinAmount::LIMIT.saturating_sub(submitted),
-            };
-        }
-        if matches!(self.balance, ActiveLoad::Ready(Some(balance)) if !balance.covers(amount)) {
-            return CoinChoice::Insufficient;
-        }
-        CoinChoice::Available
+        CoinChoice::evaluate(submitted, balance, amount)
     }
 }
 
@@ -658,10 +650,7 @@ impl DetailView {
                 let name = video.owner.clone();
                 ui::button("report-video-local-block", "本地屏蔽 UP 主", false).on_click(cx.listener(
                     move |view, _, window, cx| {
-                        let result = cx.global::<LocalHistory>().store().and_then(|store| {
-                            store.block_author(uid, &name).map_err(|error| error.to_string())
-                        });
-                        match result {
+                        match ui_core::feed::LocalBlocks::block(uid, &name, cx) {
                             Ok(()) => {
                                 view.dismiss_video_panel(window, cx);
                                 window.push_notification("已在本地屏蔽该 UP 主。", cx);
@@ -693,12 +682,13 @@ impl DetailView {
         let api = self.api.clone();
         let identity = ui_core::feed::BrowseIdentity::recommendations(cx);
         let filters = self.related_filters.clone();
-        let local = ui_core::feed::local_blocks(cx);
+        let local = ui_core::feed::LocalBlocks::current(cx).result();
         let task = cx.spawn(async move |view, cx| {
             let data = cx
                 .background_executor()
                 .spawn_read(Priority::Interactive, async move {
-                    super::related_videos(&api, &bvid, identity, &filters, &local?)
+                    let local = local?;
+                    super::related_videos(&api, &bvid, identity, &filters, local.as_ref())
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {

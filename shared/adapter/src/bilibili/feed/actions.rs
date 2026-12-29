@@ -73,7 +73,9 @@ impl FeedActions for Api {
             VideoId::Bv(bvid) => ("bvid", bvid.to_string()),
             VideoId::Av(aid) => ("aid", aid.to_string()),
         };
-        self.web_post("/x/v2/history/toview/add", cookie, csrf, [video], [])
+        let result = self.web_post("/x/v2/history/toview/add", cookie, csrf, [video], []);
+        self.watch_later_aids.invalidate_cookie(Some(cookie));
+        result
     }
 
     fn block_creator(
@@ -82,7 +84,7 @@ impl FeedActions for Api {
         csrf: &str,
         uid: NonZeroU64,
     ) -> Result<(), RequestError> {
-        self.web_post(
+        let result = self.web_post(
             "/x/relation/modify",
             cookie,
             csrf,
@@ -105,9 +107,10 @@ impl FeedActions for Api {
                     r#"{"platform":"web","device":"pc","spmid":"333.1387"}"#,
                 ),
             ],
-        )?;
+        );
         self.blocklists.clear();
-        Ok(())
+        self.relation_lists.clear();
+        result
     }
 
     fn blocked_creators(&self, cookie: &HeaderValue) -> Result<HashSet<NonZeroU64>, RequestError> {

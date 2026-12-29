@@ -408,13 +408,7 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
             Ok(DesktopVideo::new(&mpv, renderer, wake, options))
         })?;
         #[cfg(test)]
-        slot.record_last_gain(match mpv.get_property::<f64>("volume-gain") {
-            Ok(gain) => Some(session::RecordedGain::Property(gain)),
-            Err(libmpv2::Error::Raw(libmpv2::mpv_error::PropertyNotFound)) => {
-                mpv.get_property::<String>("af").ok().map(session::RecordedGain::Filter)
-            }
-            Err(_) => None,
-        });
+        slot.record_last_gain(tests::applied_gain(&mpv));
         if !reusable {
             break;
         }

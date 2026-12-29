@@ -164,10 +164,6 @@ impl Panel {
             return;
         };
         let client = self.detail.shell.client.get();
-        let Some(queue) = client.downloads() else {
-            self.fail("离线存储暂时无法使用".into());
-            return;
-        };
         let part = p.part.get_untracked();
         let detail = self.detail.data.get();
         self.error.set(None);
@@ -175,13 +171,19 @@ impl Panel {
         self.detail.shell.load(
             self.request,
             Priority::Interactive,
-            move |_| queue.selection(&detail, part, preferred),
+            move |_| {
+                let Some(queue) = client.downloads() else {
+                    return Ok(None);
+                };
+                queue.selection(&detail, part, preferred).map(Some)
+            },
             move |result| match result {
-                Ok(selection) => {
+                Ok(Some(selection)) => {
                     self.selection.replace(Some(selection));
                     self.revision.update(|n| *n = n.saturating_add(1));
                     self.reveal_current();
                 }
+                Ok(None) => self.fail("离线存储暂时无法使用".into()),
                 Err(e) => {
                     log::warn!("download choices: {}", e.diagnostic());
                     self.fail(match e {
@@ -447,9 +449,6 @@ impl Panel {
 
     fn commit(self) {
         let client = self.detail.shell.client.get();
-        let Some(queue) = client.downloads() else {
-            return;
-        };
         let batch = match self.read(Selection::batch) {
             Some(Ok(batch)) => batch,
             Some(Err(reason)) => {
@@ -459,11 +458,19 @@ impl Panel {
             None => return,
         };
         self.committing.set(true);
+        let queue_client = client.clone();
         self.request.start(async move {
-            let result = client.write(move |_| queue.enqueue(batch)).await;
+            let result = client
+                .write(move |_| {
+                    let Some(queue) = queue_client.downloads() else {
+                        return Ok(None);
+                    };
+                    queue.enqueue(batch).map(Some)
+                })
+                .await;
             self.committing.set(false);
             match result {
-                Ok(n) => {
+                Ok(Some(n)) => {
                     self.close();
                     self.detail.player.message(if n == 0 {
                         "所选分集已在离线列表中".to_owned()
@@ -471,6 +478,7 @@ impl Panel {
                         format!("已加入 {n} 集，退到后台会暂停")
                     });
                 }
+                Ok(None) => {}
                 Err(e) => {
                     log::warn!("download enqueue: {}", e.diagnostic());
                     self.message.set(describe(&e));

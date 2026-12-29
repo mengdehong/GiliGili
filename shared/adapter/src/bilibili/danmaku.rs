@@ -296,8 +296,8 @@ impl DanmakuService for Api {
         cookie: Option<&HeaderValue>,
     ) -> Result<Option<Track>, RequestError> {
         let referer = format!("{SITE}video/{bvid}/");
-        let info = self.play_info(bvid, cid, &referer, cookie, None)?;
-        let Some(mask) = info.dm_mask else {
+        let info = self.cached_play_info(bvid, cid, &referer, cookie, None)?;
+        let Some(mask) = info.dm_mask.as_deref() else {
             return Ok(None);
         };
         let mask: WireMask = serde_json::from_str(mask.get()).map_err(|_| invalid_data())?;

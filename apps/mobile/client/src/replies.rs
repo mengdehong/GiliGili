@@ -612,7 +612,7 @@ mod tests {
         rows[3].author.id = Some(id(100));
         rows[4].ip_location = Some("location".into());
         rows[4].author.vip = true;
-        rows[4].author.level = Some(4);
+        rows[4].author.level = Some(app_core::space::UserLevel::Senior);
         rows[4].author_liked = true;
         display.filter(&mut rows, &[(id(100), String::new())].into_iter().collect());
         assert_eq!(rows, [comment(5)]);

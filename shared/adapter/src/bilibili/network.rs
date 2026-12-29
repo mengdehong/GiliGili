@@ -141,6 +141,8 @@ pub(super) struct Transport {
     pub(super) guest: Option<Arc<dyn Fn() -> Option<HeaderValue> + Send + Sync>>,
     #[cfg(feature = "memory-soak")]
     pub(super) replay: Option<super::soak::Replay>,
+    #[cfg(test)]
+    pub(super) api_origin: Option<String>,
     clients: Arc<Clients>,
     revision: Arc<AtomicU64>,
     config: Arc<Mutex<Arc<Config>>>,
@@ -192,18 +194,35 @@ impl Clients {
         if http2 { &self.http2 } else { &self.http1 }
     }
 
-    fn blocking(&self, http2: bool, follow: bool) -> Result<&Client, HttpError> {
+    fn blocking(
+        &self,
+        http2: bool,
+        follow: bool,
+        #[cfg(test)] allow_http: bool,
+    ) -> Result<&Client, HttpError> {
         let pool = self.pool(http2);
         let slot = if follow { &pool.redirect } else { &pool.direct };
         initialized(slot, || {
-            ClientBuilder::from(api_builder(follow, http2))
+            let builder = api_builder(follow, http2);
+            #[cfg(test)]
+            let builder = if allow_http {
+                builder.https_only(false)
+            } else {
+                builder
+            };
+            ClientBuilder::from(builder)
                 .timeout(REQUEST_TIMEOUT)
                 .build()
                 .map_err(|_| "无法初始化网络客户端。".to_owned())
         })
     }
 
-    fn reader(&self, http2: bool, follow: bool) -> Result<Arc<reqwest::Client>, HttpError> {
+    fn reader(
+        &self,
+        http2: bool,
+        follow: bool,
+        #[cfg(test)] allow_http: bool,
+    ) -> Result<Arc<reqwest::Client>, HttpError> {
         let pool = self.pool(http2);
         let slot = if follow {
             &pool.read_redirect
@@ -211,7 +230,14 @@ impl Clients {
             &pool.read_direct
         };
         initialized(slot, || {
-            api_builder(follow, http2)
+            let builder = api_builder(follow, http2);
+            #[cfg(test)]
+            let builder = if allow_http {
+                builder.https_only(false)
+            } else {
+                builder
+            };
+            builder
                 .build()
                 .map(Arc::new)
                 .map_err(|_| "无法初始化网络客户端。".to_owned())
@@ -349,6 +375,59 @@ impl Transport {
             revision: Arc::default(),
             #[cfg(feature = "memory-soak")]
             replay: None,
+            #[cfg(test)]
+            api_origin: None,
+            guest: None,
+            cooldowns: Arc::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_local_http_test(prefs: &NetworkPrefs) -> Self {
+        let pool = || {
+            let direct = ClientBuilder::new()
+                .no_proxy()
+                .redirect(Policy::none())
+                .timeout(REQUEST_TIMEOUT)
+                .build()
+                .map_err(|_| "client".to_owned());
+            let redirect = ClientBuilder::new()
+                .no_proxy()
+                .redirect(Policy::limited(10))
+                .timeout(REQUEST_TIMEOUT)
+                .build()
+                .map_err(|_| "client".to_owned());
+            let read_direct = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(Policy::none())
+                .build()
+                .map(Arc::new)
+                .map_err(|_| "client".to_owned());
+            let read_redirect = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(Policy::limited(10))
+                .build()
+                .map(Arc::new)
+                .map_err(|_| "client".to_owned());
+            let slot = Pool::default();
+            let _ = slot.direct.set(direct);
+            let _ = slot.redirect.set(redirect);
+            let _ = slot.read_direct.set(read_direct);
+            let _ = slot.read_redirect.set(read_redirect);
+            slot
+        };
+        let clients = Clients {
+            http1: pool(),
+            http2: pool(),
+            reads: OnceLock::new(),
+        };
+        Self {
+            clients: Arc::new(clients),
+            config: Arc::new(Mutex::new(Arc::new(Config::from(prefs)))),
+            revision: Arc::default(),
+            #[cfg(feature = "memory-soak")]
+            replay: None,
+            api_origin: None,
             guest: None,
             cooldowns: Arc::default(),
         }
@@ -428,10 +507,24 @@ impl Transport {
             Retry::default()
         };
         let http2 = config.http2 && !matches!(route, Route::Grpc);
+        #[cfg(test)]
+        let client = route.client(&self.clients, http2, false, self.api_origin.is_some());
+        #[cfg(not(test))]
         let client = route.client(&self.clients, http2, false);
+        #[cfg(test)]
+        let builder = match (client, url.into_url()) {
+            (Ok(client), Ok(parsed)) => {
+                let target = rewrite_test_origin(parsed, self.api_origin.as_deref());
+                Ok(client.request(method, target).timeout(REQUEST_TIMEOUT))
+            }
+            (Err(err), _) => Err(err),
+            (Ok(_), Err(err)) => Err(err.into()),
+        };
+        #[cfg(not(test))]
+        let builder = client.map(|client| client.request(method, url).timeout(REQUEST_TIMEOUT));
         Request {
             transport: self,
-            builder: client.map(|client| client.request(method, url).timeout(REQUEST_TIMEOUT)),
+            builder,
             buffered: matches!(route, Route::FollowRedirects),
             route,
             http2,
@@ -490,10 +583,16 @@ impl Route<'_> {
         clients: &'a Clients,
         http2: bool,
         follow: bool,
+        #[cfg(test)] allow_http: bool,
     ) -> Result<&'a Client, HttpError> {
         match self {
             Self::Fixed(client) => Ok(client.as_ref()),
-            _ => clients.blocking(http2, follow && matches!(self, Self::FollowRedirects)),
+            _ => clients.blocking(
+                http2,
+                follow && matches!(self, Self::FollowRedirects),
+                #[cfg(test)]
+                allow_http,
+            ),
         }
     }
 }
@@ -655,6 +754,8 @@ impl Request<'_> {
             client: self.transport.clients.reader(
                 self.http2,
                 matches!(self.route, Route::FollowRedirects) && !carries_credentials(&request),
+                #[cfg(test)]
+                self.transport.api_origin.is_some(),
             )?,
             request,
             retry: self.retry,
@@ -680,9 +781,13 @@ impl Request<'_> {
             return self.read(allow_not_found, None).map(|(response, _)| response);
         }
         let request = self.builder?.build()?;
-        let client =
-            self.route
-                .client(&self.transport.clients, self.http2, !carries_credentials(&request))?;
+        let client = self.route.client(
+            &self.transport.clients,
+            self.http2,
+            !carries_credentials(&request),
+            #[cfg(test)]
+            self.transport.api_origin.is_some(),
+        )?;
         let attempts = self.retry.count;
         let check_status = |response: Response| {
             if allow_not_found && response.status() == StatusCode::NOT_FOUND {
@@ -815,6 +920,24 @@ impl ResponseRead for Response {
     }
 }
 
+#[cfg(test)]
+fn rewrite_test_origin(parsed: Url, origin: Option<&str>) -> Url {
+    let Some(origin) = origin else {
+        return parsed;
+    };
+    if parsed.scheme() == "https" && parsed.host_str() == Some("api.bilibili.com") {
+        let mut rewritten = format!("{origin}{}", parsed.path());
+        if let Some(query) = parsed.query() {
+            rewritten.push('?');
+            rewritten.push_str(query);
+        }
+        if let Ok(url) = Url::parse(&rewritten) {
+            return url;
+        }
+    }
+    parsed
+}
+
 pub(super) fn public_url(url: &Url) -> bool {
     url.scheme() == "https"
         && url.host().is_some()
@@ -852,12 +975,12 @@ mod tests {
         let transport = Transport::new(&prefs);
         let settings = transport.clone();
         let pending = transport.get(url.clone());
-        let original = transport.clients.reader(true, true).unwrap();
+        let original = transport.clients.reader(true, true, false).unwrap();
 
         prefs.retry_count = 1;
         prefs.retry_delay_ms = delay.as_millis() as u64;
         settings.set_network(&prefs);
-        assert!(Arc::ptr_eq(&original, &transport.clients.reader(true, true).unwrap()));
+        assert!(Arc::ptr_eq(&original, &transport.clients.reader(true, true, false).unwrap()));
         let updates = transport.update_requests().unwrap();
         let queued = transport.get(url.clone());
         let blocking = transport.get(url.clone()).independent();
@@ -869,7 +992,10 @@ mod tests {
         assert!(!current.http2);
         assert!(pending.http2);
         assert!(!transport.grpc_post(url.clone()).http2);
-        assert!(!Arc::ptr_eq(&original, &transport.clients.reader(false, true).unwrap()));
+        assert!(!Arc::ptr_eq(
+            &original,
+            &transport.clients.reader(false, true, false).unwrap()
+        ));
 
         let check = |request: Request<'_>, attempts: u32| {
             let start = Instant::now();
@@ -891,7 +1017,7 @@ mod tests {
         prefs.http2 = true;
         settings.set_network(&prefs);
         assert!(transport.get(url).http2);
-        assert!(Arc::ptr_eq(&original, &transport.clients.reader(true, true).unwrap()));
+        assert!(Arc::ptr_eq(&original, &transport.clients.reader(true, true, false).unwrap()));
     }
 
     #[test]

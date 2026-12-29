@@ -9,8 +9,8 @@ use gpui_kit::{
         slider::SliderState,
     },
     component::{
-        ActiveTheme, Disableable, Selectable, Sizable,
-        button::{Button, ButtonVariants},
+        ActiveTheme, Disableable, Icon, Selectable, Sizable,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
         input::Input,
         slider::Slider,
         switch::Switch,
@@ -18,7 +18,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    rems, rgb,
+    px, rems, rgb,
 };
 
 use crate::{
@@ -33,8 +33,9 @@ use crate::{
     },
 };
 
-pub(super) use ui_kit::ui::settings::{SELECT_WIDTH, choice, segmented_control};
+pub(super) use ui_kit::ui::settings::{choice, preference_segments as segmented_control};
 
+pub(super) const CONTROL_WIDTH: gpui_kit::Rems = ui::rem(192.);
 pub(super) const LAYOUT_CONTROL_WIDTH: gpui_kit::Rems = rems(20.);
 
 pub(super) struct SliderReset<'a> {
@@ -212,6 +213,17 @@ pub(super) fn edit_toggle(id: &'static str, label: &'static str, expanded: bool)
         .when(expanded, |button| button.tooltip(format!("收起{label}")))
 }
 
+pub(super) fn editable_presets(presets: Div, edit: Option<Button>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(ui::rem(8.))
+        .w(CONTROL_WIDTH)
+        .max_w_full()
+        .child(presets.flex_1().min_w_0())
+        .children(edit)
+}
+
 pub(super) fn disclosure_button(
     id: &'static str,
     label: impl Into<SharedString>,
@@ -234,6 +246,87 @@ pub(super) fn toggle_group() -> Div {
 
 pub(super) use crate::ui::settings::{removable_chip, toggle_chip};
 
+pub(super) fn toggle_segment(
+    id: impl Into<gpui_kit::ElementId>,
+    label: &'static str,
+    accessible_label: impl Into<SharedString>,
+    selected: bool,
+    palette: Palette,
+    cx: &App,
+) -> Button {
+    let check_size = 11.;
+    let gap = 3.;
+    let ink = rgb(palette.panel_ink());
+    let accent = rgb(palette.panel_selection());
+    let fill = palette.selection_fill();
+    let hover = if selected {
+        fill.blend(accent.opacity(0.08))
+    } else {
+        palette.hover_fill()
+    };
+    let style = ButtonCustomVariant::new(cx)
+        .foreground(if selected { accent } else { ink.opacity(0.8) }.into())
+        .hover_foreground(if selected { accent } else { ink }.into())
+        .hover(hover.into())
+        .active(fill.blend(accent.opacity(0.15)).into());
+    Button::new(id)
+        .small()
+        .custom(style)
+        .toggled(selected)
+        .accessibility_label(accessible_label)
+        .rounded(px(0.))
+        .flex_auto()
+        .min_w_0()
+        .h_full()
+        .px(ui::rem(5.))
+        .when(selected, |button| button.bg(fill))
+        .child(
+            div()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(ui::rem(gap))
+                .text_size(ui::rem(12.))
+                .child(div().min_w_0().truncate().child(label))
+                .when(selected, |row| {
+                    row.child(Icon::new(IconName::Check).size(ui::rem(check_size)))
+                })
+                .when(!selected, |row| row.px(ui::rem((check_size + gap) / 2.))),
+        )
+}
+
+pub(super) fn multi_select(buttons: impl IntoIterator<Item = Button>, cx: &App) -> Div {
+    let mut buttons = buttons.into_iter().enumerate().peekable();
+    let mut group = div()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .max_w_full()
+        .h(CONTROL_HEIGHT)
+        .border_1()
+        .border_color(cx.theme().input)
+        .rounded(ui::rem(4.))
+        .bg(ui::settings::input_surface(cx));
+    while let Some((index, button)) = buttons.next() {
+        if index > 0 {
+            group = group.child(
+                div()
+                    .w(px(1.))
+                    .ml(-px(1.))
+                    .h(ui::rem(16.))
+                    .flex_none()
+                    .bg(cx.theme().foreground.alpha(0.16)),
+            );
+        }
+        group = group.child(
+            button
+                .when(index == 0, |button| button.rounded_l(ui::rem(3.)))
+                .when(buttons.peek().is_none(), |button| button.rounded_r(ui::rem(3.))),
+        );
+    }
+    group
+}
+
 pub(super) fn numeric_input(state: &Entity<InputState>, unit: &'static str, cx: &App) -> Input {
     inset_input(state, cx).suffix(hint(unit, cx).pr_2())
 }
@@ -245,10 +338,10 @@ fn stepper_frame(
     plus: Button,
     cx: &App,
 ) -> Div {
-    div().flex().child(
+    div().flex().w(rems(9.5)).max_w_full().child(
         div()
             .id(id)
-            .w(rems(9.5))
+            .w_full()
             .h(CONTROL_HEIGHT)
             .flex()
             .items_center()
@@ -507,6 +600,102 @@ mod tests {
         ("zero", "zero-unit", "0", "秒"),
         ("decimal", "decimal-unit", "0.25", "秒"),
     ];
+
+    #[test]
+    fn equal_segments_fill_the_field_and_activate_only_on_confirmation() {
+        use gpui_kit::{KeyUpEvent, Keystroke, base::test_support::find};
+
+        struct Group(usize);
+        impl Render for Group {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(ui::BASE_REM_SIZE);
+                segmented_control(
+                    "area",
+                    ["25%", "50%", "75%", "全部"],
+                    Some(self.0),
+                    false,
+                    cx.listener(|view, &index, _, cx| {
+                        view.0 = index;
+                        cx.notify();
+                    }),
+                    cx,
+                )
+                .w(CONTROL_WIDTH)
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let group = app.update(|cx| cx.new(|_| Group(0)));
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(group.clone(), window, cx));
+        cx.run_until_parked();
+        let bounds = cx.update(|window, _| {
+            [0usize, 1, 2, 3].map(|i| find(window, &[], &("choice", i).into()).unwrap().bounds())
+        });
+        let field = CONTROL_WIDTH.to_pixels(ui::BASE_REM_SIZE) - px(2.);
+        for segment in bounds {
+            assert!((segment.size.width - field / 4.).abs() <= px(1.));
+        }
+        cx.simulate_click(bounds[1].center(), Modifiers::default());
+        cx.simulate_keystrokes("right");
+        assert_eq!(cx.read(|cx| group.read(cx).0), 1);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse("enter").unwrap() });
+        assert_eq!(cx.read(|cx| group.read(cx).0), 2);
+    }
+
+    #[test]
+    fn long_segments_keep_their_text_width_in_natural_and_fixed_groups() {
+        use gpui_kit::base::test_support::find;
+
+        struct Group(&'static [&'static str], Option<gpui_kit::Rems>);
+        impl Render for Group {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(ui::BASE_REM_SIZE);
+                let segments = segmented_control(
+                    "layout",
+                    self.0.iter().copied(),
+                    Some(0),
+                    false,
+                    |_, _, _| {},
+                    cx,
+                );
+                div()
+                    .child(
+                        div()
+                            .flex()
+                            .child(segments.when_some(self.1, |row, width| row.w(width))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .text_size(ui::rem(12.))
+                            .children(self.0.iter().map(|&label| {
+                                div().flex_none().debug_selector(move || label.into()).child(label)
+                            })),
+                    )
+            }
+        }
+
+        for group in [
+            Group(&["左侧栏", "底部导航"], None),
+            Group(&["关闭", "自动", "SDR 转 HDR"], Some(CONTROL_WIDTH)),
+        ] {
+            let labels = group.0;
+            let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+            app.update(gpui_kit::init);
+            let (_, cx) = app.add_window_view(|_, _| group);
+            cx.run_until_parked();
+            let mut top = None;
+            for (index, &label) in labels.iter().enumerate() {
+                let item = cx.update(|window, _| find(window, &[], &("choice", index).into()).unwrap());
+                let text = cx.debug_bounds(label).unwrap();
+                let bounds = item.bounds();
+                assert!(bounds.size.width >= text.size.width + px(10.), "{label}: {bounds:?} {text:?}");
+                assert_eq!(bounds.top(), *top.get_or_insert(bounds.top()));
+            }
+        }
+    }
 
     #[test]
     fn settings_actions_and_chips_keep_their_geometry_when_toggled() {

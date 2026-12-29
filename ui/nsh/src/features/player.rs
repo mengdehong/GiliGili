@@ -874,6 +874,11 @@ impl FullscreenDrawerTab {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::features) enum MoreToolAction {
+    Lock,
+    Rotate,
+    OrientationLock,
+    Picture,
+    Episodes,
     Video,
     AudioOnly,
     Speed,
@@ -953,6 +958,7 @@ const QUALITY_WIDTH: f32 = 72.;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Toolbar {
+    portrait: bool,
     compact: bool,
     quality_in_more: bool,
     tv: bool,
@@ -976,6 +982,12 @@ struct Toolbar {
 
 impl Toolbar {
     fn visible(self, tool: Tool) -> bool {
+        if self.portrait {
+            return matches!(
+                tool,
+                Tool::Play | Tool::More | Tool::Fullscreen | Tool::Rate | Tool::Danmaku
+            );
+        }
         match tool {
             Tool::Episodes => return self.full && self.has_episodes,
             Tool::Related => {
@@ -1160,6 +1172,7 @@ pub(super) struct Player {
     picture: Signal<Picture>,
     sr_override: Signal<Option<mobile_client::preferences::SuperResolutionMode>>,
     source_aspect: Signal<f32>,
+    portrait: phone::Portrait,
     hold: hold::Hold,
     video: ElementRef,
     pub part: Signal<NonZeroU32>,
@@ -1484,10 +1497,11 @@ impl Player {
         )
     }
 
-    pub fn stage(self) -> View {
+    pub fn stage(self, reactions: impl Fn() -> View + Copy + 'static) -> View {
         let width = self.width;
         let height = signal(1.0_f32);
         let ctx = self.shell.ui_ctx;
+        let video = self.video_insets(height);
         view()
             .size_full()
             .bg(rgb(tokens::player::CANVAS))
@@ -1512,7 +1526,10 @@ impl Player {
                     .prop("prepareSurface", move || json!(!self.audio_only()))
                     .element_ref(&self.video)
                     .absolute()
-                    .inset_0()
+                    .left_0()
+                    .right_0()
+                    .top(move || px(video.get().0))
+                    .bottom(move || px(video.get().1))
                     .prop("volume", move || {
                         if self.credits.muted.get() {
                             json!(0.)
@@ -1552,6 +1569,7 @@ impl Player {
                     })
                     .prop("captionLayout", move || {
                         let shown = self.chrome.is_visible()
+                            && !self.portrait_fullscreen()
                             && self.drawer_tab().is_none()
                             && !self.shell.in_pip.get()
                             && !self.showing_story();
@@ -1567,7 +1585,8 @@ impl Player {
                         } else {
                             0.
                         };
-                        let h = height.get().max(1.);
+                        let (above, below) = video.get();
+                        let h = (height.get() - above - below).max(1.);
                         let position = self.captions.position.get();
                         let custom = self
                             .caption_preview
@@ -1597,7 +1616,7 @@ impl Player {
                         move || self.lock.layer(self.shell, move || self.set_locked(false)),
                     )
                     .otherwise(move || match self.shell.family {
-                        UiFamily::Phone => self.phone(height),
+                        UiFamily::Phone => self.phone(height, reactions),
                         UiFamily::LargeScreen => self.large_screen(height),
                     })
                 },

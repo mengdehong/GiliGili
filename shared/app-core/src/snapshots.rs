@@ -70,6 +70,7 @@ impl<T> SnapshotLookup<T> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotLoad {
     Open,
+    Revalidate,
     Refresh,
 }
 
@@ -77,6 +78,7 @@ impl SnapshotLoad {
     pub fn plan<T>(self, lookup: impl FnOnce() -> SnapshotLookup<T>) -> (Option<T>, bool) {
         match self {
             Self::Refresh => (None, true),
+            Self::Revalidate => (lookup().into_value(), true),
             Self::Open => match lookup() {
                 SnapshotLookup::Fresh(value) => (Some(value), false),
                 SnapshotLookup::Stale(value) => (Some(value), true),
@@ -491,6 +493,10 @@ pub const fn mine_dynamic_count(uid: NonZeroU64) -> Snapshot<u64> {
     Snapshot::new(SnapshotScope::Account(uid), "mine-dynamic-count", 1, MINE)
 }
 
+pub const fn mine_following(uid: NonZeroU64) -> Snapshot<crate::space::relations::RelationPage> {
+    Snapshot::new(SnapshotScope::Account(uid), "mine-following", 1, MINE)
+}
+
 pub const fn account_profile(uid: NonZeroU64) -> Snapshot<ProfileSummary> {
     Snapshot::new(
         SnapshotScope::Account(uid),
@@ -505,6 +511,16 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn revalidation_shows_even_fresh_snapshots_while_fetching() {
+        let fresh = || SnapshotLookup::Fresh(1);
+        assert_eq!(SnapshotLoad::Open.plan(fresh), (Some(1), false));
+        assert_eq!(SnapshotLoad::Revalidate.plan(fresh), (Some(1), true));
+        assert_eq!(SnapshotLoad::Revalidate.plan(|| SnapshotLookup::Stale(1)), (Some(1), true));
+        assert_eq!(SnapshotLoad::Revalidate.plan(|| SnapshotLookup::Miss::<u8>), (None, true));
+        assert_eq!(SnapshotLoad::Refresh.plan(fresh), (None, true));
+    }
 
     fn assert_policy<T>(snapshot: Snapshot<T>, scope: SnapshotScope, mins: u64, max: Duration) {
         let fresh = Duration::from_mins(mins);
@@ -555,6 +571,7 @@ mod tests {
             assert_policy(account_profile(uid), scope, 30, WEEK);
             assert_policy(mine_profile(uid), scope, 5, DAY);
             assert_policy(mine_dynamic_count(uid), scope, 5, DAY);
+            assert_policy(mine_following(uid), scope, 5, DAY);
         }
     }
 }

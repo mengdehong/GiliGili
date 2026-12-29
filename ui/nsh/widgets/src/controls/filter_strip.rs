@@ -136,11 +136,12 @@ impl FilterStrip {
                     if s.active() {
                         tokens::active_fill_rgba()
                     } else {
-                        tokens::INK.rgba().opacity(0.04)
+                        tokens::HOVER.rgba()
                     }
                 }))
             })
-            .group_active(|s| s.opacity(0.76))
+            .group_active(|s| s.bg(tokens::PRESSED))
+            .map(crate::focus::feedback)
             .child(dynamic(state.bind(move |s| {
                 let style = ctx.get().controls();
                 let active = s.active();

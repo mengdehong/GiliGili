@@ -242,6 +242,7 @@ pub struct Preferences {
     pub dynamics: app_core::dynamics::Filters,
     pub feed: FeedPrefs,
     pub navigation: navigation::Navigation,
+    pub live_home: crate::live::discovery::Layout,
     pub network: Network,
     pub appearance: appearance::Appearance,
     pub visuals: appearance::Local,
@@ -308,6 +309,7 @@ impl Default for Preferences {
             dynamics: Default::default(),
             feed: FeedPrefs::default(),
             navigation: navigation::Navigation::default(),
+            live_home: Default::default(),
             network: Network::default(),
             appearance: Default::default(),
             visuals: Default::default(),
@@ -540,6 +542,7 @@ impl Preferences {
         }
         self.appearance.normalize(self.visuals);
         self.navigation.normalize();
+        self.live_home.normalize();
         self.comments.normalize();
         self.sidebars.normalize();
         self.split_sidebar.normalize();
@@ -595,6 +598,7 @@ impl Preferences {
             dynamics: field(&map, "dynamics", default.dynamics),
             feed: field(&map, "feed", default.feed),
             navigation: field(&map, "navigation", default.navigation),
+            live_home: field(&map, "live_home", default.live_home),
             network: field(&map, "network", default.network),
             appearance: field(&map, "appearance", default.appearance),
             visuals: field(&map, "visuals", default.visuals),
@@ -702,6 +706,28 @@ mod tests {
     use super::*;
     use app_core::streams::VideoQuality;
     use serde_json::json;
+
+    #[test]
+    fn live_home_preserves_hidden_sources_and_order_on_restart() {
+        use crate::live::discovery::Source;
+        let mut prefs = Preferences::default();
+        prefs.live_home.following = false;
+        prefs.live_home.pins.reverse();
+        prefs.live_home.blocks.reverse();
+        for (source, count) in &mut prefs.live_home.blocks {
+            if *source == Source::Platform {
+                *count = 0
+            }
+        }
+        let decoded = Preferences::decode(prefs.encode(json!({})).unwrap()).unwrap();
+        assert_eq!(decoded.live_home, prefs.live_home);
+        assert!(
+            !decoded
+                .live_home
+                .visible()
+                .any(|(source, _)| source == Source::Platform)
+        );
+    }
 
     #[test]
     fn cellular_quality_persists_and_selects_by_network_state() {

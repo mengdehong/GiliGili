@@ -78,7 +78,7 @@ impl<S: BackupSettings + Send + 'static> LocalData<S> for LocalFiles {
     }
 
     fn load_font(&self) -> Result<Option<CustomFont>, String> {
-        font::load_record(&data_dir()?)?.map(font::decode_record).transpose()
+        font::load_font(&data_dir()?)
     }
 
     fn install_font(&self, path: &Path) -> Result<FontFile, String> {

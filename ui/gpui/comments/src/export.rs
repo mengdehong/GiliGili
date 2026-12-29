@@ -184,8 +184,9 @@ impl CommentsView {
             prefs: self.prefs.clone(),
             blocked: self
                 .blocked
+                .uids()
                 .iter()
-                .map(|author| author.uid)
+                .copied()
                 .chain(self.platform.0.iter().copied())
                 .collect(),
             description: self.content.source().is_none().then(|| content.description.clone()),

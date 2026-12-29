@@ -75,7 +75,7 @@ fn returning_to_history_keeps_the_row_and_updates_its_resume_and_removal_key()
         "history row retains time",
         Duration::from_secs(3),
         |screen| {
-            screen.texts().iter().any(|s| s.contains("00:07/"))
+            screen.texts().iter().any(|s| s.contains("继续 00:07"))
                 && screen.id("id:video-card-1").is_ok()
         },
     )

@@ -46,8 +46,14 @@ pub fn input(
     base_input(ctx, placeholder, limit)
         .h(move || px(field_height(ctx.get().controls())))
         .px(px(tokens::space::MD))
-        .rounded(px(tokens::radius::MD))
+        .rounded(move || px(ctx.get().controls().radii.small))
         .bg(tokens::SEGMENT_TROUGH)
+        .border(tokens::hairline_width)
+        .border_color(tokens::hairline)
+        .focus(|s| s.border_color(tokens::FOCUS_RING).bg(tokens::SURFACE))
+        .transition_colors()
+        .duration(tokens::motion::FEEDBACK_MS)
+        .ease_out()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -318,18 +324,7 @@ pub fn picker(
                     })
                 })
                 .h(modal_height)
-                .rounded(px(if large {
-                    tokens::radius::SM
-                } else {
-                    tokens::radius::LG
-                }))
-                .bg(move || {
-                    tokens::POPOVER
-                        .rgba()
-                        .opacity(tokens::player::SHEET_OPAQUE_ALPHA)
-                })
-                .border_1()
-                .border_color(tokens::hairline)
+                .map(crate::sheet::dialog_surface)
                 .p(px(tokens::space::MD))
                 .gap(px(tokens::space::SM))
                 .overflow_hidden(),

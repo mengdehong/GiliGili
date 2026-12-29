@@ -2048,7 +2048,6 @@ dependencies = [
  "document-features",
  "image",
  "num-traits",
- "rayon",
  "thiserror 2.0.21",
 ]
 
@@ -8964,7 +8963,6 @@ dependencies = [
  "image",
  "jpeg-decoder",
  "libwebp-sys",
- "material-colors",
  "media-core",
  "media-output",
  "memory-allocator",

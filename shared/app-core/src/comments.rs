@@ -199,7 +199,7 @@ pub struct Author {
     pub id: Option<NonZeroU64>,
     pub name: String,
     pub avatar: Option<String>,
-    pub level: Option<u32>,
+    pub level: Option<crate::space::UserLevel>,
     pub vip: bool,
     pub verified: bool,
     pub medal: Option<FanMedal>,
@@ -221,8 +221,9 @@ pub struct Emote {
     pub size: EmoteSize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum EmoteSize {
+    #[default]
     Small,
     Large,
 }

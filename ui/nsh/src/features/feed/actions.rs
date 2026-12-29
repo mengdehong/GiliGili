@@ -76,6 +76,15 @@ struct Menu {
 
 impl Browser {
     pub(super) fn options(self, i: usize) {
+        if self.shell.family == UiFamily::Phone
+            && self.route.with_untracked(discovery::active)
+            && self
+                .rows
+                .with(|r| r.items.get(i).and_then(|c| c.active_live_room()).is_some())
+        {
+            self.sheet.set(Some(Sheet::Card(i)));
+            return;
+        }
         if self.history.toggle(self, i) || self.favorites.toggle(self, i) {
             return;
         }
@@ -172,6 +181,12 @@ impl Browser {
 
 pub(super) fn page(b: Browser, index: usize) -> View {
     let item = b.rows.with(|r| r.items.get(index).cloned());
+    if let Some(source) = &item
+        && source.active_live_room().is_some()
+        && b.shell.family == UiFamily::Phone
+    {
+        return discovery::menu(b, source.clone());
+    }
     let Some((source, card)) = item.and_then(|c| Some((c.clone(), c.preview()?))) else {
         return playlist::page(b, Some(index));
     };
@@ -369,7 +384,7 @@ impl Menu {
                 Choice::new("听视频", "", false).icon(icons::HEADSET),
             ));
         }
-        if tv && !in_mine {
+        if !in_mine && (tv || self.browser.phone_chart()) {
             rows.push((
                 Action::Queue,
                 Choice::new("播放列表", "", false).icon(icons::PLAYLIST),

@@ -5,7 +5,7 @@ use std::time::Duration;
 use ui_nsh::{
     kit::{
         media::{
-            MediaRail, TileMetrics, TileState, Video, VideoCover, VideoRow, VideoTile,
+            MediaRail, RowState, TileMetrics, TileState, Video, VideoCover, VideoRow, VideoTile,
             WatchProgress,
         },
         status::Notice,
@@ -133,6 +133,7 @@ fn media_targets_react_independently_at_tablet_and_split_widths() -> Result<(), 
         .accessibility(Some("id:video-card-0"))?
         .ok_or("missing tile")?;
     assert!(card.selected && card.name.contains("第 1 名") && card.name.contains("333 次播放"));
+    assert!(!ui.shows("1"));
     assert!(ui.shows("333") && ui.shows("573") && ui.shows("· 昨天"));
     ui.press("id:video-card-0")?;
     assert!(ui.shows("加载中"));
@@ -283,8 +284,10 @@ fn PhoneCreatorFixture() -> impl IntoElement {
             }
             .render_with_creator(
                 || 2,
-                || false,
-                || true,
+                || RowState {
+                    creator: true,
+                    ..Default::default()
+                },
                 move || action.set("播放列表项"),
                 move || action.set("列表项菜单"),
                 move || action.set("列表项作者"),
@@ -393,5 +396,62 @@ fn tv_sidebar_only_shows_more_on_focus_and_long_press_does_not_play() -> Result<
             .layout(menu)?
             .is_some_and(|l| !l.hidden && !l.clipped)
     );
+    Ok(())
+}
+
+#[component]
+fn HistoryRowFixture() -> impl IntoElement {
+    let ctx = reactive_context(DeviceKind::Handheld, signal(false), Some(360.));
+    let done = signal(false);
+    let editing = signal(false);
+    let cover = VideoCover::new(ctx, move || Video {
+        history: true,
+        views: None,
+        badge: Some("昨天 20:14".into()),
+        owner: "名字很长的创作者".repeat(4),
+        progress: Some(if done.get() {
+            WatchProgress::Completed
+        } else {
+            WatchProgress::Elapsed(Duration::from_secs(30))
+        }),
+        ..video()
+    });
+    view().size_full().child(
+        VideoRow {
+            cover,
+            width: computed(|| 112.),
+        }
+        .render_with_creator(
+            || 0,
+            move || RowState {
+                creator: !editing.get(),
+                history_actions: !editing.get(),
+                ..Default::default()
+            },
+            move || done.set(true),
+            move || editing.set(true),
+            || {},
+        )
+        .test_id("history-video"),
+    )
+}
+
+#[test]
+fn history_actions_keep_the_resume_point_separate_from_the_menu() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(windowed_root::<HistoryRowFixture>());
+    cfg.environment.os = Os::Android;
+    cfg.viewport = Size::new(px(320.), px(640.));
+    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+    ui.first_render()?;
+    let action = ui.screen().layout("text:继续 00:30")?.ok_or("resume")?;
+    let options = ui.screen().layout("id:history-more-0")?.ok_or("menu")?;
+    assert!(!action.clipped && !options.clipped);
+    assert!(action.bounds.origin.x.0 + action.bounds.size.width.0 <= options.bounds.origin.x.0);
+    ui.press("id:history-video")?;
+    assert!(ui.shows("已看完") && ui.shows("重新播放"));
+    ui.set_viewport(Size::new(px(768.), px(680.)))?;
+    ui.press("id:history-more-0")?;
+    assert!(!ui.shows("重新播放"));
+    assert!(ui.screen().id("id:history-more-0").is_err());
     Ok(())
 }

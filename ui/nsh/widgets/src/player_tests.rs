@@ -55,6 +55,103 @@ fn playback_and_shortened_menu_keep_working() -> Result {
     Ok(())
 }
 
+fn drawings(batch: &MountBatch) -> usize {
+    batch
+        .items
+        .iter()
+        .filter(|item| {
+            matches!(
+                item,
+                MountItem::Canvas { .. }
+                    | MountItem::Image {
+                        source: Some(_),
+                        ..
+                    }
+            )
+        })
+        .count()
+}
+
+#[component]
+fn GlyphCatalog() -> impl IntoElement {
+    view()
+        .flex_row()
+        .flex_wrap()
+        .children(crate::icons::glyph::ALL.iter().flat_map(|glyph| {
+            [glyph.svg(false), glyph.svg(true)]
+                .into_iter()
+                .chain(glyph.layers.iter().map(|layer| layer.svg(false)))
+                .map(|source| crate::icons::icon(source, 18., || rgb(0xffffff)))
+        }))
+}
+
+#[test]
+fn all_motion_layers_mount() -> Result {
+    let (_, batch) = fixture(Root::of::<GlyphCatalog>())?;
+    let count: usize = crate::icons::glyph::ALL
+        .iter()
+        .map(|g| 2 + g.layers.len())
+        .sum();
+    assert_eq!(drawings(&batch), count);
+    Ok(())
+}
+
+#[test]
+fn playback_glyph_stops_when_reduce_motion_changes() -> Result {
+    let (mut core, batch) = fixture(Root::of::<PlayerFixture>())?;
+    assert_eq!(drawings(&batch), 1);
+    let animated = press(&mut core, &batch, "播放")?;
+    assert!(drawings(&animated) > 1);
+    core.set_environment(Environment {
+        reduce_motion: true,
+        ..Environment::default()
+    });
+    let cancelled = core.commit().ok_or("missing static glyph")?;
+    assert_eq!(drawings(&cancelled), 1);
+    let paused = press(&mut core, &animated, "暂停")?;
+    assert_eq!(drawings(&paused), 1);
+    Ok(())
+}
+
+#[component]
+fn IconPressFixture() -> impl IntoElement {
+    use crate::tokens::ControlLayout;
+    let pressed = signal("");
+    view()
+        .children(
+            [("phone", ControlLayout::Phone), ("tv", ControlLayout::Tv)].map(|(name, layout)| {
+                let ctx = computed(move || ControlStyle {
+                    layout,
+                    ..ControlStyle::default()
+                });
+                floating_icon_button(
+                    ctx,
+                    crate::icons::ANIME,
+                    name,
+                    || false,
+                    || false,
+                    move || pressed.set(name),
+                )
+            }),
+        )
+        .child(text(move || format!("pressed {}", pressed.get())))
+}
+
+#[test]
+fn a_phone_press_animates_once_and_remote_activation_keeps_the_action() -> Result {
+    let (mut core, batch) = fixture(Root::of::<IconPressFixture>())?;
+    for (name, animated) in [("tv", false), ("phone", true)] {
+        let (target, _) = crate::test_support::find(&batch, name)?;
+        core.component_event(target, EventKind::PressDown, &EventPayload::None);
+        assert_eq!(core.commit().is_some_and(|b| drawings(&b) > 1), animated);
+        assert!(contains(
+            &press(&mut core, &batch, name)?,
+            &format!("pressed {name}")
+        ));
+    }
+    Ok(())
+}
+
 #[test]
 fn scrub_and_markers_are_bounded_by_real_media_time() {
     use timeline::{Span, fraction, heat_graph, scrub};

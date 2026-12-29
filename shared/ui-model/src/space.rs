@@ -1,4 +1,13 @@
-use app_core::space::content::ContentKind;
+pub mod levels;
+
+use app_core::space::{UserLevel, content::ContentKind};
+
+pub fn level_badge(level: UserLevel) -> Option<levels::Badge> {
+    match level {
+        UserLevel::Senior => Some(levels::SENIOR),
+        UserLevel::Regular(number) => levels::REGULAR.get(usize::from(number)).copied(),
+    }
+}
 
 pub fn has_uploads(sections: &[ContentKind]) -> bool {
     sections

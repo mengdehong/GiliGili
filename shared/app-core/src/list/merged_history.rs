@@ -151,6 +151,7 @@ mod tests {
             cover: None,
             progress: None,
             duration: None,
+            is_live: None,
             queueable: false,
         }
     }
@@ -293,6 +294,7 @@ mod tests {
                         target: entry.target.to_target(),
                         title: format!("{}-{}", entry.business, entry.kid),
                         viewed_at: DateTime::from_timestamp(time, 0),
+                        is_live: None,
                         subtitle: String::new(),
                         owner_id: None,
                         cover: None,

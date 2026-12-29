@@ -310,17 +310,34 @@ impl Downloads {
         cx.notify();
     }
 
+    pub fn flush_handle(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        let Queue::Ready(queue) = &self.queue else {
+            return None;
+        };
+        queue.flush_handle()
+    }
+
     pub fn save_position(
         &mut self,
         key: &Key,
         position_ms: u64,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<async_channel::Receiver<Result<(), String>>>, String> {
         let queue = self.queue.as_mut().map_err(str::to_owned)?;
-        if Scheduler::save_position(queue, key, position_ms)? {
+        let (tx, rx) = async_channel::bounded(1);
+        if Scheduler::save_position_async(
+            queue,
+            key,
+            position_ms,
+            Box::new(move |result| {
+                let _ = tx.try_send(result);
+            }),
+        ) {
             cx.notify();
+            Ok(Some(rx))
+        } else {
+            Ok(None)
         }
-        Ok(())
     }
 
     fn fill_slots(&mut self, cx: &mut Context<Self>) {
@@ -735,5 +752,135 @@ mod tests {
             assert!(downloads.get(&key).is_none());
             assert_eq!(downloads.media_availability(&key), None);
         });
+    }
+
+    #[test]
+    fn save_position_updates_memory_immediately_and_propagates_async_result() {
+        use std::{
+            cell::Cell,
+            num::NonZeroU32,
+            path::Path,
+            rc::Rc,
+            sync::{Arc, Mutex},
+        };
+
+        use app_core::offline::Progress;
+        use gpui_kit::{TestAppContext, TestDispatcher};
+
+        type PendingCallback = Box<dyn FnOnce(Result<(), String>) + Send>;
+
+        struct DeferredQueue {
+            entries: Vec<Entry>,
+            pending: Arc<Mutex<Vec<PendingCallback>>>,
+            flushed: Arc<std::sync::atomic::AtomicBool>,
+        }
+
+        impl QueueStore for DeferredQueue {
+            fn entries(&self) -> &[Entry] {
+                &self.entries
+            }
+
+            fn enqueue(
+                &mut self,
+                _: Vec<Episode>,
+                _: Options,
+                _: Identity,
+                _: &Path,
+            ) -> Result<usize, String> {
+                unreachable!()
+            }
+
+            fn replace(&mut self, _: Entry) -> Result<(), String> {
+                unreachable!()
+            }
+
+            fn replace_async(&mut self, entry: Entry, on_done: PendingCallback) {
+                let key = entry.key();
+                if let Some(slot) = self.entries.iter_mut().find(|item| item.has_key(&key)) {
+                    *slot = entry;
+                }
+                self.pending.lock().unwrap().push(on_done);
+            }
+
+            fn flush_handle(&self) -> Option<Box<dyn FnOnce() + Send>> {
+                let flushed = self.flushed.clone();
+                Some(Box::new(move || {
+                    flushed.store(true, std::sync::atomic::Ordering::Relaxed);
+                }))
+            }
+
+            fn update_entries(&mut self, _: fn(&Entry) -> Option<Entry>) -> Result<(), String> {
+                unreachable!()
+            }
+
+            fn progress(&mut self, _: &Key, _: Progress) {}
+            fn refresh_progress(&mut self, _: &Key) {}
+
+            fn finish_removal(&mut self, _: &Key) -> Result<(), String> {
+                unreachable!()
+            }
+        }
+
+        let episode = Episode {
+            bvid: Bvid::parse("BV1xx411c7mD").unwrap(),
+            aid: None,
+            cid: NonZeroU64::MIN,
+            part: NonZeroU32::MIN,
+            episode_id: None,
+            video_title: "title".into(),
+            title: "part".into(),
+            cover: None,
+            duration_ms: 10_000,
+            group: None,
+        };
+        let mut entry = Entry::new(
+            episode,
+            Options::Audio { audio_quality: 30280 },
+            Identity::Guest,
+            PathBuf::new(),
+        );
+        entry.state = State::Complete;
+        let key = entry.key();
+
+        let pending = Arc::new(Mutex::new(Vec::new()));
+        let flushed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut cx = TestAppContext::build(TestDispatcher::new(0), None);
+        let entity = cx.new(|_| {
+            downloads(Queue::Ready(Box::new(DeferredQueue {
+                entries: vec![entry],
+                pending: pending.clone(),
+                flushed: flushed.clone(),
+            })))
+        });
+        let notifies = Rc::new(Cell::new(0));
+        let _sub = cx.update(|cx| {
+            let notifies = notifies.clone();
+            cx.observe(&entity, move |_, _| notifies.set(notifies.get() + 1))
+        });
+
+        let rx = entity
+            .update(&mut cx, |downloads, cx| downloads.save_position(&key, 4_500, cx))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            entity.read_with(&cx, |downloads, _| downloads.get(&key).unwrap().position_ms),
+            4_500
+        );
+        assert_eq!(notifies.get(), 1);
+        assert!(rx.try_recv().is_err());
+
+        let unchanged = entity
+            .update(&mut cx, |downloads, cx| downloads.save_position(&key, 4_500, cx))
+            .unwrap();
+        assert!(unchanged.is_none());
+        assert_eq!(notifies.get(), 1);
+
+        let callback = pending.lock().unwrap().pop().unwrap();
+        callback(Err("disk full".into()));
+        assert_eq!(rx.try_recv().unwrap(), Err("disk full".into()));
+
+        let flush = entity.read_with(&cx, |downloads, _| downloads.flush_handle()).unwrap();
+        flush();
+        assert!(flushed.load(std::sync::atomic::Ordering::Relaxed));
     }
 }

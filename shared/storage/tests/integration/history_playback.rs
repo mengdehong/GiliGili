@@ -5,8 +5,8 @@ use app_core::{
     Episode,
     accounts::Identity,
     history::{
-        AccountResume, HistoryResult, LocalWatch, PlaybackActivity, PlaybackHistory, PlaybackSettings,
-        RemotePlaybackActivity, ResumePoint, WatchPoint, WatchProgress,
+        AccountResume, HistoryResult, LocalWatch, PlaybackActivity, PlaybackHistory, PlaybackRecord,
+        PlaybackSettings, RemotePlaybackActivity, ResumePoint, SeasonEntry, WatchPoint, WatchProgress,
     },
     links::{Bvid, LinkTarget, VideoId, VideoLink},
     list::{EpisodeHistory, Progress},
@@ -251,7 +251,8 @@ fn playback_activity_persists_parts_independently_of_scoped_resume() -> HistoryR
 
     drop(HistoryStore::open(&path)?);
     Connection::open(&path)?.execute_batch(
-        "DROP TABLE playback_activity;
+        "PRAGMA user_version = 0;
+         DROP TABLE playback_activity;
          INSERT INTO playback_resume
              (rowid, account_uid, bvid, cid, part, position_ms, last_synced_cid, last_synced_ms)
          VALUES
@@ -930,6 +931,363 @@ fn brief_review_updates_history_without_moving_the_collection_after_reopen() -> 
         EpisodeHistory::load(&episodes, Identity::Guest, &store, &[])?.latest(),
         Some(0)
     );
+    Ok(())
+}
+
+#[test]
+fn wal_upgrade_and_read_only_access_work_from_legacy_delete_database() -> HistoryResult<()> {
+    let directory = tempdir()?;
+    let path = directory.path().join("legacy.sqlite3");
+    let bvid = Bvid::parse("BV1xx411c7mD").ok_or("bvid")?;
+    let cid = NonZeroU64::new(101).ok_or("cid")?;
+    let season = NonZeroU64::new(500).ok_or("season")?;
+    let episode = NonZeroU64::new(600).ok_or("episode")?;
+    let uid = NonZeroU64::MIN;
+    let identity = Identity::Saved(uid);
+
+    Connection::open(&path)?.execute_batch(
+        "PRAGMA journal_mode = DELETE;
+         PRAGMA user_version = 0;
+         CREATE TABLE media_metadata (
+             bvid TEXT NOT NULL, part INTEGER NOT NULL, title TEXT NOT NULL, cover_url TEXT,
+             author_mid INTEGER, author_name TEXT NOT NULL, duration_secs INTEGER, updated_at_ms INTEGER NOT NULL,
+             PRIMARY KEY (bvid,part)
+         ) STRICT;
+         CREATE TABLE season_metadata (
+             bvid TEXT NOT NULL, cid INTEGER NOT NULL, season INTEGER NOT NULL, episode INTEGER NOT NULL,
+             number INTEGER NOT NULL, total INTEGER NOT NULL, PRIMARY KEY(bvid,cid)
+         ) STRICT;
+         CREATE INDEX season_lookup ON season_metadata(season);
+         CREATE TABLE playback_resume (
+             account_uid TEXT NOT NULL,
+             bvid TEXT NOT NULL,
+             cid INTEGER CHECK (cid > 0),
+             part INTEGER CHECK (part > 0),
+             position_ms INTEGER CHECK (position_ms >= -1),
+             last_synced_cid INTEGER CHECK (last_synced_cid > 0),
+             last_synced_ms INTEGER CHECK (last_synced_ms >= -1),
+             PRIMARY KEY (account_uid, bvid)
+         ) STRICT;
+         CREATE TABLE playback_settings (
+             id INTEGER PRIMARY KEY CHECK (id = 1),
+             double_click_seek INTEGER NOT NULL CHECK (double_click_seek IN (0, 1)),
+             seek_seconds INTEGER NOT NULL CHECK (seek_seconds IN (5, 10, 15))
+         ) STRICT;
+         CREATE TABLE playback_activity (
+             recency INTEGER PRIMARY KEY,
+             account_uid TEXT NOT NULL,
+             bvid TEXT NOT NULL,
+             part INTEGER NOT NULL CHECK (part > 0),
+             cid INTEGER CHECK (cid > 0),
+             position_ms INTEGER NOT NULL CHECK (position_ms >= -1 AND position_ms <> 0),
+             watched_at_ms INTEGER,
+             review INTEGER NOT NULL DEFAULT 0 CHECK (review IN (0,1)),
+             UNIQUE (account_uid, bvid, part)
+         ) STRICT;
+         CREATE INDEX activity_owner ON playback_activity(account_uid,recency);
+         CREATE INDEX activity_media ON playback_activity(bvid,part);
+         INSERT INTO season_metadata VALUES ('BV1xx411c7mD', 101, 500, 600, 1, 12);
+         INSERT INTO playback_activity VALUES (1, '1', 'BV1xx411c7mD', 1, 101, 15000, 1700000000000, 0);",
+    )?;
+
+    let store = HistoryStore::open(&path)?;
+    let connection = Connection::open(&path)?;
+    let mode: String = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    assert_eq!(mode.to_ascii_lowercase(), "wal");
+    assert!(version >= 1);
+
+    let mut eqp = connection.prepare(
+        "EXPLAIN QUERY PLAN
+         SELECT season, episode, number, total, watched_at_ms, position_ms
+         FROM season_metadata CROSS JOIN playback_activity USING(bvid,cid)
+         WHERE account_uid = ?1 AND season IN (SELECT value FROM json_each(?2))
+         AND review = 0 AND watched_at_ms IS NOT NULL ORDER BY watched_at_ms DESC, recency DESC",
+    )?;
+    let plan: Vec<String> = eqp
+        .query_map(rusqlite::params!["1", "[500]"], |row| row.get(3))?
+        .collect::<rusqlite::Result<_>>()?;
+    let season_idx = plan.iter().position(|step| step.contains("season_lookup"));
+    let activity_idx = plan.iter().position(|step| step.contains("activity_account_bvid_cid"));
+    assert!(season_idx.is_some());
+    assert!(activity_idx.is_some());
+    assert!(season_idx < activity_idx);
+
+    let mut gc_eqp = connection.prepare(
+        "EXPLAIN QUERY PLAN
+         DELETE FROM media_metadata
+         WHERE bvid=?1
+           AND NOT EXISTS(SELECT 1 FROM playback_activity a WHERE a.bvid=media_metadata.bvid AND a.part=media_metadata.part)",
+    )?;
+    let gc_plan: Vec<String> = gc_eqp
+        .query_map([bvid.as_str()], |row| row.get(3))?
+        .collect::<rusqlite::Result<_>>()?;
+    assert!(gc_plan.iter().all(|step| !step.starts_with("SCAN media_metadata")));
+    assert!(gc_plan.iter().any(|step| step.contains("activity_media")));
+    drop(gc_eqp);
+    drop(eqp);
+    drop(connection);
+
+    let reader_while_open = HistoryStore::open_read_only(&path)?;
+    let open_rows = reader_while_open.season_activity(identity, &[season])?;
+    assert_eq!(open_rows.len(), 1);
+    assert_eq!(open_rows[0].0.episode, episode);
+    assert!(reader_while_open.season_activity(identity, &[])?.is_empty());
+    drop(reader_while_open);
+    drop(store);
+
+    let reader_after_close = HistoryStore::open_read_only(&path)?;
+    let closed_rows = reader_after_close.season_activity(identity, &[season])?;
+    assert_eq!(closed_rows.len(), 1);
+    assert_eq!(closed_rows[0].0.episode, episode);
+    drop(reader_after_close);
+
+    let fresh_path = directory.path().join("fresh.sqlite3");
+    let fresh_store = HistoryStore::open(&fresh_path)?;
+    fresh_store.save_season_entry(
+        &bvid,
+        cid,
+        SeasonEntry {
+            season,
+            episode,
+            number: NonZeroU32::MIN,
+            total: NonZeroU32::new(12).ok_or("total")?,
+        },
+    )?;
+    fresh_store.save_account_resume(
+        uid,
+        &bvid,
+        LocalWatch {
+            part: NonZeroU32::MIN,
+            point: WatchPoint {
+                cid,
+                progress: WatchProgress::At(Duration::from_secs(20)),
+            },
+        },
+    )?;
+    drop(fresh_store);
+    let fresh_reader = HistoryStore::open_read_only(&fresh_path)?;
+    assert_eq!(fresh_reader.season_activity(identity, &[season])?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn delete_local_history_scopes_metadata_gc_and_save_progress_is_atomic() -> HistoryResult<()> {
+    let directory = tempdir()?;
+    let path = directory.path().join("scoped.sqlite3");
+    let store = HistoryStore::open(&path)?;
+    let bvid_a = Bvid::parse("BV1xx411c7mD").ok_or("bvid a")?;
+    let bvid_b = Bvid::parse("BV1Q541167Qg").ok_or("bvid b")?;
+    let cid_a = NonZeroU64::new(11).ok_or("cid a")?;
+    let cid_b = NonZeroU64::new(22).ok_or("cid b")?;
+    let season = NonZeroU64::new(99).ok_or("season")?;
+    let episode = NonZeroU64::new(199).ok_or("episode")?;
+    let alice = NonZeroU64::MIN;
+    let bob = NonZeroU64::new(2).ok_or("bob")?;
+    let make_detail = |bvid: &Bvid, cid: NonZeroU64, title: &str| app_core::VideoDetail {
+        bvid: bvid.clone(),
+        aid: None,
+        title: title.into(),
+        owner: "author".into(),
+        owner_id: Some(NonZeroU64::MIN),
+        owner_avatar: None,
+        published_at: None,
+        stats: None,
+        staff: vec![],
+        supporter: Default::default(),
+        warning: None,
+        description: String::new(),
+        cover: None,
+        collection: None,
+        interactive: false,
+        redirected_episode: None,
+        parts: vec![app_core::VideoPart {
+            number: NonZeroU32::MIN,
+            cid,
+            title: "P1".into(),
+            duration: Some(Duration::from_secs(300)),
+        }],
+        playback: Ok(()),
+    };
+    let detail_a = make_detail(&bvid_a, cid_a, "Video A");
+    let detail_b = make_detail(&bvid_b, cid_b, "Video B");
+    let entry_a = SeasonEntry {
+        season,
+        episode,
+        number: NonZeroU32::MIN,
+        total: NonZeroU32::new(6).ok_or("total")?,
+    };
+
+    store.save_progress(
+        &bvid_a,
+        Some((&detail_a, NonZeroU32::MIN)),
+        Some((cid_a, entry_a)),
+        PlaybackRecord::AccountResume {
+            uid: alice,
+            watch: LocalWatch {
+                part: NonZeroU32::MIN,
+                point: WatchPoint {
+                    cid: cid_a,
+                    progress: WatchProgress::At(Duration::from_secs(30)),
+                },
+            },
+        },
+    )?;
+    store.save_progress(
+        &bvid_a,
+        None,
+        None,
+        PlaybackRecord::AccountResume {
+            uid: bob,
+            watch: LocalWatch {
+                part: NonZeroU32::MIN,
+                point: WatchPoint {
+                    cid: cid_a,
+                    progress: WatchProgress::At(Duration::from_secs(45)),
+                },
+            },
+        },
+    )?;
+    store.save_progress(
+        &bvid_b,
+        Some((&detail_b, NonZeroU32::MIN)),
+        None,
+        PlaybackRecord::GuestResume(resume_point(cid_b.get(), 1, 12_000)?),
+    )?;
+
+    let reader = HistoryStore::open_read_only(&path)?;
+    assert_eq!(reader.season_activity(Identity::Saved(alice), &[season])?.len(), 1);
+    assert_eq!(
+        reader.resume(Identity::Guest, &bvid_b)?.map(|(_, p)| p),
+        Some(resume_point(cid_b.get(), 1, 12_000)?)
+    );
+
+    let alice_page = store.local_history(Identity::Saved(alice), "", None)?;
+    let Some(app_core::list::ListKey::History(alice_key)) = alice_page.items[0].key.clone() else {
+        return Err("missing alice key".into());
+    };
+    store.delete_local_history(Identity::Saved(alice), Some(&[alice_key]))?;
+    assert_eq!(store.backup_metadata()?.len(), 2);
+
+    let bob_page = store.local_history(Identity::Saved(bob), "", None)?;
+    let Some(app_core::list::ListKey::History(bob_key)) = bob_page.items[0].key.clone() else {
+        return Err("missing bob key".into());
+    };
+    store.delete_local_history(Identity::Saved(bob), Some(&[bob_key]))?;
+    assert_eq!(store.backup_metadata()?.len(), 1);
+    assert!(reader.season_activity(Identity::Saved(bob), &[season])?.is_empty());
+
+    store.save_progress(
+        &bvid_b,
+        None,
+        None,
+        PlaybackRecord::GuestResume(resume_point(cid_b.get(), 1, 0)?),
+    )?;
+    assert!(reader.resume(Identity::Guest, &bvid_b)?.is_none());
+
+    store.delete_local_history(Identity::Guest, None)?;
+    assert!(store.backup_metadata()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn batched_resumes_match_single_resume_across_identities_and_list_continue() -> HistoryResult<()> {
+    use app_core::list::ListAction;
+
+    let dir = tempdir()?;
+    let store = HistoryStore::open(dir.path().join("resumes.sqlite"))?;
+    let uid1 = NonZeroU64::new(101).unwrap();
+    let uid2 = NonZeroU64::new(202).unwrap();
+    let v1 = Bvid::from_aid(NonZeroU64::new(1).unwrap()).unwrap();
+    let v2 = Bvid::from_aid(NonZeroU64::new(2).unwrap()).unwrap();
+    let v3 = Bvid::from_aid(NonZeroU64::new(3).unwrap()).unwrap();
+    let v4 = Bvid::from_aid(NonZeroU64::new(4).unwrap()).unwrap();
+    let v5 = Bvid::from_aid(NonZeroU64::new(5).unwrap()).unwrap();
+
+    store.save_resume(&v1, resume_point(11, 1, 15_000)?)?;
+    store.save_resume(&v2, resume_point(22, 2, 42_000)?)?;
+
+    store.save_account_resume(
+        uid1,
+        &v1,
+        LocalWatch {
+            part: NonZeroU32::new(2).unwrap(),
+            point: WatchPoint {
+                cid: NonZeroU64::new(111).unwrap(),
+                progress: WatchProgress::At(Duration::from_secs(20)),
+            },
+        },
+    )?;
+    store.save_account_resume(
+        uid1,
+        &v2,
+        LocalWatch {
+            part: NonZeroU32::MIN,
+            point: WatchPoint {
+                cid: NonZeroU64::new(222).unwrap(),
+                progress: WatchProgress::Completed,
+            },
+        },
+    )?;
+    store.save_account_resume(
+        uid1,
+        &v3,
+        LocalWatch {
+            part: NonZeroU32::MIN,
+            point: WatchPoint {
+                cid: NonZeroU64::new(333).unwrap(),
+                progress: WatchProgress::At(Duration::ZERO),
+            },
+        },
+    )?;
+    store.save_synced_resume(
+        uid1,
+        &v4,
+        WatchPoint {
+            cid: NonZeroU64::new(444).unwrap(),
+            progress: WatchProgress::At(Duration::from_secs(90)),
+        },
+    )?;
+    store.save_account_resume(
+        uid2,
+        &v5,
+        LocalWatch {
+            part: NonZeroU32::MIN,
+            point: WatchPoint {
+                cid: NonZeroU64::new(555).unwrap(),
+                progress: WatchProgress::At(Duration::from_secs(60)),
+            },
+        },
+    )?;
+
+    let query = [v1.clone(), v2.clone(), v3.clone(), v4.clone(), v5.clone(), v1.clone()];
+    for identity in [Identity::Guest, Identity::Saved(uid1), Identity::Saved(uid2)] {
+        assert!(store.resumes(identity, &[])?.is_empty());
+        let batched = store.resumes(identity, &query)?;
+        for bvid in &query {
+            assert_eq!(batched.get(bvid).copied(), store.resume(identity, bvid)?);
+        }
+    }
+
+    let entries = [
+        collection_episode(VideoId::Bv(v1.clone()), None, None),
+        collection_episode(VideoId::Av(NonZeroU64::new(1).unwrap()), Some(2), None),
+        collection_episode(VideoId::Bv(v2), None, None),
+        collection_episode(VideoId::Bv(v3), None, None),
+    ];
+    let start = ListAction::Continue
+        .start(&entries, |bvids| {
+            store.resumes(Identity::Saved(uid1), bvids).unwrap_or_default()
+        })
+        .unwrap();
+    assert_eq!(start.index, 1);
+    assert!(!start.from_beginning);
+
+    let guest_start = ListAction::Continue
+        .start(&entries, |bvids| store.resumes(Identity::Guest, bvids).unwrap_or_default())
+        .unwrap();
+    assert_eq!(guest_start.index, 2);
+    assert!(!guest_start.from_beginning);
     Ok(())
 }
 

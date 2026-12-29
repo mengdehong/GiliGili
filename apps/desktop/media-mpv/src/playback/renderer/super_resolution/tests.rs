@@ -113,7 +113,7 @@ fn draw(renderer: &mut Renderer<'_>, size: [u32; 2]) -> (image::RgbaImage, Durat
             let elapsed = now.elapsed();
             let pixels = match frame {
                 Frame::Pixels(image) => image,
-                Frame::Shared(frame) => renderer.capture(&frame).unwrap(),
+                Frame::Shared(frame, _) => renderer.capture(&frame).unwrap(),
             }
             .into_bgra();
             let [w, h] = size;
@@ -507,7 +507,7 @@ fn general_hd_switches_while_paused_without_readback() {
         let start = Instant::now();
         loop {
             if let Some(frame) = renderer.frame(Some(hd), 0, viewport, true).unwrap() {
-                let Frame::Shared(SharedFrame::CoreVideo(frame)) = frame else {
+                let Frame::Shared(SharedFrame::CoreVideo(frame), _) = frame else {
                     panic!("expected shared output")
                 };
                 assert_eq!(frame.size(), hd);
@@ -544,7 +544,7 @@ fn classic_anime_reconfigures_paused_hd_frame() {
     ] {
         let start = Instant::now();
         loop {
-            if let Some(Frame::Shared(SharedFrame::CoreVideo(frame))) =
+            if let Some(Frame::Shared(SharedFrame::CoreVideo(frame), _)) =
                 renderer.frame(Some(hd), 0, viewport, false).unwrap()
             {
                 let expected = tier.map(|tier| {
@@ -586,7 +586,7 @@ fn native_frames_resume_after_downsizing() {
         let start = Instant::now();
         loop {
             let output = renderer.frame(Some([640, 360]), 0, size, false).unwrap();
-            if let Some(Frame::Shared(SharedFrame::CoreVideo(frame))) = output {
+            if let Some(Frame::Shared(SharedFrame::CoreVideo(frame), _)) = output {
                 assert!(frame.yuv().is_some());
                 assert_eq!(frame.size(), if direct { [640, 360] } else { size });
                 assert_eq!(mpv.get_property::<String>("hwdec-current").unwrap(), "videotoolbox");
@@ -609,7 +609,7 @@ fn native_frames_resume_after_downsizing() {
     for pipeline in [Some(Pipeline::MetalAnime4kM), Some(Pipeline::MetalAnime4kS), None] {
         let start = Instant::now();
         loop {
-            if let Some(Frame::Shared(SharedFrame::CoreVideo(frame))) =
+            if let Some(Frame::Shared(SharedFrame::CoreVideo(frame), _)) =
                 renderer.frame(Some([640, 360]), 0, [1280, 720], true).unwrap()
             {
                 assert!(frame.yuv().is_some());
@@ -661,7 +661,7 @@ fn apple_scaling_preserves_paused_frame_and_colors_across_resizes() {
         let start = Instant::now();
         loop {
             assert!(start.elapsed() < Duration::from_secs(5), "{:?}", renderer.enhancement());
-            if let Some(Frame::Shared(SharedFrame::CoreVideo(frame))) =
+            if let Some(Frame::Shared(SharedFrame::CoreVideo(frame), _)) =
                 renderer.frame(Some([640, 360]), 0, size, mirrored).unwrap()
                 && frame.size() == size
             {
@@ -838,7 +838,7 @@ fn software_decoding_keeps_yuv_shared_across_filter_and_display_changes() {
         loop {
             assert!(start.elapsed() < Duration::from_secs(5));
             match renderer.frame(Some([64, 32]), rotation, [128, 64], false).unwrap() {
-                Some(Frame::Shared(SharedFrame::CoreVideo(frame))) => {
+                Some(Frame::Shared(SharedFrame::CoreVideo(frame), _)) => {
                     assert_eq!(renderer.enhancement().pipeline, pipeline);
                     assert_eq!(frame.size(), size);
                     assert_eq!(frame.sdr_to_hdr(), expand);
@@ -887,7 +887,7 @@ fn software_ten_bit_keeps_precision_in_corevideo() {
     loop {
         assert!(start.elapsed() < Duration::from_secs(5));
         if let Some(frame) = renderer.frame(Some([66, 32]), 0, [66, 32], false).unwrap() {
-            let Frame::Shared(SharedFrame::CoreVideo(frame)) = frame else {
+            let Frame::Shared(SharedFrame::CoreVideo(frame), _) = frame else {
                 panic!("expected CoreVideo")
             };
             assert_eq!(frame.yuv().unwrap().planes, Planes::TenBit);
@@ -1111,7 +1111,7 @@ fn over_budget_probe_downgrades_before_presenting_any_enhanced_frame() {
     let mut delivered = false;
     while renderer.enhancement().selected == ArtCnnC4F16 {
         if let Some(frame) = renderer.frame(Some(source), 0, target, false).unwrap() {
-            let Frame::Shared(frame) = frame else {
+            let Frame::Shared(frame, _) = frame else {
                 panic!("expected shared output")
             };
             assert_eq!(frame.size(), source);
@@ -1179,7 +1179,7 @@ fn linux_vaapi_decoded_exports_dmabuf_with_sync_fd_and_switches_to_processed() {
         let start = Instant::now();
         let frame = loop {
             assert!(start.elapsed() < Duration::from_secs(5));
-            if let Some(Frame::Shared(frame)) =
+            if let Some(Frame::Shared(frame, _)) =
                 renderer.frame(Some([640, 360]), 0, [1280, 720], false).unwrap()
             {
                 break frame;
@@ -1262,7 +1262,7 @@ fn linux_software_yuv_switches_between_decoded_and_processed_without_changing_le
             let start = Instant::now();
             let frame = loop {
                 assert!(start.elapsed() < Duration::from_secs(5));
-                if let Some(Frame::Shared(frame)) =
+                if let Some(Frame::Shared(frame, _)) =
                     renderer.frame(Some([128, 64]), 0, [256, 128], false).unwrap()
                 {
                     break frame;

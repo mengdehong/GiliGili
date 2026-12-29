@@ -156,12 +156,16 @@ impl BlockedAuthor {
         &self.name
     }
 
-    pub fn label(&self) -> String {
-        if self.name.is_empty() {
-            format!("UID {}", self.uid)
+    pub fn format_label(uid: NonZeroU64, name: &str) -> String {
+        if name.is_empty() {
+            format!("UID {uid}")
         } else {
-            format!("{} · UID {}", self.name, self.uid)
+            format!("{name} · UID {uid}")
         }
+    }
+
+    pub fn label(&self) -> String {
+        Self::format_label(self.uid, &self.name)
     }
 }
 
@@ -175,6 +179,9 @@ pub trait CommentHistory {
     fn record_sent_comment(&self, account: NonZeroU64, entry: &SentComment) -> HistoryResult<()>;
     fn sent_comment_links(&self, account: NonZeroU64) -> HistoryResult<Vec<String>>;
     fn blocked_authors(&self) -> HistoryResult<Vec<BlockedAuthor>>;
+    fn blocked_author_uids(&self) -> HistoryResult<HashSet<NonZeroU64>> {
+        Ok(self.blocked_authors()?.into_iter().map(|a| a.uid).collect())
+    }
     fn blocked_creators(&self) -> HistoryResult<BlockedCreators> {
         Ok(self
             .blocked_authors()?
@@ -201,9 +208,37 @@ pub struct SeasonEntry {
     pub total: NonZeroU32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackRecord {
+    Review { identity: Identity, watch: LocalWatch },
+    GuestResume(ResumePoint),
+    GuestCompletion { cid: NonZeroU64, part: NonZeroU32 },
+    AccountResume { uid: NonZeroU64, watch: LocalWatch },
+}
+
 pub trait PlaybackHistory {
     fn save_review(&self, identity: Identity, bvid: &Bvid, watch: LocalWatch) -> HistoryResult<()>;
     fn save_season_entry(&self, bvid: &Bvid, cid: NonZeroU64, entry: SeasonEntry) -> HistoryResult<()>;
+    fn save_progress(
+        &self,
+        bvid: &Bvid,
+        metadata: Option<(&crate::VideoDetail, NonZeroU32)>,
+        season: Option<(NonZeroU64, SeasonEntry)>,
+        record: PlaybackRecord,
+    ) -> HistoryResult<()> {
+        if let Some((detail, part)) = metadata {
+            self.save_metadata(detail, part)?;
+        }
+        if let Some((cid, entry)) = season {
+            self.save_season_entry(bvid, cid, entry)?;
+        }
+        match record {
+            PlaybackRecord::Review { identity, watch } => self.save_review(identity, bvid, watch),
+            PlaybackRecord::GuestResume(point) => self.save_resume(bvid, point),
+            PlaybackRecord::GuestCompletion { cid, part } => self.save_guest_completion(bvid, cid, part),
+            PlaybackRecord::AccountResume { uid, watch } => self.save_account_resume(uid, bvid, watch),
+        }
+    }
     fn season_activity(
         &self,
         identity: Identity,
@@ -234,6 +269,21 @@ pub trait PlaybackHistory {
     fn playback_settings(&self) -> HistoryResult<PlaybackSettings>;
     fn set_playback_settings(&self, settings: PlaybackSettings) -> HistoryResult<()>;
     fn resume(&self, identity: Identity, bvid: &Bvid) -> HistoryResult<Option<(i64, ResumePoint)>>;
+    fn resumes(
+        &self,
+        identity: Identity,
+        bvids: &[Bvid],
+    ) -> HistoryResult<HashMap<Bvid, (i64, ResumePoint)>> {
+        let mut map = HashMap::new();
+        for bvid in bvids {
+            if !map.contains_key(bvid)
+                && let Some(resume) = self.resume(identity, bvid)?
+            {
+                map.insert(bvid.clone(), resume);
+            }
+        }
+        Ok(map)
+    }
     fn playback_activity(
         &self,
         identity: Identity,

@@ -298,3 +298,85 @@ fn tablet_comment_menu_has_a_touch_target_in_split_view() -> Result<(), String> 
     }
     Ok(())
 }
+
+#[component]
+fn TransferFixture() -> impl IntoElement {
+    use ui_nsh_widgets::downloads::{Phase, RowAction, TaskRow, Transfer, task_row, tasks};
+    let ctx = reactive_context(DeviceKind::Handheld, signal(false), Some(360.));
+    let phase = signal(Phase::Downloading);
+    let menu = signal(false);
+    let data = computed(move || TaskRow {
+        title: "一个较长的视频标题".repeat(4),
+        duration: "16:08".into(),
+        badges: vec!["1080P".into()],
+        transfer: Transfer {
+            phase: phase.get(),
+            bytes: 500,
+            total: Some(1000),
+            speed: Some(12),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    view()
+        .size_full()
+        .child(tasks(
+            ctx,
+            element_ref(),
+            || 1,
+            |i| i,
+            move |at| {
+                task_row(
+                    ctx,
+                    at,
+                    data,
+                    move || ctx.get().viewport.width.0,
+                    |v| format!("{v} MB"),
+                    |_| false,
+                    move |action| match action {
+                        RowAction::Primary => phase.set(match phase.get_untracked() {
+                            Phase::Downloading => Phase::Paused,
+                            Phase::Paused => Phase::Failed,
+                            _ => Phase::Complete,
+                        }),
+                        RowAction::Menu => menu.set(true),
+                        RowAction::Delete => {}
+                    },
+                )
+            },
+            || {},
+        ))
+        .child(when(move || menu.get(), || text("任务菜单")))
+}
+
+#[test]
+fn transfer_status_and_actions_stay_in_the_same_row() -> Result<(), String> {
+    let mut cfg = EngineConfig::new(windowed_root::<TransferFixture>());
+    cfg.environment.os = Os::Android;
+    cfg.viewport = Size::new(px(320.), px(600.));
+    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+    ui.first_render()?;
+    ui.wait_for("label:暂停")?;
+    assert!(ui.shows("50%") && ui.shows("12 MB/s"));
+    assert!(ui.screen().id("label:删除离线任务").is_err());
+    let origin = ui
+        .screen()
+        .layout("label:暂停")?
+        .ok_or("pause")?
+        .bounds
+        .origin;
+    for (action, status) in [("暂停", "已暂停"), ("继续", "下载失败"), ("重试", "已下载")]
+    {
+        let button = format!("label:{action}");
+        let layout = ui.screen().layout(&button)?.ok_or(button.clone())?;
+        assert_eq!(layout.bounds.origin, origin);
+        assert!(!layout.clipped);
+        ui.press(&button)?;
+        assert!(ui.shows(status));
+    }
+    assert!(ui.shows("500 MB") && !ui.shows("50%"));
+    ui.set_viewport(Size::new(px(720.), px(480.)))?;
+    ui.press("label:更多离线操作")?;
+    assert!(ui.shows("任务菜单"));
+    Ok(())
+}

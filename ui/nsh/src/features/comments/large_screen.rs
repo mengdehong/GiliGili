@@ -233,7 +233,7 @@ impl Discussion {
                 login,
             ),
             Interaction::Reply => {
-                self.reply(None, row.id, row.author.name.clone(), login);
+                self.reply(None, &row, login);
                 self.phone.panel.get().scroll_to_offset(px(0.), false);
             }
         }

@@ -16,12 +16,15 @@ use gpui_kit::{
 use crate::{InterfaceFonts, SettingsView, preferences::Settings};
 
 use super::controls::{LAYOUT_CONTROL_WIDTH, choice, secondary_button};
+use super::appearance::FIELD_WIDTH;
 
 type FontAction = fn(&mut SettingsView, &mut gpui_kit::Window, &mut Context<SettingsView>);
 
 impl SettingsView {
     pub(super) fn scale_controls(&self, cx: &Context<Self>) -> Div {
         div()
+            .w(FIELD_WIDTH)
+            .max_w_full()
             .flex()
             .items_center()
             .gap_2()
@@ -38,19 +41,23 @@ impl SettingsView {
                         });
                     }))
             }))
-            .child(Self::stepper(
-                "interface-scale",
-                "界面缩放",
-                |settings| &mut settings.scale,
-                self.settings.scale,
-                (
-                    *Settings::SCALE_RANGE.start(),
-                    *Settings::SCALE_RANGE.end(),
-                    Settings::SCALE_STEP,
-                ),
-                "%",
-                cx,
-            ))
+            .child(
+                Self::stepper(
+                    "interface-scale",
+                    "界面缩放",
+                    |settings| &mut settings.scale,
+                    self.settings.scale,
+                    (
+                        *Settings::SCALE_RANGE.start(),
+                        *Settings::SCALE_RANGE.end(),
+                        Settings::SCALE_STEP,
+                    ),
+                    "%",
+                    cx,
+                )
+                .flex_1()
+                .min_w_0(),
+            )
     }
 
     pub(super) fn interface_font_controls(&self, cx: &Context<Self>) -> Div {
@@ -105,7 +112,7 @@ impl SettingsView {
                 .into_any_element()
         };
         div()
-            .w(LAYOUT_CONTROL_WIDTH)
+            .w(FIELD_WIDTH)
             .max_w_full()
             .flex()
             .flex_wrap()

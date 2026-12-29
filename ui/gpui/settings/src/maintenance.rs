@@ -19,7 +19,10 @@ use crate::ui::settings::{RowLayout, SettingRow, form_status, hint, inset_input}
 
 use super::{
     choices,
-    controls::{commit_input, editable_stepper, divided_rows, numeric_input, segmented, step_control},
+    controls::{
+        CONTROL_WIDTH, commit_input, editable_stepper, divided_rows, numeric_input, segmented,
+        step_control,
+    },
     settings_input,
 };
 
@@ -157,7 +160,7 @@ impl SettingsView {
             SettingsView::select_proxy,
             cx,
         );
-        let mut rows = vec![SettingRow::new("代理模式", selector).render(cx)];
+        let mut rows = vec![SettingRow::new("代理模式", selector.w(CONTROL_WIDTH)).render(cx)];
         if mode == ProxyChoice::Manual {
             let proxy = inset_input(&opts.proxy, cx)
                 .disabled(DataWork::busy(cx))
@@ -193,7 +196,11 @@ impl SettingsView {
             },
             cx,
         );
-        rows.push(SettingRow::new(RETRIES, retries).help("设为 0 时不重试").render(cx));
+        rows.push(
+            SettingRow::new(RETRIES, retries.w(CONTROL_WIDTH))
+                .help("设为 0 时不重试")
+                .render(cx),
+        );
         if network.retry_count == 0 {
             return divided_rows(rows, cx);
         }
@@ -220,7 +227,7 @@ impl SettingsView {
             cx,
         );
         rows.push(
-            SettingRow::new(RETRY_DELAY, retry_delay)
+            SettingRow::new(RETRY_DELAY, retry_delay.w(CONTROL_WIDTH))
                 .help("后续重试的等待时间会逐步增加，服务器也可能要求等待更久")
                 .status(
                     opts.delay_error

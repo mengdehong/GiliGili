@@ -885,6 +885,13 @@ impl Details {
         };
         let row = view()
             .test_id(id)
+            .when(item == Focus::Action(Button::Coin), |v| {
+                if let Some(panel) = panel {
+                    v.element_ref(&panel.coin_anchor())
+                } else {
+                    v
+                }
+            })
             .role(AccessibilityRole::Button)
             .label(name)
             .on_press(press)

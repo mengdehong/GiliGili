@@ -125,6 +125,19 @@ fn render_fixture(shell: Shell, with_owner: bool) -> View {
                 coins: 0,
                 favorited: false,
             }),
+            Some("coined_full") => panel.set_ready_for_test(Status {
+                actor: NonZeroU64::MIN,
+                liked: false,
+                disliked: false,
+                coins: 2,
+                favorited: false,
+            }),
+            Some("balance_low") => {
+                panel.set_coin_balance_for_test(app_core::space::account::CoinBalance::new(1.5))
+            }
+            Some("balance_plenty") => {
+                panel.set_coin_balance_for_test(app_core::space::account::CoinBalance::new(42.0))
+            }
             _ => {}
         }
     });
@@ -136,6 +149,21 @@ fn render_fixture(shell: Shell, with_owner: bool) -> View {
         Some("empty") => {
             d.player.set_danmaku_enabled_for_test(true);
             d.player.set_danmaku_rows_for_test(Arc::from([]));
+        }
+        Some("next-refresh") => d.player.set_danmaku_loader_for_test("全屏刷新后的弹幕"),
+        Some("refreshable") => {
+            d.player.set_active_for_test();
+            d.player.set_danmaku_loader_for_test("刷新后的弹幕");
+        }
+        Some("long-list") => {
+            d.player.set_danmaku_enabled_for_test(true);
+            d.player.set_danmaku_rows_for_test(
+                (1..=40)
+                    .map(|i| {
+                        Comment::fixture(NonZeroU64::new(i).unwrap(), i * 1000, format!("弹幕{i}"))
+                    })
+                    .collect(),
+            );
         }
         Some("populated") => {
             d.player.set_danmaku_enabled_for_test(true);
@@ -522,6 +550,67 @@ fn phone_comment_tabs_and_sort_fit_one_row() -> Result<(), String> {
 }
 
 #[test]
+fn phone_danmaku_pull_refresh_works_on_empty_list_and_fullscreen_drawer() -> Result<(), String> {
+    let (_dir, mut ui) = start_fixture::<PhoneWithOwner>(390., 844., 390)?;
+    ui.wait_for("id:detail-more")?;
+    ui.send_host_event("test.danmaku", json!("refreshable"))?;
+    ui.send_host_event("test.danmaku", json!("empty"))?;
+    ui.press("id:detail-more")?;
+    ui.wait_for("text:弹幕列表")?;
+    ui.press("text:弹幕列表")?;
+    ui.wait_for("text:当前时段暂无弹幕")?;
+    ui.wait_for("id:detail-timeline >> id:pull-refresh-indicator")?;
+    ui.drag(
+        "id:danmaku-list",
+        point(px(0.), px(160.)),
+        DragOptions::default(),
+    )?;
+    ui.wait_for("text:刷新后的弹幕")?;
+    send_key(&mut ui, "back")?;
+    ui.wait_for("id:detail-overview-feed")?;
+    ui.set_viewport(Size::new(px(844.), px(390.)))?;
+    ui.send_host_event("test.full", json!(true))?;
+    ui.wait_for("id:player-drawer-danmaku")?;
+    ui.press("id:player-drawer-danmaku")?;
+    ui.wait_for("text:刷新后的弹幕")?;
+    ui.send_host_event("test.danmaku", json!("next-refresh"))?;
+    ui.drag(
+        "id:danmaku-row-0",
+        point(px(0.), px(160.)),
+        DragOptions::default(),
+    )?;
+    ui.wait_for("text:全屏刷新后的弹幕")?;
+    assert!(ui.screen().id("id:player-fullscreen-drawer").is_ok());
+    ui.send_host_event("test.danmaku", json!("disabled"))?;
+    ui.wait_for("text:弹幕已关闭")?;
+    assert!(
+        !ui.screen()
+            .matches("id:detail-timeline >> id:pull-refresh-indicator")?
+    );
+    Ok(())
+}
+
+#[test]
+fn phone_danmaku_updates_at_top_and_holds_rows_while_reading() -> Result<(), String> {
+    let (_dir, mut ui) = start_fixture::<PhoneWithOwner>(390., 844., 390)?;
+    ui.wait_for("id:detail-more")?;
+    ui.press("id:detail-more")?;
+    ui.wait_for("text:弹幕列表")?;
+    ui.press("text:弹幕列表")?;
+    ui.send_host_event("test.danmaku", json!("populated"))?;
+    ui.wait_for("text:前方高能")?;
+    ui.send_host_event("test.danmaku", json!("long-list"))?;
+    ui.wait_for("text:弹幕1")?;
+    ui.scroll("id:danmaku-list", px(150.))?;
+    ui.send_host_event("test.danmaku", json!("populated"))?;
+    assert!(ui.screen().id("id:danmaku-row-5").is_ok());
+    assert!(!ui.shows("前方高能"));
+    ui.scroll("id:danmaku-list", px(-240.))?;
+    ui.wait_for("text:前方高能")?;
+    Ok(())
+}
+
+#[test]
 fn phone_danmaku_inline_and_fullscreen_drawer_separation_and_actions() -> Result<(), String> {
     let (_dir, mut ui) = start_fixture::<PhoneWithOwner>(390., 844., 390)?;
     ui.wait_for("id:detail-more")?;
@@ -556,9 +645,15 @@ fn phone_danmaku_inline_and_fullscreen_drawer_separation_and_actions() -> Result
 
     ui.send_host_event("test.danmaku", json!("empty"))?;
     ui.wait_for("text:当前时段暂无弹幕")?;
+    assert!(!ui.shows("刷新弹幕"));
 
     ui.send_host_event("test.danmaku", json!("disabled"))?;
     ui.wait_for("text:弹幕已关闭")?;
+    assert!(
+        ui.screen()
+            .id("id:detail-timeline >> id:pull-refresh-indicator")
+            .is_err()
+    );
 
     ui.send_host_event("test.danmaku", json!("unavailable"))?;
     ui.wait_for("text:当前视频暂不支持弹幕")?;
@@ -662,6 +757,7 @@ fn phone_danmaku_inline_and_fullscreen_drawer_separation_and_actions() -> Result
     ui.press("id:player-drawer-danmaku")?;
     ui.wait_for("id:player-fullscreen-drawer")?;
     ui.wait_for("id:detail-timeline")?;
+    assert!(!ui.shows("刷新弹幕"));
     ui.wait_for("id:danmaku-more-0")?;
     ui.press("id:danmaku-more-0")?;
     ui.wait_for("id:detail-actions-menu")?;
@@ -1317,6 +1413,11 @@ fn phone_player_inline_danmaku_exposes_advanced_toggle() -> Result<(), String> {
     ui.wait_for("id:player-options")?;
     let advanced = ui.screen().layout("label:高级")?.ok_or("label:高级")?;
     assert!(!advanced.hidden && !advanced.clipped);
+    ui.press("text:更多设置 ›")?;
+    ui.wait_for("id:danmaku-settings")?;
+    ui.back()?;
+    ui.wait_for("id:player-more")?;
+    assert!(ui.screen().id("id:settings").is_err());
     Ok(())
 }
 
@@ -2719,5 +2820,115 @@ fn phone_expanded_description_omits_links_summary_button() -> Result<(), String>
     );
     assert!(ui.screen().id("id:description-links").is_err());
     assert!(!ui.shows("时间点和链接"));
+    Ok(())
+}
+
+#[test]
+fn phone_coin_popover_anchors_near_trigger_and_handles_balance_limit_and_like_toggle()
+-> Result<(), String> {
+    let (_dir, mut ui) = start_fixture::<PhoneWithOwner>(390., 844., 390)?;
+    ui.set_environment("reduce motion", |env| env.reduce_motion = true)?;
+    ui.wait_for("id:detail-coin")?;
+
+    ui.send_host_event("test.status", json!("ready_undisliked"))?;
+    let trigger = ui
+        .screen()
+        .layout("id:detail-coin")?
+        .ok_or("detail-coin")?
+        .bounds;
+
+    ui.press("id:detail-coin")?;
+    ui.wait_for("id:video-coin-popover")?;
+    assert!(ui.screen().id("id:detail-actions-menu").is_err());
+    assert!(ui.shows("投币支持 UP 主"));
+    assert!(ui.screen().matches("id:coin-amount-1 >> text:1 枚")?);
+    assert!(ui.screen().matches("id:coin-amount-1 >> text:小小心意")?);
+    assert!(ui.screen().matches("id:coin-amount-2 >> text:2 枚")?);
+    assert!(
+        ui.screen()
+            .matches("id:coin-amount-2 >> text:大力支持 · 推荐")?
+    );
+
+    let popover = ui
+        .screen()
+        .layout("id:video-coin-popover")?
+        .ok_or("video-coin-popover")?
+        .bounds;
+    assert!(
+        popover.origin.x.0 >= 11.5 && popover.origin.x.0 + popover.size.width.0 <= 378.5,
+        "popover should stay within horizontal margins: {:?}",
+        popover
+    );
+    assert!(
+        (popover.origin.y.0 - (trigger.origin.y.0 + trigger.size.height.0)).abs() <= 16.,
+        "popover should anchor directly below trigger: popover={:?} trigger={:?}",
+        popover,
+        trigger
+    );
+    assert!(
+        popover.origin.y.0 + popover.size.height.0 < 844. - 100.,
+        "popover should not sit at the bottom like a bottom sheet: {:?}",
+        popover
+    );
+
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:coin-also-like")?
+            .checked,
+        Some(nsh_core::Checked::True)
+    );
+    ui.press("id:coin-also-like")?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:coin-also-like")?
+            .checked,
+        Some(nsh_core::Checked::False)
+    );
+    ui.press("id:coin-also-like")?;
+    assert_eq!(
+        ui.screen()
+            .accessibility_state("id:coin-also-like")?
+            .checked,
+        Some(nsh_core::Checked::True)
+    );
+
+    ui.send_host_event("test.status", json!("balance_low"))?;
+    ui.wait_for("text:余额 1.5")?;
+    assert!(ui.screen().matches("id:coin-amount-2 >> text:余额不足")?);
+    ui.press("id:coin-amount-2")?;
+    ui.wait_for("text:硬币余额不足。")?;
+    assert!(ui.screen().id("id:video-coin-popover").is_ok());
+
+    send_key(&mut ui, "back")?;
+    ui.wait_for_gone("id:video-coin-popover", Duration::from_secs(2))?;
+
+    ui.send_host_event("test.status", json!("liked_and_coined"))?;
+    ui.press("id:detail-coin")?;
+    ui.wait_for("id:video-coin-popover")?;
+    ui.send_host_event("test.status", json!("balance_plenty"))?;
+    ui.wait_for("text:余额 42")?;
+    assert!(ui.screen().id("id:coin-also-like").is_err());
+    assert!(
+        ui.screen()
+            .matches("id:coin-amount-2 >> text:还可补投 1 枚")?
+    );
+    assert!(
+        ui.screen()
+            .accessibility_state("id:coin-amount-2")?
+            .disabled
+    );
+    assert!(
+        !ui.screen()
+            .accessibility_state("id:coin-amount-1")?
+            .disabled
+    );
+
+    ui.press("id:video-coin-backdrop")?;
+    ui.wait_for_gone("id:video-coin-popover", Duration::from_secs(2))?;
+
+    ui.send_host_event("test.status", json!("coined_full"))?;
+    ui.press("id:detail-coin")?;
+    ui.wait_for("text:已达投币上限")?;
+    assert!(ui.screen().id("id:video-coin-popover").is_err());
     Ok(())
 }

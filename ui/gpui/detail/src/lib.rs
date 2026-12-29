@@ -267,7 +267,7 @@ impl ReadyVideo {
         PlaybackStart::resolve(&self.detail, link, self.saved.as_ref().ok().copied().flatten())
     }
 
-    fn save_position(&mut self, progress: WatchProgress, history: &LocalHistory) -> Option<String> {
+    fn prepare_save(&mut self, progress: WatchProgress) -> Option<app_core::history::PlaybackRecord> {
         let Ok(start) = self.start else { return None };
         let position = position_of(progress);
         let point = ResumePoint { cid: start.cid, part: start.part, position };
@@ -281,20 +281,13 @@ impl ReadyVideo {
         {
             return None;
         }
-        self.saved = history
-            .store()
-            .and_then(|store| {
-                match progress {
-                    WatchProgress::At(_) => store.save_resume(&self.detail.bvid, point),
-                    WatchProgress::Completed => {
-                        store.save_guest_completion(&self.detail.bvid, start.cid, start.part)
-                    }
-                }
-                .map_err(|error| error.to_string())
-            })
-            .map(|()| (!position.is_zero()).then_some(point))
-            .map_err(|error| format!("无法保存本地播放进度。{error}"));
-        self.saved.as_ref().err().cloned()
+        self.saved = Ok((!position.is_zero()).then_some(point));
+        Some(match progress {
+            WatchProgress::At(_) => app_core::history::PlaybackRecord::GuestResume(point),
+            WatchProgress::Completed => {
+                app_core::history::PlaybackRecord::GuestCompletion { cid: start.cid, part: start.part }
+            }
+        })
     }
 }
 
@@ -853,6 +846,7 @@ pub struct DetailView {
     watch: watch::PlaybackWatch,
     review: app_core::watch_sync::ReviewGuard,
     protected_review: bool,
+    save_seq: u64,
     resume_notice: Option<overlay::ResumeNotice>,
     watched: WatchedPlayback,
     startup_trace: Option<StartupTrace>,
@@ -1194,6 +1188,7 @@ impl DetailView {
             watch: watch::PlaybackWatch::default(),
             review: Default::default(),
             protected_review: false,
+            save_seq: 0,
             resume_notice: None,
             watched: WatchedPlayback::default(),
             startup_trace: None,
@@ -1681,6 +1676,7 @@ impl DetailView {
         self.startup_trace = trace;
         self.prepare_player(window, cx);
         let request_bvid = bvid.clone();
+        let history_flush = LocalHistory::pending_flush(cx);
         let executor = cx.background_executor().clone();
         let media = cx.background_executor().spawn_read(Priority::Playback, async move {
             match local {
@@ -1723,7 +1719,10 @@ impl DetailView {
                         })
                     });
                     let watch = match watch_plan {
-                        Some(plan) => plan.resolve(&api, &executor).await,
+                        Some(plan) => {
+                            history_flush.await;
+                            plan.resolve(&api, &executor).await
+                        }
                         None => None,
                     };
                     let history = resume_online
@@ -2474,10 +2473,8 @@ impl DetailView {
             frame.end_first_paint(StartupStage::PlaybackCancelled);
             frame.clear(window, cx);
         });
-        if let Some(position) = position
-            && let Some(error) = self.save_position(position, cx)
-        {
-            eprintln!("{error}");
+        if let Some(position) = position {
+            self.save_position(position, cx);
         }
         self.review = Default::default();
         self.protected_review = false;
@@ -2532,74 +2529,144 @@ impl DetailView {
         cx.notify();
     }
 
-    fn save_position(&mut self, progress: WatchProgress, cx: &mut Context<Self>) -> Option<String> {
+    fn save_position(&mut self, progress: WatchProgress, cx: &mut Context<Self>) {
         if self.media.access().is_limited()
             || self.watch.is_private()
             || cx.global::<Incognito>().is_enabled()
         {
-            return None;
+            return;
         }
         if self.playback_kind().is_offline() {
-            return self.save_cached_position(position_of(progress), cx);
+            if let Some(error) = self.save_cached_position(position_of(progress), cx) {
+                eprintln!("{error}");
+            }
+            return;
         }
         let Load::Ready(video) = &mut self.detail else {
-            return None;
+            return;
         };
-        if !video.detail.interactive
-            && let Ok(start) = &video.start
-            && video.metadata_saved != Some(start.part)
-            && !matches!(progress,WatchProgress::At(position) if position.is_zero())
-        {
-            let store = cx.global::<LocalHistory>().store();
-            if let Ok(store) = store
-                && let Ok(()) = store.save_metadata(&video.detail, start.part)
-            {
-                if let Some(season) = self.mode.season()
-                    && season.episode().cid == Some(start.cid)
-                    && let Some(entry) = season.work.entry(season.episode().id)
-                    && let Err(error) = store.save_season_entry(&video.detail.bvid, start.cid, entry)
-                {
-                    eprintln!("保存季度观看信息失败。{error}");
-                }
-                video.metadata_saved = Some(start.part);
-            }
+        if video.detail.interactive {
+            return;
         }
-        let error = if video.detail.interactive {
-            None
-        } else if self.protected_review {
-            let Ok(start) = video.start else { return None };
+        let metadata = match &video.start {
+            Ok(start)
+                if video.metadata_saved != Some(start.part)
+                    && !matches!(progress, WatchProgress::At(position) if position.is_zero()) =>
+            {
+                let season = self.mode.season().and_then(|season| {
+                    (season.episode().cid == Some(start.cid))
+                        .then(|| season.work.entry(season.episode().id))
+                        .flatten()
+                        .map(|entry| (start.cid, entry))
+                });
+                Some((Arc::clone(&video.detail), start.part, season))
+            }
+            _ => None,
+        };
+        let (record, error_prefix, updates_saved) = if self.protected_review {
+            let Ok(start) = video.start else {
+                return;
+            };
             if video.saved_revision != AccountChanges::revision(cx, Purpose::History) {
-                return None;
+                return;
             }
             let identity = LocalHistory::playback_identity(&self.api);
             let review = app_core::history::LocalWatch {
                 part: start.part,
                 point: app_core::history::WatchPoint { cid: start.cid, progress },
             };
-            cx.global::<LocalHistory>()
-                .store()
-                .and_then(|store| {
-                    store
-                        .save_review(identity, &video.detail.bvid, review)
-                        .map_err(|error| format!("无法保存回看进度。{error}"))
-                })
-                .err()
+            (
+                Some(app_core::history::PlaybackRecord::Review { identity, watch: review }),
+                "无法保存回看进度。",
+                false,
+            )
         } else if let Some(watch) = self.watch.tracking_mut() {
-            video.saved = watch
-                .save(progress, cx.global::<LocalHistory>())
-                .map_err(|error| format!("无法保存本地播放进度。{error}"));
-            video.saved.as_ref().err().cloned()
+            let (record, resume_point) = watch.prepare_save(progress);
+            video.saved = Ok(resume_point);
+            (record, "无法保存本地播放进度。", true)
         } else {
-            video.save_position(progress, cx.global::<LocalHistory>())
+            (video.prepare_save(progress), "无法保存本地播放进度。", true)
         };
-        if error.is_none() && (self.mode.season().is_some() || self.episode_queue.has_history_rows()) {
-            if progress == WatchProgress::Completed || !self.playback.is_active() {
+        if let Some((_, part, _)) = &metadata {
+            video.metadata_saved = Some(*part);
+        }
+        let has_rows = self.mode.season().is_some() || self.episode_queue.has_history_rows();
+        let need_refresh =
+            has_rows && (progress == WatchProgress::Completed || !self.playback.is_active());
+        let need_notify = has_rows && !need_refresh;
+        if metadata.is_none() && record.is_none() {
+            if need_refresh {
                 self.refresh_episode_history(cx);
-            } else {
+            } else if need_notify {
                 cx.notify();
             }
+            return;
         }
-        error
+        let bvid = video.detail.bvid.clone();
+        let bvid_for_check = bvid.clone();
+        let metadata_part = metadata.as_ref().map(|(_, part, _)| *part);
+        self.save_seq = self.save_seq.wrapping_add(1);
+        let seq = self.save_seq;
+        let done = cx.global::<LocalHistory>().enqueue_write(move |store| match record {
+            Some(record) => {
+                let meta = metadata.as_ref().map(|(detail, part, _)| (detail.as_ref(), *part));
+                let season = metadata.as_ref().and_then(|(_, _, season)| *season);
+                store
+                    .save_progress(&bvid, meta, season, record)
+                    .map_err(|error| error.to_string())
+            }
+            None => {
+                if let Some((detail, part, season)) = metadata {
+                    store
+                        .save_metadata(detail.as_ref(), part)
+                        .map_err(|error| error.to_string())?;
+                    if let Some((cid, entry)) = season
+                        && let Err(error) = store.save_season_entry(&bvid, cid, entry)
+                    {
+                        eprintln!("保存季度观看信息失败。{error}");
+                    }
+                }
+                Ok(())
+            }
+        });
+        if need_notify {
+            cx.notify();
+        }
+        cx.spawn(async move |view, cx| {
+            let Ok(result) = done.recv().await else {
+                return;
+            };
+            match result {
+                Ok(()) => {
+                    if need_refresh {
+                        let _ = view.update(cx, |view, cx| view.refresh_episode_history(cx));
+                    }
+                }
+                Err(error) => {
+                    let message = format!("{error_prefix}{error}");
+                    eprintln!("{message}");
+                    let _ = view.update(cx, |view, cx| {
+                        if let Load::Ready(video) = &mut view.detail
+                            && video.detail.bvid == bvid_for_check
+                        {
+                            if let Some(part) = metadata_part
+                                && video.metadata_saved == Some(part)
+                            {
+                                video.metadata_saved = None;
+                            }
+                            if updates_saved && view.save_seq == seq {
+                                if let Some(watch) = view.watch.tracking_mut() {
+                                    watch.rollback_saved(progress);
+                                }
+                                video.saved = Err(message);
+                                cx.notify();
+                            }
+                        }
+                    });
+                }
+            }
+        })
+        .detach();
     }
 
     fn needs_playback_window(&self, update: &Update) -> bool {
@@ -3542,6 +3609,40 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let Some(choices) = self.interaction_controls(layout, window, cx) else {
+            return self.player_stage(layout, false, window, cx);
+        };
+        match layout {
+            PlayerLayout::Inline(_) => div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(self.player_stage(layout, true, window, cx))
+                .child(choices.mt(ui::rem(10.))),
+            PlayerLayout::Expanded(mut expanded) => {
+                let owner = cx.entity();
+                interactive::expanded_with_choices(
+                    expanded.stage[1],
+                    choices,
+                    move |size, window, cx| {
+                        expanded.stage = [size.width.into(), size.height.into()];
+                        owner.update(cx, |view, cx| {
+                            view.player_stage(PlayerLayout::Expanded(expanded), true, window, cx)
+                        })
+                    },
+                )
+            }
+        }
+        .into_any_element()
+    }
+
+    fn player_stage(
+        &mut self,
+        layout: PlayerLayout,
+        showing_choices: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let size = layout.stage();
         let fullscreen_layout = layout.fullscreen();
         let fullscreen = fullscreen_layout.is_some();
@@ -3554,7 +3655,6 @@ impl DetailView {
         } else {
             div().relative().size_full().bg(rgb(player_color::STRIP))
         };
-        let frame = frame.when(fullscreen, |frame| frame.size_full());
         if self.player_window.shows_placeholder() {
             return ui::theme::PlayerTheme::scope(frame.child(self.pip_placeholder(cx)), cx);
         }
@@ -3879,8 +3979,8 @@ impl DetailView {
                 .right_2()
                 .child(badge.bg(gpui_kit::rgba(player_color::OVERLAY)))
         }));
-        let foreground = [self.interaction_controls(cx), self.cast_panel(cx)];
-        let foreground_clear = foreground.iter().all(Option::is_none);
+        let cast_panel = self.cast_panel(cx);
+        let foreground_clear = !showing_choices && cast_panel.is_none();
         let content = card
             .when(fullscreen, |card| card.size_full())
             .child(self.vod_overlay(layout, foreground_clear, window, cx))
@@ -3889,7 +3989,7 @@ impl DetailView {
                 hint.when(fullscreen, |hint| hint.top(ui::rem(player::FULLSCREEN_HEADER_HEIGHT)))
             }))
             .children(self.danmaku_feedback(cx))
-            .children(foreground.into_iter().flatten());
+            .children(cast_panel);
         ui::theme::PlayerTheme::scope(
             frame
                 .child(content)

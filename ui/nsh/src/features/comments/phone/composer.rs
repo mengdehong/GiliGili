@@ -24,7 +24,25 @@ use ui_nsh_widgets::{
     rich_text::emote as emote_icon,
 };
 
-type Target = (NonZeroU64, NonZeroU64, String);
+#[derive(Clone, PartialEq, Eq)]
+struct Target {
+    root: NonZeroU64,
+    id: NonZeroU64,
+    author: String,
+    excerpt: String,
+}
+
+pub(super) fn reply_excerpt(row: &Comment) -> String {
+    let message = comment_label(row).trim();
+    if message.is_empty() && !row.pictures.is_empty() {
+        return "[图片]".into();
+    }
+    message
+        .chars()
+        .take(100)
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect()
+}
 
 #[derive(Clone)]
 pub(in crate::features::comments) enum CommentModal {
@@ -194,6 +212,12 @@ impl Controls {
         if sheet { self.sheet } else { self.main }
     }
 
+    pub(super) fn replying_to(self, sheet: bool, id: NonZeroU64) -> bool {
+        self.draft(sheet)
+            .target
+            .with(|t| t.as_ref().is_some_and(|t| t.id == id))
+    }
+
     pub(in crate::features::comments) fn back(self, sheet: bool) -> bool {
         if self.modal.with_untracked(Option::is_some) {
             self.close_modal();
@@ -285,15 +309,20 @@ impl Discussion {
     pub(in crate::features::comments) fn reply(
         self,
         root: Option<NonZeroU64>,
-        id: NonZeroU64,
-        author: String,
+        row: &Comment,
         login: impl Fn(),
     ) {
         if self.can_write(login).is_none() {
             return;
         }
         let draft = self.phone.draft(root.is_some());
-        draft.target.set(Some((root.unwrap_or(id), id, author)));
+        let id = row.id;
+        draft.target.set(Some(Target {
+            root: root.unwrap_or(id),
+            id,
+            author: row.author.name.clone(),
+            excerpt: reply_excerpt(row),
+        }));
         if root.is_none() && self.in_replies() {
             self.close_replies();
             self.phone.owner.run(move || {
@@ -302,7 +331,7 @@ impl Discussion {
                     if !self.in_replies()
                         && draft
                             .target
-                            .with_untracked(|target| target.as_ref().is_some_and(|t| t.1 == id))
+                            .with_untracked(|target| target.as_ref().is_some_and(|t| t.id == id))
                     {
                         draft.field.input.focus();
                     }
@@ -757,9 +786,8 @@ impl Discussion {
                                     items.into_iter().take(64).enumerate().map(|(i, choice)| {
                                         let (token, label_text, image_url) = match choice {
                                             EmoteChoice::Image(emote) => {
-                                                let thumb = mobile_client::catalog::image_source(
-                                                    &emote.url,
-                                                );
+                                                let thumb =
+                                                    mobile_client::rich::emote_source(&emote.url);
                                                 (emote.token, emote.label, thumb)
                                             }
                                             EmoteChoice::Text(text_emote) => {
@@ -1120,7 +1148,9 @@ impl Discussion {
                 return;
             }
             let reply_to = composer::reply_address(
-                draft.target.get_untracked().map(|(root, id, _)| (root, id)),
+                draft
+                    .target
+                    .with_untracked(|t| t.as_ref().map(|t| (t.root, t.id))),
                 root,
             );
             let mentions = draft.mentions.get_untracked();
@@ -1160,6 +1190,11 @@ impl Discussion {
         field.multiline = !self.shell.tv;
         field.font = if self.shell.tv { 17. } else { 14. };
         if !self.shell.tv {
+            field.excerpt = Some(computed(move || {
+                draft
+                    .target
+                    .with(|t| t.as_ref().map(|t| t.excerpt.clone()).unwrap_or_default())
+            }));
             let panel = dynamic(move || {
                 if draft.emotes_open.get() {
                     Some(self.emote_panel(draft))
@@ -1217,16 +1252,7 @@ impl Discussion {
             .border_t(move || px(1. / pixel_ratio().max(1.)))
             .border_t_color(tokens::hairline)
             .px(px(12.))
-            .pt(px(9.))
-            .pb(move || {
-                let ctx = self.shell.policy();
-                px(9.
-                    + if ctx.is_tablet() {
-                        ctx.safe_area.bottom.min(20.)
-                    } else {
-                        0.
-                    })
-            })
+            .py(px(9.))
             .gap(px(4.))
             .child(when(
                 move || feedback.with(|s| !s.is_empty()),
@@ -1240,11 +1266,7 @@ impl Discussion {
                 },
             ))
             .child(field.render(
-                move || {
-                    draft
-                        .target
-                        .with(|t| t.as_ref().map(|(_, _, name)| name.clone()))
-                },
+                move || draft.target.with(|t| t.as_ref().map(|t| t.author.clone())),
                 move || busy.get(),
                 move |event| match event {
                     Event::CancelReply => draft.target.set(None),

@@ -75,7 +75,9 @@ impl Player {
         if !untracked(|| self.drag_captions()) || self.selecting() || self.has_error_untracked() {
             return None;
         }
-        bounds.hit(point.x.0 / width, point.y.0 / height, height)
+        let (top, bottom) = untracked(|| self.portrait_insets(height));
+        let height = (height - top - bottom).max(1.);
+        bounds.hit(point.x.0 / width, (point.y.0 - top) / height, height)
     }
 
     pub(super) fn finish_caption_drag(self) {

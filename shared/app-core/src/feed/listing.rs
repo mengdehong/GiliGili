@@ -3,7 +3,6 @@ use http::HeaderValue;
 
 use crate::{
     Application, RequestError,
-    history::BlockedCreators,
     links::Bvid,
     accounts::{Buvid, Purpose, Session},
 };
@@ -40,7 +39,7 @@ impl Reader {
         api: &Application,
         bvid: &Bvid,
         filters: &Filters,
-        local: &BlockedCreators,
+        local: &HashSet<NonZeroU64>,
     ) -> Result<Vec<Card>, RequestError> {
         let platform = Self::selected(api, Purpose::Main)?.blocked_creators(api)?;
         let mut cards = api.feeds().related_cards(bvid, self.cookie().as_ref())?;

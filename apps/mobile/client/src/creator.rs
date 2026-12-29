@@ -352,6 +352,15 @@ pub fn blocked(app: &Application) -> Result<app_core::history::BlockedCreators, 
         .map_err(block_error)
 }
 
+pub fn blocked_uids(
+    app: &Application,
+) -> Result<std::collections::HashSet<NonZeroU64>, RequestError> {
+    app.history()
+        .map_err(block_error)?
+        .blocked_author_uids()
+        .map_err(block_error)
+}
+
 pub fn hide(app: &Application, uid: NonZeroU64, name: &str) -> Result<(), RequestError> {
     let name = name
         .trim()
@@ -890,7 +899,16 @@ pub fn edit_connections(
     }
     let space = require_owner_space(app, owner)?;
     let requested = targets.len();
+    let affects_following = matches!(
+        edit,
+        ConnectionEdit::Relationship(
+            RelationshipChange::Follow | RelationshipChange::Unfollow | RelationshipChange::Block
+        )
+    );
     let result = space.edit_connections(owner, edit, targets)?;
+    if affects_following {
+        app_core::snapshots::mine_following(owner).remove(app.snapshots());
+    }
     app.verify_reader(Purpose::Main, Identity::Saved(owner))?;
     Ok(BatchSummary::from_result(requested, result))
 }

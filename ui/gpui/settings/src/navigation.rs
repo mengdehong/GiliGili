@@ -11,7 +11,7 @@ use super::{
     preferences::{NavigationLayout, NavigationPrefs, Placement},
     ui::{
         Palette,
-        settings::{SettingRow, settings_switch},
+        settings::{Entry, SettingRow, detail_entry, hint, settings_switch},
     },
 };
 
@@ -169,6 +169,7 @@ impl SettingsView {
     pub(super) fn navigation_rows(
         &self,
         matches: &impl Fn(Card, &str) -> bool,
+        filtering: bool,
         palette: Palette,
         cx: &Context<Self>,
     ) -> Vec<(Card, Stateful<Div>)> {
@@ -313,7 +314,25 @@ impl SettingsView {
                 SettingRow::new(title, startup).help("选择启动 GiliGili 时默认打开的页面。"),
             ));
             if has_children {
-                rows.push((card, nested_rows(children.into_iter().flatten(), cx).id("startup-tabs")));
+                if !filtering {
+                    let count = children.len();
+                    let toggle = detail_entry(
+                        "默认子页",
+                        hint(format!("{count} 个页面"), cx),
+                        Entry::Disclosure(self.subpages_open),
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.subpages_open = !view.subpages_open;
+                        cx.notify();
+                    }));
+                    rows.push((card, div().id("startup-disclosure").child(toggle)));
+                }
+                if filtering || self.subpages_open {
+                    rows.push((
+                        card,
+                        nested_rows(children.into_iter().flatten(), cx).id("startup-tabs"),
+                    ));
+                }
             }
         }
 

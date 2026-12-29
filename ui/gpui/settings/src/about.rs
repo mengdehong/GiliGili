@@ -2,7 +2,7 @@ use gpui_kit::{
     App, Div, FontWeight,
     assets::IconName,
     component::{ActiveTheme, Icon},
-    div, img,
+    div,
     prelude::*,
     rems,
 };
@@ -10,7 +10,6 @@ use gpui_kit::{
 use crate::{
     APP_NAME, REPOSITORY_URL,
     ui::{
-        icons::APP_LOGO,
         settings::{LABEL_SIZE, hint, row_inset},
     },
 };
@@ -21,10 +20,6 @@ const SUPPORT_TEXT: &str = "如果觉得好用，求个免费的 Star 支持～"
 const STAR_BUTTON: &str = "repository-star";
 const FEEDBACK: &str = "问题反馈";
 pub(super) const SUPPORT_KEYWORDS: [&str; 3] = [SUPPORT_TEXT, "GitHub Star", FEEDBACK];
-
-pub(super) fn logo() -> impl IntoElement {
-    img(APP_LOGO).size_8().flex_none()
-}
 
 pub(super) fn identity(version: String, cx: &App) -> Div {
     div()

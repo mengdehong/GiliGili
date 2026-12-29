@@ -426,6 +426,13 @@ impl Button {
         self
     }
 
+    pub fn icon_with(mut self, render: impl FnOnce(bool, Size) -> AnyElement + 'static) -> Self {
+        self.icon = Some(ButtonIcon::new(super::ButtonIconVariant::Custom(Box::new(
+            render,
+        ))));
+        self
+    }
+
     /// Set the tooltip of the button.
     pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
         self.tooltip = Some((tooltip.into(), None));
@@ -993,6 +1000,11 @@ impl RenderOnce for Button {
                 this.child(
                     icon.loading_icon(self.loading_icon)
                         .loading(self.loading)
+                        .hovered(
+                            interactive
+                                && !selected
+                                && feedback.as_ref().is_some_and(|state| state.read(cx).hovered),
+                        )
                         .with_size(icon_size),
                 )
             })

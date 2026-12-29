@@ -2,15 +2,30 @@ set -eo pipefail
 
 if [[ "$MODE" == hosted ]]; then exit 0; fi
 if [[ -z "${GH_TOKEN:-}" ]] || ! available=$(timeout 10s gh api "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" |
-  jq -r '.runners[] | select(.status == "online") | .labels[].name'); then
+  jq -r '.runners[] | select(.status == "online") | .busy as $busy | .labels[].name |
+    select(. == "giligili-mba" or . == "giligili-ace3" or $busy == false)'); then
   echo "::notice::Runner availability unknown. Using GitHub-hosted runners."
   exit 0
 fi
+
 select_runner() {
-  if grep -Fxq "$2" <<< "$available"; then
-    echo "$1=$2" >> "$GITHUB_OUTPUT"
-  fi
+  grep -Fxq "$2" <<< "$available" || return 1
+  echo "$1=$2" >> "$GITHUB_OUTPUT"
 }
-select_runner macos giligili-mba
-select_runner linux giligili-debian13
-select_runner arm64 giligili-ace3
+
+select_runner macos giligili-mba || true
+select_runner arm64 giligili-ace3 || true
+if select_runner linux giligili-debian13; then exit 0; fi
+
+if [[ "$MODE" != auto || "${CLOUD_LINUX:-}" != true || ! "${CREDIT_UNTIL:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ || ! $(date -u +%F) < "$CREDIT_UNTIL" ]]; then
+  exit 0
+fi
+if ! grep -Fxq giligili-gce-mobile <<< "$available"; then exit 0; fi
+if timeout 10s gh api "repos/$GITHUB_REPOSITORY/actions/runs?status=in_progress&branch=main&per_page=100" |
+  jq -e --arg id "$GITHUB_RUN_ID" '
+    .total_count <= 100 and all(.workflow_runs[];
+      (.id | tostring) == $id or .event == "pull_request" or
+      (.path | test("/(ci|release|preview)\\.yml$") | not)
+    )' >/dev/null; then
+  echo 'linux=giligili-gce-mobile' >> "$GITHUB_OUTPUT"
+fi

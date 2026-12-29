@@ -1,5 +1,7 @@
 use std::{collections::BTreeSet, num::NonZeroU64};
 
+use serde::{Deserialize, Serialize};
+
 use crate::RequestError;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -9,7 +11,7 @@ pub enum FollowOrder {
     Frequent,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct GroupId(pub i64);
 
 impl GroupId {
@@ -28,7 +30,7 @@ pub struct FollowGroup {
     pub count: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FollowState {
     #[default]
     None,
@@ -38,7 +40,7 @@ pub enum FollowState {
     Blocked,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Relationship {
     pub state: FollowState,
     pub special: bool,
@@ -78,7 +80,7 @@ pub enum RelationList {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RelationUser {
     pub uid: NonZeroU64,
     pub name: String,
@@ -88,7 +90,7 @@ pub struct RelationUser {
     pub live: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RelationPage {
     pub users: Vec<RelationUser>,
     pub has_more: bool,

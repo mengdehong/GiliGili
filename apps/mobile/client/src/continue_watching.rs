@@ -2,6 +2,8 @@ use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
     num::NonZeroU64,
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
     time::Duration,
 };
 
@@ -12,7 +14,9 @@ use app_core::{
     list::{List, ListKey, Progress},
     network::ReadContext,
     pgc::SeasonLink,
-    pgc_browse::{BrowseKind, FollowFilter, FollowLibrary, FollowResume, FollowedSeason},
+    pgc_browse::{
+        BrowseKind, FollowFilter, FollowLibrary, FollowResume, FollowWatchTargets, FollowedSeason,
+    },
     snapshots::SnapshotLoad,
     video::VideoIdentity,
 };
@@ -181,39 +185,85 @@ fn read_follow_seasons(
     identity: &VideoIdentity,
 ) -> Result<Vec<SeasonEntry>, RequestError> {
     let context = ReadContext::current();
-    let directory = app.season_directory();
-    let account = identity.account();
-    let mut libraries = Vec::with_capacity(2);
-    let mut season_ids = HashSet::new();
-    for kind in [BrowseKind::Anime, BrowseKind::Film] {
-        if context.cancelled() {
-            return Ok(Vec::new());
-        }
-        match FollowLibrary::load(directory, kind, &account, FollowFilter::Watching, || {
-            context.cancelled()
-        }) {
-            Ok(Some(library)) => {
-                season_ids.extend(library.items.iter().map(|item| item.id));
-                libraries.push((kind, library));
-            }
-            Ok(None) => return Ok(Vec::new()),
-            Err(error) if kind == BrowseKind::Film => {
-                log::warn!("continue watching film follows: {}", error.diagnostic());
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    if libraries.is_empty() {
+    if context.cancelled() {
         return Ok(Vec::new());
     }
-    let history = FollowLibrary::watch_history(directory, account.cookie, season_ids, || {
-        context.cancelled()
+    let directory = app.season_directory();
+    let account = identity.account();
+    let targets = FollowWatchTargets::default();
+    let stop_others = AtomicBool::new(false);
+    let (anime, film, history) = thread::scope(|scope| {
+        let history_task = scope.spawn(|| {
+            context.run(|| {
+                FollowLibrary::watch_history_for(directory, account.cookie, &targets, || {
+                    context.cancelled() || stop_others.load(Ordering::Relaxed)
+                })
+            })
+        });
+        let film_task = scope.spawn(|| {
+            context.run(|| {
+                FollowLibrary::load(
+                    directory,
+                    BrowseKind::Film,
+                    &account,
+                    FollowFilter::Watching,
+                    || context.cancelled() || stop_others.load(Ordering::Relaxed),
+                )
+            })
+        });
+        let anime = FollowLibrary::load(
+            directory,
+            BrowseKind::Anime,
+            &account,
+            FollowFilter::Watching,
+            || context.cancelled(),
+        );
+        if !matches!(&anime, Ok(Some(_))) || context.cancelled() {
+            stop_others.store(true, Ordering::Relaxed);
+        }
+        let film = match film_task.join() {
+            Ok(result) => result,
+            Err(_) => Ok(None),
+        };
+        match &anime {
+            Ok(Some(anime_lib)) if !context.cancelled() => {
+                let mut season_ids: HashSet<_> =
+                    anime_lib.items.iter().map(|item| item.id).collect();
+                if let Ok(Some(film_lib)) = &film {
+                    season_ids.extend(film_lib.items.iter().map(|item| item.id));
+                }
+                targets.set(season_ids);
+            }
+            _ => {
+                stop_others.store(true, Ordering::Relaxed);
+            }
+        }
+        let history = history_task.join().ok();
+        (anime, film, history)
     });
+    let mut libraries = Vec::with_capacity(2);
+    match anime {
+        Ok(Some(library)) => libraries.push((BrowseKind::Anime, library)),
+        Ok(None) => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    }
+    match film {
+        Ok(Some(library)) => libraries.push((BrowseKind::Film, library)),
+        Ok(None) => return Ok(Vec::new()),
+        Err(error) => {
+            log::warn!("continue watching film follows: {}", error.diagnostic());
+        }
+    }
+    if libraries.is_empty() || context.cancelled() {
+        return Ok(Vec::new());
+    }
     app.verify_reader(Purpose::Main, Identity::Saved(account.mid))?;
     let mut entries = Vec::new();
     for (kind, mut library) in libraries {
-        for item in &mut library.items {
-            item.watch = history.get(item.id);
+        if let Some(history) = &history {
+            for item in &mut library.items {
+                item.watch = history.get(item.id);
+            }
         }
         entries.extend(
             library

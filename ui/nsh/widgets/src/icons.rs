@@ -1,3 +1,14 @@
+#[rustfmt::skip]
+#[path = "../../../../shared/ui-model/src/motion/glyph.rs"]
+pub(crate) mod glyph;
+#[path = "icon_motion.rs"]
+mod motion;
+pub(crate) use motion::IconMotion;
+
+#[path = "brand.rs"]
+mod brand;
+pub use brand::{BRAND_MARK, Brand};
+
 use nsh_core::{element::ImageSrc, prelude::*};
 
 pub const REPOST: &str = include_str!("../../../../assets/icons/custom/repost.svg");
@@ -40,6 +51,7 @@ icons!(
     COPY: "copy", EDIT: "edit-pencil", COMPOSE: "page-edit", LOG_IN: "log-in", ERASE: "trash", DONE: "check",
     SAVE: "bookmark", SAVE_SOLID: "bookmark-solid", LIST: "list", SHIELD: "shield",
     SOUND: "sound-high", MUTE: "sound-off", HEADSET: "headset", AIRPLAY: "airplay", HD_DISPLAY: "hd-display", TIMER: "timer",
+    SUN: "sun-light", CHECK_CIRCLE: "check-circle", WARNING_CIRCLE: "warning-circle",
     ACTIVITY: "activity", BROADCAST: "antenna-signal", ANIME: "tv", FILM: "cinema-old",
     LIVE: "antenna-signal", FILTER: "filter-list", STATS: "stats-report", CLOCK: "clock",
     NEXT: "skip-next", PREV: "skip-prev",
@@ -61,8 +73,19 @@ pub const LOCK: &str = include_str!("../../../../assets/icons/custom/lock.svg");
 pub const UNLOCK: &str = include_str!("../../../../assets/icons/custom/unlock.svg");
 /// Speedometer playback-rate glyph (distinct from `clock.svg` sleep timer).
 pub const SPEED: &str = include_str!("../../../../assets/icons/custom/speed.svg");
-pub const BRAND_MARK: &str = include_str!("../../../../assets/brand/mark.svg");
 pub const MORE: &str = include_str!("../../../../assets/icons/custom/more.svg");
+
+pub fn triple_icon() -> &'static str {
+    glyph::TRIPLE.svg(false)
+}
+
+pub(crate) fn artwork(source: &str) -> Option<&'static glyph::Glyph> {
+    glyph::lookup(source).or_else(|| {
+        [&glyph::TRIPLE, &glyph::FOLLOW]
+            .into_iter()
+            .find(|g| g.svg(false) == source)
+    })
+}
 
 pub fn icon(
     source: &'static str,
@@ -140,7 +163,7 @@ pub fn pop_icon(
     tint: impl Fn() -> Rgba + Copy + 'static,
 ) -> impl IntoElement {
     let scale = animated_value(1.);
-    let previous = stored(active());
+    let previous = stored(untracked(active));
     let pop = Animation::sequence([
         Animation::timing(
             &scale,
@@ -159,7 +182,10 @@ pub fn pop_icon(
     effect(move || {
         let now = active();
         let was = previous.replace(now);
-        if now && !was && !reduce_motion() {
+        if reduce_motion() {
+            pop.stop();
+            scale.set(1.);
+        } else if now && !was {
             scale.set(crate::tokens::motion::CONFIRM_POP_START_SCALE);
             let _ = pop.start();
         }
@@ -179,9 +205,19 @@ pub fn toggle_icon(
     size: f32,
     tint: impl Fn() -> Rgba + Copy + 'static,
 ) -> impl IntoElement {
+    toggle(IconMotion::new(), glyph, motion, size, tint)
+}
+
+pub(crate) fn toggle(
+    animation: IconMotion,
+    glyph: impl Fn() -> &'static str + Copy + 'static,
+    motion: impl Fn() -> ToggleMotion + Copy + 'static,
+    size: f32,
+    tint: impl Fn() -> Rgba + Copy + 'static,
+) -> impl IntoElement {
     let scale = animated_value(1.);
     let shift = animated_value(0.);
-    let previous = stored(glyph());
+    let previous = stored(untracked(glyph));
     let pulse = Animation::sequence([
         Animation::timing(
             &scale,
@@ -208,7 +244,18 @@ pub fn toggle_icon(
     effect(move || {
         let now = glyph();
         let was = previous.replace(now);
-        if now == was || reduce_motion() {
+        if reduce_motion() {
+            pulse.stop();
+            shake.stop();
+            scale.set(1.);
+            shift.set(0.);
+            return;
+        }
+        if now == was {
+            return;
+        }
+        if motion() != ToggleMotion::None && glyph::lookup(now).is_some() {
+            animation.activate();
             return;
         }
         match motion() {
@@ -230,5 +277,5 @@ pub fn toggle_icon(
         .justify_center()
         .bind_scale(&scale)
         .bind_translate_x(&shift)
-        .child(dynamic(move || icon(glyph(), size, tint)))
+        .child(dynamic(move || animation.icon(glyph(), size, false, tint)))
 }

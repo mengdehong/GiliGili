@@ -1061,3 +1061,148 @@ fn non_error_and_early_play_exits_restore_capped_cache_limits() {
         assert_eq!(read_cache(), (37.0, 15.0));
     }
 }
+
+#[test]
+fn rapid_local_seeks_coalesce_without_relay_and_land_on_final_target() {
+    use std::{
+        convert::Infallible,
+        future::Future,
+        pin::pin,
+        sync::atomic::{AtomicUsize, Ordering},
+        task::{Context, Poll, Waker},
+    };
+    use media_core::{
+        playback::{Buffer, OutputOptions, Start, VideoCommand, VideoOptions, Volume, session::Updates},
+        source::LocalMedia,
+    };
+
+    struct CountingSeekOutput(Arc<AtomicUsize>);
+
+    impl VideoOutput for CountingSeekOutput {
+        type Frame = ();
+        type Capture = Infallible;
+        fn command(&mut self, _: VideoCommand, _: &Phase, _: &mut Measurements) -> Changes {
+            Changes::default()
+        }
+        fn capture(&self, request: Infallible) {
+            match request {}
+        }
+        fn seek(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+        fn can_fallback(&self) -> bool {
+            false
+        }
+        fn fallback(&mut self) -> Result<(), String> {
+            Err("counting".into())
+        }
+        fn render(&mut self, _: &mut Render<()>) -> Result<Option<()>, String> {
+            Ok(None)
+        }
+    }
+
+    let path = std::env::temp_dir()
+        .join(format!("giligili-mpv-local-seek-coalesce-{}.wav", std::process::id()));
+    write_test_wav(&path, 8);
+    load_test_libmpv();
+
+    let mpv = Mpv::with_initializer(|init| {
+        init.set_option("vo", "null")?;
+        init.set_option("ao", "null")?;
+        init.set_option("vid", "no")?;
+        init.set_option("config", "no")?;
+        init.set_option("terminal", "no")?;
+        Ok(())
+    })
+    .unwrap();
+    let (mut updates, reporter) = Updates::channel();
+    let reporter = Arc::new(reporter);
+    let (tx, rx) = mpsc::channel();
+    let seeks = Arc::new(AtomicUsize::new(0));
+    let worker_seeks = seeks.clone();
+
+    let job = Job {
+        relay: None,
+        media: Source::Local(LocalMedia {
+            tracks: LocalTracks::Audio(path.clone()),
+            volume: None,
+        }),
+        options: Options {
+            window_id: 0,
+            target: None::<()>,
+            mode: Mode::vod(true),
+            output: OutputOptions {
+                hardware: Default::default(),
+                hardware_frames: Default::default(),
+                render_precision: Default::default(),
+                super_resolution: Default::default(),
+                hdr: Default::default(),
+                interpolation: Default::default(),
+                buffer: Buffer::VOD,
+                volume: Volume::default(),
+                audio_delay_ms: 0,
+            },
+            mode_switch: false,
+            startup_trace: None,
+            start: Start { position: None, paused: true },
+            video: VideoOptions::default(),
+        },
+        initial_read_ahead: None,
+        title: "local-seek-coalesce".into(),
+        reporter: reporter.clone(),
+        commands: rx,
+        gate: OutputGate::default(),
+    };
+
+    let worker = std::thread::spawn(move || {
+        let mut session = Session::new(&mpv, 0.0)?;
+        session.play(job, |_, _| Ok(CountingSeekOutput(worker_seeks)))
+    });
+    updates.wake_worker_on_close(worker.thread().clone());
+
+    fn poll_until(updates: &mut Updates<()>, mut pred: impl FnMut(&Status) -> bool) -> Status {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let mut next = pin!(updates.next());
+            let mut cx = Context::from_waker(Waker::noop());
+            if let Poll::Ready(Some(update)) = next.as_mut().poll(&mut cx)
+                && let Some(status) = update.status
+            {
+                if let Phase::Failed(err) = status.phase {
+                    panic!("playback failed: {err}");
+                }
+                if pred(&status) {
+                    return status;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out waiting for status");
+    }
+
+    poll_until(&mut updates, |s| s.phase == Phase::Paused);
+
+    for revision in 1..=12u64 {
+        tx.send(Command::SeekTo { position: revision as f64 * 0.4, revision })
+            .unwrap();
+        worker.thread().unpark();
+        if revision < 12 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    let landed = poll_until(&mut updates, |s| s.seek_revision == 12);
+    assert!(
+        (landed.position - 4.8).abs() <= 0.25,
+        "expected exact final seek target ~4.8s, got {}",
+        landed.position
+    );
+    let dispatched = seeks.load(Ordering::Relaxed);
+    assert!(dispatched <= 2, "expected coalesced local seeks <= 2, got {dispatched}");
+
+    drop(updates);
+    drop(tx);
+    let outcome = worker.join().unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(outcome.is_ok(), "unexpected playback error: {outcome:?}");
+}

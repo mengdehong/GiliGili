@@ -11,7 +11,8 @@ use gpui_kit::{
 use crate::{
     Card, InterfaceFonts, SettingsView,
     controls::{
-        disclosure_row, edit_button, edit_toggle, inset_panel, segmented, segmented_control, toggle_chip,
+        disclosure_row, edit_button, edit_toggle, editable_presets, inset_panel, segmented,
+        segmented_control, toggle_chip,
     },
     preferences::{AppearanceMode, CardDensity, DarkTheme, LightTheme, ThemeColors, ThemePreset},
     ui::Palette,
@@ -20,6 +21,7 @@ use crate::{
 use ui_kit::ui::settings::{SettingRow, action_flow, hint, row_inset};
 
 const MODE_LABEL: &str = "外观模式";
+pub(super) const FIELD_WIDTH: gpui_kit::Rems = crate::ui::rem(224.);
 const SOURCE_LABEL: &str = "配色来源";
 const DENSITY_LABEL: &str = "卡片密度";
 const CUSTOM_DENSITY: &str = "自定义卡片密度";
@@ -145,7 +147,12 @@ impl SettingsView {
                 },
                 cx,
             );
-            rows.push((Card::Theme, SettingRow::new(MODE_LABEL, control).render(cx).id(MODE_LABEL)));
+            rows.push((
+                Card::Theme,
+                SettingRow::new(MODE_LABEL, control.w(FIELD_WIDTH))
+                    .render(cx)
+                    .id(MODE_LABEL),
+            ));
         }
         if matches(Card::Theme, SOURCE_LABEL) {
             rows.push((Card::Theme, self.source_row(palette, cx).id(SOURCE_LABEL)));
@@ -177,7 +184,8 @@ impl SettingsView {
         if matches(card, height) {
             push(
                 height,
-                SettingRow::new(height, self.toolbar_height_control(palette, cx)).render(cx),
+                SettingRow::new(height, self.toolbar_height_control(palette, cx).w(FIELD_WIDTH))
+                    .render(cx),
             );
         }
         let show_density = matches(card, DENSITY_LABEL);
@@ -251,7 +259,7 @@ impl SettingsView {
                 view.custom_density = !view.custom_density;
                 cx.notify();
             }));
-        action_flow().max_w_full().justify_end().child(presets).child(custom)
+        editable_presets(presets, Some(custom)).w(FIELD_WIDTH)
     }
 
     fn source_row(&self, palette: Palette, cx: &Context<Self>) -> Div {
@@ -288,13 +296,16 @@ impl SettingsView {
                     cx,
                 )))
             })
-            .child(segmented(
-                "theme-source",
-                Source::ALL,
-                source,
-                move |view, source, window, cx| view.select_source(source, mode, window, cx),
-                cx,
-            ));
+            .child(
+                segmented(
+                    "theme-source",
+                    Source::ALL,
+                    source,
+                    move |view, source, window, cx| view.select_source(source, mode, window, cx),
+                    cx,
+                )
+                .w(FIELD_WIDTH),
+            );
         let row = div().child(SettingRow::new(SOURCE_LABEL, controls).render(cx));
         if let Some(generator) = generator {
             return row.child(inset_panel(palette).child(generator));

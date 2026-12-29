@@ -372,7 +372,7 @@ impl Card {
                             .flex_1()
                             .min_w(rems(12.))
                             .max_w_full()
-                            .child(about::logo())
+                            .child(crate::ui::icons::BrandBadge)
                             .child(div().min_w_0().child(title)),
                     )
                     .child(
@@ -421,7 +421,7 @@ impl SettingsView {
             },
             cx,
         )
-        .dropdown(super::controls::SELECT_WIDTH)
+        .dropdown(crate::WINDOW_ACTION_WIDTH)
         .disabled(busy(cx))
     }
 

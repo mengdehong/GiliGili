@@ -61,12 +61,18 @@ const FOREGROUND_WORKERS: usize = 2;
 const FOREGROUND_QUEUE_CAPACITY: usize = 256;
 #[cfg(not(feature = "test-fixtures"))]
 const FOREGROUND_QUEUE_CAPACITY: usize = 32;
+#[cfg(feature = "test-fixtures")]
+const LOCAL_WORKERS: usize = 4;
+#[cfg(not(feature = "test-fixtures"))]
+const LOCAL_WORKERS: usize = 2;
+const LOCAL_QUEUE_CAPACITY: usize = 32;
 const PLAYBACK_QUEUE_CAPACITY: usize = 16;
 
 #[derive(Default)]
 struct QueueControlState {
     visible: Option<bool>,
     network: Option<NetworkState>,
+    suspend_background: bool,
     closed: bool,
 }
 
@@ -92,10 +98,11 @@ impl QueueControl {
     }
 
     fn set_visible(&self, visible: bool) {
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .visible = Some(visible);
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.visible = Some(visible);
+        if visible {
+            pending.suspend_background = false;
+        }
         self.wake.notify_one();
     }
 
@@ -107,6 +114,26 @@ impl QueueControl {
         self.wake.notify_one();
     }
 
+    fn set_suspend_background(&self) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .suspend_background = true;
+        self.wake.notify_one();
+    }
+
+    fn is_closed(&self) -> bool {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .closed
+    }
+
+    fn has_pending(&self) -> bool {
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.network.is_some() || pending.visible.is_some() || pending.suspend_background
+    }
+
     fn close(&self) {
         self.pending
             .lock()
@@ -115,11 +142,22 @@ impl QueueControl {
         self.wake.notify_all();
     }
 
-    fn take(&self) -> Option<(Option<NetworkState>, Option<bool>)> {
+    fn try_take(&self) -> Option<(Option<NetworkState>, Option<bool>, bool)> {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.network.is_some() || pending.visible.is_some() || pending.suspend_background {
+            let suspend = std::mem::take(&mut pending.suspend_background);
+            return Some((pending.network.take(), pending.visible.take(), suspend));
+        }
+        None
+    }
+
+    fn take(&self) -> Option<(Option<NetworkState>, Option<bool>, bool)> {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if pending.network.is_some() || pending.visible.is_some() {
-                return Some((pending.network.take(), pending.visible.take()));
+            if pending.network.is_some() || pending.visible.is_some() || pending.suspend_background
+            {
+                let suspend = std::mem::take(&mut pending.suspend_background);
+                return Some((pending.network.take(), pending.visible.take(), suspend));
             }
             if pending.closed {
                 return None;
@@ -156,20 +194,370 @@ impl Drop for WorkerJoiner {
     }
 }
 
+type BackgroundObserver = Arc<dyn Fn(BackgroundProgress) + Send + Sync>;
+
+struct PendingDownloads {
+    wifi_only: bool,
+    background_supported: bool,
+    observer: Option<BackgroundObserver>,
+    observer_generation: u64,
+    started: bool,
+}
+
+enum DownloadsState {
+    Opening(PendingDownloads),
+    Ready(downloads::Downloads),
+    Unavailable,
+}
+
+struct DownloadsSlot {
+    state: Mutex<DownloadsState>,
+    ready: Condvar,
+}
+
+struct DownloadsFinishGuard<'a>(&'a DownloadsSlot);
+
+impl Drop for DownloadsFinishGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(&*state, DownloadsState::Opening(_)) {
+            *state = DownloadsState::Unavailable;
+            self.0.ready.notify_all();
+        }
+    }
+}
+
+impl DownloadsSlot {
+    fn new(wifi_only: bool) -> Self {
+        Self {
+            state: Mutex::new(DownloadsState::Opening(PendingDownloads {
+                wifi_only,
+                background_supported: false,
+                observer: None,
+                observer_generation: 0,
+                started: false,
+            })),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn wait(&self) -> Option<downloads::Downloads> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            match &*state {
+                DownloadsState::Opening(_) => {
+                    state = self.ready.wait(state).unwrap_or_else(|e| e.into_inner());
+                }
+                DownloadsState::Ready(queue) => return Some(queue.clone()),
+                DownloadsState::Unavailable => return None,
+            }
+        }
+    }
+
+    fn mark_unavailable(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        *state = DownloadsState::Unavailable;
+        self.ready.notify_all();
+    }
+
+    fn set_wifi_only(&self, wifi_only: bool) {
+        let queue = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match &mut *state {
+                DownloadsState::Opening(pending) => {
+                    pending.wifi_only = wifi_only;
+                    return;
+                }
+                DownloadsState::Ready(queue) => queue.clone(),
+                DownloadsState::Unavailable => return,
+            }
+        };
+        if let Err(error) = queue.set_wifi_only(wifi_only) {
+            maintenance::warn(
+                "mobile_client::downloads",
+                format!("offline wifi policy ({})", error.diagnostic()),
+            );
+        }
+    }
+
+    fn set_background_supported(&self, supported: bool) {
+        let queue = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match &mut *state {
+                DownloadsState::Opening(pending) => {
+                    pending.background_supported = supported;
+                    return;
+                }
+                DownloadsState::Ready(queue) => queue.clone(),
+                DownloadsState::Unavailable => return,
+            }
+        };
+        if let Err(error) = queue.set_background_supported(supported) {
+            maintenance::warn(
+                "mobile_client::downloads",
+                format!("offline background policy ({})", error.diagnostic()),
+            );
+        }
+    }
+
+    fn set_background_observer(&self, observer: BackgroundObserver) {
+        let queue = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match &mut *state {
+                DownloadsState::Opening(pending) => {
+                    pending.observer = Some(observer);
+                    pending.observer_generation = pending.observer_generation.wrapping_add(1);
+                    return;
+                }
+                DownloadsState::Ready(queue) => queue.clone(),
+                DownloadsState::Unavailable => return,
+            }
+        };
+        if let Err(error) = queue.set_background_observer(observer) {
+            maintenance::warn(
+                "mobile_client::downloads",
+                format!("offline background observer ({})", error.diagnostic()),
+            );
+        }
+    }
+
+    fn finish(
+        &self,
+        queue: downloads::Downloads,
+        control: &QueueControl,
+    ) -> Option<downloads::Downloads> {
+        let mut applied_wifi = None;
+        let mut applied_bg = None;
+        let mut applied_obs_gen = 0u64;
+        loop {
+            if control.is_closed() {
+                self.mark_unavailable();
+                return None;
+            }
+            let (obs_gen, wifi_only, bg_supported, observer) = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                match &mut *state {
+                    DownloadsState::Opening(pending) => {
+                        if applied_wifi == Some(pending.wifi_only)
+                            && applied_bg == Some(pending.background_supported)
+                            && applied_obs_gen == pending.observer_generation
+                            && !control.has_pending()
+                        {
+                            *state = DownloadsState::Ready(queue.clone());
+                            self.ready.notify_all();
+                            return Some(queue);
+                        }
+                        let observer = (pending.observer_generation != applied_obs_gen)
+                            .then(|| pending.observer.clone())
+                            .flatten();
+                        (
+                            pending.observer_generation,
+                            pending.wifi_only,
+                            pending.background_supported,
+                            observer,
+                        )
+                    }
+                    DownloadsState::Ready(_) | DownloadsState::Unavailable => return None,
+                }
+            };
+            if applied_wifi != Some(wifi_only) {
+                if let Err(error) = queue.set_wifi_only(wifi_only) {
+                    maintenance::warn(
+                        "mobile_client::downloads",
+                        format!("offline wifi policy ({})", error.diagnostic()),
+                    );
+                }
+                applied_wifi = Some(wifi_only);
+            }
+            if applied_bg != Some(bg_supported) {
+                if let Err(error) = queue.set_background_supported(bg_supported) {
+                    maintenance::warn(
+                        "mobile_client::downloads",
+                        format!("offline background policy ({})", error.diagnostic()),
+                    );
+                }
+                applied_bg = Some(bg_supported);
+            }
+            if let Some((network, visible, suspend)) = control.try_take() {
+                apply_queue_control(&queue, network, visible, suspend);
+            }
+            if let Some(observer) = observer
+                && let Err(error) = queue.set_background_observer(observer)
+            {
+                maintenance::warn(
+                    "mobile_client::downloads",
+                    format!("offline background observer ({})", error.diagnostic()),
+                );
+            }
+            applied_obs_gen = obs_gen;
+        }
+    }
+}
+
+struct DownloadsHandle {
+    slot: Arc<DownloadsSlot>,
+    app: Application,
+    control: QueueControlHandle,
+    #[cfg(any(test, feature = "test-fixtures"))]
+    lifecycle: WorkerJoiner,
+}
+
+impl DownloadsHandle {
+    fn new(app: Application, wifi_only: bool) -> Self {
+        Self {
+            slot: Arc::new(DownloadsSlot::new(wifi_only)),
+            app,
+            control: QueueControlHandle(Arc::new(QueueControl::new())),
+            #[cfg(any(test, feature = "test-fixtures"))]
+            lifecycle: WorkerJoiner::default(),
+        }
+    }
+
+    fn start(&self) {
+        {
+            let mut state = self.slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            match &mut *state {
+                DownloadsState::Opening(pending) if !pending.started => {
+                    pending.started = true;
+                }
+                _ => return,
+            }
+        }
+        let slot = self.slot.clone();
+        let app = self.app.clone();
+        let control = self.control.0.clone();
+        match thread::Builder::new()
+            .name("giligili-lifecycle".into())
+            .spawn(move || run_downloads_lifecycle(slot, app, control))
+        {
+            #[cfg(any(test, feature = "test-fixtures"))]
+            Ok(worker) => self.lifecycle.push(worker),
+            #[cfg(not(any(test, feature = "test-fixtures")))]
+            Ok(_) => {}
+            Err(_) => {
+                maintenance::warn(
+                    "mobile_client::downloads",
+                    "offline queue unavailable (lifecycle thread failed)",
+                );
+                self.slot.mark_unavailable();
+            }
+        }
+    }
+
+    fn get(&self) -> Option<downloads::Downloads> {
+        self.start();
+        self.slot.wait()
+    }
+
+    fn set_wifi_only(&self, wifi_only: bool) {
+        self.slot.set_wifi_only(wifi_only);
+    }
+
+    fn set_background_supported(&self, supported: bool) {
+        self.slot.set_background_supported(supported);
+    }
+
+    fn set_background_observer(&self, observer: BackgroundObserver) {
+        self.slot.set_background_observer(observer);
+    }
+
+    fn suspend_background(&self) {
+        let queue = {
+            let state = self.slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            match &*state {
+                DownloadsState::Opening(_) => {
+                    self.control.0.set_suspend_background();
+                    return;
+                }
+                DownloadsState::Ready(queue) => queue.clone(),
+                DownloadsState::Unavailable => return,
+            }
+        };
+        if let Err(error) = queue.suspend_background() {
+            maintenance::warn(
+                "mobile_client::downloads",
+                format!("offline background suspend ({})", error.diagnostic()),
+            );
+        }
+    }
+
+    fn set_visible(&self, visible: bool) {
+        self.control.0.set_visible(visible);
+    }
+
+    fn set_network(&self, network: NetworkState) {
+        self.control.0.set_network(network);
+    }
+}
+
+fn apply_queue_control(
+    queue: &downloads::Downloads,
+    network: Option<NetworkState>,
+    visible: Option<bool>,
+    suspend_background: bool,
+) {
+    if let Some(network) = network
+        && let Err(e) = queue.set_network(network)
+    {
+        maintenance::warn(
+            "mobile_client::downloads",
+            format!("offline network ({})", e.diagnostic()),
+        );
+    }
+    if let Some(visible) = visible
+        && let Err(e) = queue.set_foreground(visible)
+    {
+        maintenance::warn(
+            "mobile_client::downloads",
+            format!("offline lifecycle ({})", e.diagnostic()),
+        );
+    }
+    if suspend_background && let Err(e) = queue.suspend_background() {
+        maintenance::warn(
+            "mobile_client::downloads",
+            format!("offline background suspend ({})", e.diagnostic()),
+        );
+    }
+}
+
+fn run_downloads_lifecycle(slot: Arc<DownloadsSlot>, app: Application, control: Arc<QueueControl>) {
+    let _guard = DownloadsFinishGuard(&slot);
+    if control.is_closed() {
+        return;
+    }
+    let queue = match downloads::Downloads::open(app) {
+        Ok(queue) => queue,
+        Err(error) => {
+            maintenance::warn(
+                "mobile_client::downloads",
+                format!("offline queue unavailable ({})", error.diagnostic()),
+            );
+            slot.mark_unavailable();
+            return;
+        }
+    };
+    let Some(queue) = slot.finish(queue, &control) else {
+        return;
+    };
+    while let Some((network, visible, suspend)) = control.take() {
+        apply_queue_control(&queue, network, visible, suspend);
+    }
+}
+
 #[derive(Clone)]
 pub struct Client {
     app: Application,
     preferences: Arc<Mutex<Preferences>>,
     foreground: Sender<Job>,
+    local: Sender<Job>,
     playback: Sender<Job>,
     background: Sender<Job>,
     writes: Sender<Job>,
     watch: watch::Sync,
     sponsor: sponsor::Service,
     user_agent: &'static str,
-    downloads: Option<downloads::Downloads>,
+    downloads: Option<Arc<DownloadsHandle>>,
     network: Arc<Mutex<NetworkState>>,
-    queue_control: Option<Arc<QueueControlHandle>>,
     #[cfg(any(test, feature = "test-fixtures"))]
     _workers: Arc<WorkerJoiner>,
 }
@@ -269,12 +657,12 @@ impl Drop for IsolatedProcessGuard {
 }
 
 pub fn suspend_background_downloads() {
-    let downloads = PROCESS
+    let client = PROCESS
         .lock()
         .ok()
-        .and_then(|guard| guard.as_ref().and_then(Client::downloads));
-    if let Some(queue) = downloads {
-        let _ = queue.suspend_background();
+        .and_then(|guard| guard.as_ref().cloned());
+    if let Some(client) = client {
+        client.suspend_background_downloads();
     }
 }
 
@@ -369,62 +757,14 @@ impl Client {
             .with_snapshots(PageSnapshots::open_or_memory())
         };
         preferences.apply_history(&app);
-        let downloads = offline
-            .then(|| {
-                downloads::Downloads::open(app.clone())
-                    .inspect(|queue| {
-                        if let Err(error) = queue.set_wifi_only(preferences.wifi_only_download) {
-                            maintenance::warn(
-                                "mobile_client::downloads",
-                                format!("offline wifi policy ({})", error.diagnostic()),
-                            );
-                        }
-                    })
-                    .map_err(|error| {
-                        maintenance::warn(
-                            "mobile_client::downloads",
-                            format!("offline queue unavailable ({})", error.diagnostic()),
-                        );
-                    })
-                    .ok()
-            })
-            .flatten();
         #[cfg(any(test, feature = "test-fixtures"))]
         let worker_joiner = Arc::new(WorkerJoiner::default());
-        let queue_control = if let Some(queue) = downloads.clone() {
-            let control = Arc::new(QueueControl::new());
-            let worker = control.clone();
-            let handle = thread::Builder::new()
-                .name("giligili-lifecycle".into())
-                .spawn(move || {
-                    while let Some((network, visible)) = worker.take() {
-                        if let Some(network) = network
-                            && let Err(e) = queue.set_network(network)
-                        {
-                            maintenance::warn(
-                                "mobile_client::downloads",
-                                format!("offline network ({})", e.diagnostic()),
-                            );
-                        }
-                        if let Some(visible) = visible
-                            && let Err(e) = queue.set_foreground(visible)
-                        {
-                            maintenance::warn(
-                                "mobile_client::downloads",
-                                format!("offline lifecycle ({})", e.diagnostic()),
-                            );
-                        }
-                    }
-                })
-                .map_err(|_| failure())?;
-            #[cfg(any(test, feature = "test-fixtures"))]
-            worker_joiner.push(handle);
-            #[cfg(not(any(test, feature = "test-fixtures")))]
-            let _ = handle;
-            Some(Arc::new(QueueControlHandle(control)))
-        } else {
-            None
-        };
+        let downloads = offline.then(|| {
+            Arc::new(DownloadsHandle::new(
+                app.clone(),
+                preferences.wifi_only_download,
+            ))
+        });
         let client = Self {
             app: app.clone(),
             watch: watch::Sync::new(
@@ -437,7 +777,6 @@ impl Client {
             preferences: Arc::new(Mutex::new(preferences)),
             downloads,
             network: Arc::new(Mutex::new(NetworkState::default())),
-            queue_control,
             foreground: workers(
                 &app,
                 "giligili-browse",
@@ -467,6 +806,14 @@ impl Client {
                 "giligili-save",
                 1,
                 32,
+                #[cfg(any(test, feature = "test-fixtures"))]
+                &worker_joiner,
+            )?,
+            local: workers(
+                &app,
+                "giligili-local",
+                LOCAL_WORKERS,
+                LOCAL_QUEUE_CAPACITY,
                 #[cfg(any(test, feature = "test-fixtures"))]
                 &worker_joiner,
             )?,
@@ -552,13 +899,9 @@ impl Client {
             watch.configure(&value);
             sponsor.configure(&value.sponsor);
             if expected.wifi_only_download != value.wifi_only_download
-                && let Some(queue) = &downloads
-                && let Err(error) = queue.set_wifi_only(value.wifi_only_download)
+                && let Some(downloads) = &downloads
             {
-                maintenance::warn(
-                    "mobile_client::downloads",
-                    format!("offline wifi policy ({})", error.diagnostic()),
-                );
+                downloads.set_wifi_only(value.wifi_only_download);
             }
             if expected.remember() != value.remember() {
                 value.apply_history(app);
@@ -606,29 +949,25 @@ impl Client {
         rx.await.map_err(|_| failure())?
     }
 
+    pub fn start_downloads(&self) {
+        if let Some(downloads) = &self.downloads {
+            downloads.start();
+        }
+    }
+
     pub fn downloads(&self) -> Option<downloads::Downloads> {
-        self.downloads.clone()
+        self.downloads.as_deref().and_then(DownloadsHandle::get)
     }
 
     pub fn set_background_downloads(&self, supported: bool) {
-        if let Some(queue) = &self.downloads
-            && let Err(error) = queue.set_background_supported(supported)
-        {
-            maintenance::warn(
-                "mobile_client::downloads",
-                format!("offline background policy ({})", error.diagnostic()),
-            );
+        if let Some(downloads) = &self.downloads {
+            downloads.set_background_supported(supported);
         }
     }
 
     pub fn suspend_background_downloads(&self) {
-        if let Some(queue) = &self.downloads
-            && let Err(error) = queue.suspend_background()
-        {
-            maintenance::warn(
-                "mobile_client::downloads",
-                format!("offline background suspend ({})", error.diagnostic()),
-            );
+        if let Some(downloads) = &self.downloads {
+            downloads.suspend_background();
         }
     }
 
@@ -640,13 +979,8 @@ impl Client {
         &self,
         observer: Arc<dyn Fn(BackgroundProgress) + Send + Sync>,
     ) {
-        if let Some(queue) = &self.downloads
-            && let Err(error) = queue.set_background_observer(observer)
-        {
-            maintenance::warn(
-                "mobile_client::downloads",
-                format!("offline background observer ({})", error.diagnostic()),
-            );
+        if let Some(downloads) = &self.downloads {
+            downloads.set_background_observer(observer);
         }
     }
 
@@ -659,8 +993,8 @@ impl Client {
     }
 
     pub fn set_visible(&self, visible: bool) {
-        if let Some(control) = &self.queue_control {
-            control.0.set_visible(visible);
+        if let Some(downloads) = &self.downloads {
+            downloads.set_visible(visible);
         }
     }
 
@@ -676,8 +1010,8 @@ impl Client {
             }
             *current = network;
         }
-        if let Some(control) = &self.queue_control {
-            control.0.set_network(network);
+        if let Some(downloads) = &self.downloads {
+            downloads.set_network(network);
         }
     }
 
@@ -692,7 +1026,7 @@ impl Client {
         channel: app_core::updates::UpdateChannel,
         package: Option<app_core::updates::PackageKind>,
     ) -> Result<app_core::updates::Check, String> {
-        self.read(Priority::Interactive, move |app| {
+        self.read(Priority::Background, move |app| {
             app_core::updates::check_update(
                 app.updates(),
                 &current_version,
@@ -723,6 +1057,23 @@ impl Client {
             Priority::Interactive => &self.foreground,
             Priority::Cover | Priority::Background => &self.background,
         };
+        self.dispatch(queue, priority, load).await
+    }
+
+    pub async fn read_local<T: Send + 'static>(
+        &self,
+        load: impl FnOnce(&Application) -> Result<T, RequestError> + Send + 'static,
+    ) -> Result<T, RequestError> {
+        self.dispatch(&self.local, Priority::Interactive, load)
+            .await
+    }
+
+    async fn dispatch<T: Send + 'static>(
+        &self,
+        queue: &Sender<Job>,
+        priority: Priority,
+        load: impl FnOnce(&Application) -> Result<T, RequestError> + Send + 'static,
+    ) -> Result<T, RequestError> {
         let scope = ReadScope::default();
         let context = scope.context(priority);
         let (tx, rx) = oneshot::channel();
@@ -745,7 +1096,7 @@ impl Client {
         let sponsor = self.sponsor.clone();
         let downloads = self.downloads.clone();
         self.write(move |app| {
-            if let Some(queue) = &downloads {
+            if let Some(queue) = downloads.as_deref().and_then(DownloadsHandle::get) {
                 let _ = queue.set_paused(true);
                 if let Ok(snapshot) = queue.snapshot("") {
                     for row in snapshot.rows.into_iter().chain(snapshot.hidden_complete) {
@@ -906,6 +1257,93 @@ mod tests {
     }
 
     #[test]
+    fn update_checks_leave_foreground_workers_free_and_local_reads_survive_saturation() {
+        use app_core::{
+            feed::preferences::FeedPrefs,
+            snapshots::SnapshotLoad,
+            updates::{PackageKind, UpdateChannel, UpdatePlatform},
+        };
+        use std::{
+            pin::pin,
+            sync::mpsc,
+            task::{Context, Waker},
+            time::Duration,
+        };
+
+        const TIMEOUT: Duration = Duration::from_secs(5);
+
+        fn hold_workers(queue: &Sender<Job>, count: usize) -> Sender<()> {
+            let (release, wait) = bounded(1);
+            let (started, ready) = mpsc::channel();
+            for _ in 0..count {
+                let started = started.clone();
+                let wait = wait.clone();
+                queue
+                    .try_send(Box::new(move |_| {
+                        let _ = started.send(());
+                        let _ = wait.recv_blocking();
+                    }))
+                    .unwrap();
+            }
+            for _ in 0..count {
+                ready.recv_timeout(TIMEOUT).unwrap();
+            }
+            release
+        }
+
+        let dir = IsolatedProcessGuard::new().unwrap();
+        let mut client = futures_executor::block_on(Client::open_with_replay(
+            dir.files(),
+            dir.cache(),
+            false,
+            true,
+        ))
+        .unwrap();
+        let (background, pending) = bounded(1);
+        client.background = background;
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut update = pin!(client.check_update(
+            "0.1.0".into(),
+            UpdatePlatform::Android,
+            UpdateChannel::Stable,
+            Some(PackageKind::AndroidArm64Apk),
+        ));
+        assert!(update.as_mut().poll(&mut cx).is_pending());
+        let _update_job = pending.try_recv().unwrap();
+
+        let _foreground = hold_workers(&client.foreground, FOREGROUND_WORKERS);
+        let (finished, result) = mpsc::channel();
+        let mut local = pin!(client.read_local(move |app| {
+            let page = snapshots::open(
+                app,
+                catalog::Home::Popular,
+                SnapshotLoad::Open,
+                &FeedPrefs::default(),
+            );
+            finished.send(page.map(|_| ())).unwrap();
+            Ok(())
+        }));
+        let _ = local.as_mut().poll(&mut cx);
+        result.recv_timeout(TIMEOUT).unwrap().unwrap();
+        futures_executor::block_on(local).unwrap();
+
+        let release = hold_workers(&client.local, LOCAL_WORKERS);
+        let (ran, observed) = mpsc::channel();
+        {
+            let mut cancelled = pin!(client.read_local(move |_| {
+                let _ = ran.send(());
+                Ok(())
+            }));
+            assert!(cancelled.as_mut().poll(&mut cx).is_pending());
+        }
+        drop(release);
+        assert_eq!(
+            observed.recv_timeout(TIMEOUT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[test]
     fn queue_control_keeps_latest_visible_and_network_independently() {
         let control = QueueControl::new();
         control.set_visible(true);
@@ -915,9 +1353,23 @@ mod tests {
             control.take(),
             Some((
                 Some(NetworkState::new(NetworkKind::Cellular, true)),
-                Some(true)
+                Some(true),
+                false,
             ))
         );
+    }
+
+    #[test]
+    fn queue_control_tracks_suspend_background_and_clears_it_on_foreground() {
+        let control = QueueControl::new();
+        control.set_visible(false);
+        control.set_suspend_background();
+        assert_eq!(control.take(), Some((None, Some(false), true)));
+
+        control.set_visible(false);
+        control.set_suspend_background();
+        control.set_visible(true);
+        assert_eq!(control.take(), Some((None, Some(true), false)));
     }
 
     #[test]
@@ -926,7 +1378,7 @@ mod tests {
         let handle = QueueControlHandle(control.clone());
         handle.0.set_visible(false);
         drop(handle);
-        assert_eq!(control.take(), Some((None, Some(false))));
+        assert_eq!(control.take(), Some((None, Some(false), false)));
         assert_eq!(control.take(), None);
 
         let parked = Arc::new(QueueControl::new());
@@ -934,6 +1386,73 @@ mod tests {
         let worker = thread::spawn(move || parked.take());
         drop(handle);
         assert_eq!(worker.join().unwrap(), None);
+    }
+
+    #[test]
+    fn downloads_slot_wakes_waiters_when_unavailable_and_records_pending_updates() {
+        let slot = Arc::new(DownloadsSlot::new(false));
+        slot.set_wifi_only(true);
+        slot.set_background_supported(true);
+        slot.set_background_observer(Arc::new(|_| {}));
+
+        let waiter_slot = slot.clone();
+        let waiter = thread::spawn(move || waiter_slot.wait());
+        slot.mark_unavailable();
+        assert!(waiter.join().unwrap().is_none());
+        assert!(slot.wait().is_none());
+    }
+
+    #[test]
+    fn downloads_finish_drains_late_control_and_ready_suspend_skips_control_queue()
+    -> Result<(), RequestError> {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let dir = IsolatedProcessGuard::new().map_err(|_| failure())?;
+        set_roots(dir.files(), dir.cache()).map_err(|_| failure())?;
+        let prefs = app_core::network::NetworkPrefs::default();
+        let app = Application::new(
+            adapter::connect(
+                &prefs,
+                Cache::open_or_memory(0),
+                adapter::MediaBudget::Compact,
+            ),
+            storage::Repositories,
+            MobileWebDav,
+            LocalFiles,
+        );
+        let handle = DownloadsHandle::new(app.clone(), false);
+        handle.set_visible(false);
+        handle.suspend_background();
+        assert!(handle.control.0.has_pending());
+
+        let injected = Arc::new(AtomicBool::new(false));
+        let emit_count = Arc::new(AtomicUsize::new(0));
+        let control_for_obs = handle.control.0.clone();
+        let injected_flag = injected.clone();
+        let emits = emit_count.clone();
+        handle.set_background_observer(Arc::new(move |_| {
+            emits.fetch_add(1, Ordering::Relaxed);
+            if !injected_flag.swap(true, Ordering::Relaxed) {
+                control_for_obs.set_network(NetworkState::new(NetworkKind::Wifi, false));
+                control_for_obs.set_visible(true);
+            }
+        }));
+
+        let opened = downloads::Downloads::open_in(app, dir.path().to_path_buf())?;
+        let ready = handle
+            .slot
+            .finish(opened, &handle.control.0)
+            .ok_or_else(failure)?;
+        assert!(injected.load(Ordering::Relaxed));
+        assert!(!handle.control.0.has_pending());
+        assert_eq!(handle.control.0.try_take(), None);
+        ready.set_paused(false)?;
+
+        let emits_before_suspend = emit_count.load(Ordering::Relaxed);
+        handle.suspend_background();
+        assert_eq!(handle.control.0.try_take(), None);
+        assert_eq!(emit_count.load(Ordering::Relaxed), emits_before_suspend + 1);
+        Ok(())
     }
 
     #[test]

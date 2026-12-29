@@ -240,7 +240,12 @@ impl DecodedSource for Lease {
             (&self.image, yuv.planes)
         };
         let capture_yuv = Yuv { planes: planes_kind, ..yuv };
-        capture_yuv.capture(image.capture_planes().ok_or("无效的视频平面")?, visible_rect, output)
+        let planes = image.capture_planes().ok_or("无效的视频平面")?;
+        if matches!(capture_yuv.color.transfer, Transfer::Pq | Transfer::Hlg) {
+            super::super::color::capture_hdr_yuv(capture_yuv, planes, visible_rect, output)
+        } else {
+            capture_yuv.capture(planes, visible_rect, output)
+        }
     }
 }
 

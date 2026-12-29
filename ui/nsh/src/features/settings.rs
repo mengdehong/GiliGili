@@ -79,13 +79,49 @@ fn settings_card(content: impl IntoElement + 'static) -> View {
 
 type Group = (&'static str, &'static [Setting]);
 
+const FILTERS: Group = (
+    "过滤与屏蔽",
+    &[
+        Setting::Comment(Control::Weight),
+        Setting::Comment(Control::Merge),
+        Setting::Comment(Control::Subjects),
+        Setting::Rules,
+        Setting::More(Detail::Cloud),
+    ],
+);
+const TYPES: Group = (
+    "弹幕类型",
+    &[
+        Setting::Comment(Control::Scroll),
+        Setting::Comment(Control::Top),
+        Setting::Comment(Control::Bottom),
+        Setting::Comment(Control::Colored),
+        Setting::Comment(Control::Advanced),
+    ],
+);
+const CAPTION_STYLE: Group = (
+    "样式与预览",
+    &[
+        Setting::CaptionScale,
+        Setting::FullscreenScale,
+        Setting::CaptionOpacity,
+        Setting::Typography,
+        Setting::CaptionWeight,
+        Setting::CaptionOutline,
+        Setting::CaptionSide,
+        Setting::CaptionInset,
+    ],
+);
+
 impl Category {
     #[cfg(test)]
-    const PHONE: [Self; 5] = [
+    const PHONE: [Self; 7] = [
         Self::Playback,
         Self::Appearance,
-        Self::Danmaku,
-        Self::Subtitles,
+        Self::Detail(Detail::Danmaku),
+        Self::Detail(Detail::Captions),
+        Self::Detail(Detail::Player),
+        Self::Detail(Detail::Skipping),
         Self::System,
     ];
 
@@ -106,6 +142,20 @@ impl Category {
         use Setting::*;
         match self {
             Self::Detail(page) => page.groups(),
+            Self::Playback if experience == Experience::Phone => &[
+                ("播放", &[Autoplay, Muted, EndBehavior, Rate, Hold, Skip]),
+                ("画质与音质", &[SuperResolution, AudioQualityChoice]),
+                (
+                    "弹幕与字幕",
+                    &[
+                        Comment(Control::Enabled),
+                        More(Detail::Danmaku),
+                        SubtitlePolicy,
+                        More(Detail::Captions),
+                    ],
+                ),
+                ("其他", &[More(Detail::Skipping), More(Detail::Player)]),
+            ],
             Self::Playback => {
                 const QUALITY: Group = (
                     "画质与音质",
@@ -190,42 +240,12 @@ impl Category {
                         More(Detail::Motion),
                     ],
                 ),
-                (
-                    "过滤与屏蔽",
-                    &[
-                        Comment(Control::Weight),
-                        Comment(Control::Merge),
-                        Comment(Control::Subjects),
-                        Rules,
-                        More(Detail::Cloud),
-                    ],
-                ),
-                (
-                    "弹幕类型",
-                    &[
-                        Comment(Control::Scroll),
-                        Comment(Control::Top),
-                        Comment(Control::Bottom),
-                        Comment(Control::Colored),
-                        Comment(Control::Advanced),
-                    ],
-                ),
+                FILTERS,
+                TYPES,
             ],
             Self::Subtitles => &[
                 ("字幕策略", &[SubtitlePolicy, CaptionPosition, DragCaptions]),
-                (
-                    "样式与预览",
-                    &[
-                        CaptionScale,
-                        FullscreenScale,
-                        CaptionOpacity,
-                        Typography,
-                        CaptionWeight,
-                        CaptionOutline,
-                        CaptionSide,
-                        CaptionInset,
-                    ],
-                ),
+                CAPTION_STYLE,
             ],
             Self::System => &[
                 ("网络与下载", &[Proxy, WifiOnlyDownload]),
@@ -422,7 +442,7 @@ struct Editor {
     yes: Signal<bool>,
     search: search::Search,
     offset: Stored<Points>,
-    origin: Stored<Option<(Category, Points)>>,
+    origins: Stored<Vec<(Category, Points)>>,
     restore: Task,
     text: TextEdit,
     rates: Signal<Vec<u16>>,
@@ -468,7 +488,7 @@ fn editor(shell: Shell, browser: Option<Browser>) -> Editor {
         yes: signal(false),
         search: search::Search::new(),
         offset: stored(px(0.)),
-        origin: stored(None),
+        origins: stored(Vec::new()),
         restore: Task::new(),
         text: TextEdit::new(),
         rates: signal(Vec::new()),
@@ -599,8 +619,15 @@ pub(super) fn page_for(
     close: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
     let editor = editor(shell, browser);
+    let viewing_page = |category| match category {
+        Category::Danmaku if shell.family == UiFamily::Phone => Category::Detail(Detail::Danmaku),
+        Category::Subtitles if shell.family == UiFamily::Phone => {
+            Category::Detail(Detail::Captions)
+        }
+        _ => category,
+    };
     if browser.is_none() {
-        editor.select(Category::Danmaku);
+        editor.select(viewing_page(Category::Danmaku));
     } else if shell.policy_untracked().is_tablet() && shell.secure_storage {
         editor.select(Category::Accounts);
     }
@@ -616,8 +643,8 @@ pub(super) fn page_for(
             "settings-account" if shell.secure_storage => Some(Category::Accounts),
             "settings-appearance" => Some(Category::Appearance),
             "settings-playback" => Some(Category::Playback),
-            "settings-danmaku" => Some(Category::Danmaku),
-            "settings-subtitles" => Some(Category::Subtitles),
+            "settings-danmaku" => Some(viewing_page(Category::Danmaku)),
+            "settings-subtitles" => Some(viewing_page(Category::Subtitles)),
             "settings-content" => Some(Category::Content),
             "settings-system" => Some(Category::System),
             "settings-keys" if shell.supports_shortcuts() => Some(Category::System),
@@ -1041,8 +1068,12 @@ impl Editor {
             return self.tablet_accounts_view();
         }
         match cat {
-            Category::Detail(Detail::Typeface) => content = content.child(self.preview(false)),
-            Category::Subtitles => content = content.child(self.preview(true)),
+            Category::Detail(Detail::Typeface | Detail::Danmaku) => {
+                content = content.child(self.preview(false))
+            }
+            Category::Subtitles | Category::Detail(Detail::Captions) => {
+                content = content.child(self.preview(true))
+            }
             Category::Detail(Detail::Diagnostics) => content = content.child(self.diagnostics()),
             Category::Detail(Detail::WebDav) if self.shell.tv => {
                 content = content.child(self.tv_synced_summary())
@@ -1072,7 +1103,11 @@ impl Editor {
         let focused = move || self.focused(FocusArea::Item(setting));
         let anchor = element_ref();
         self.anchors.with(|refs| refs.insert(setting.id(), anchor));
-        let title = setting.title();
+        let title = match setting {
+            Setting::Hold if self.shell.family == UiFamily::Phone => "长按倍速",
+            Setting::Skip if self.shell.family == UiFamily::Phone => "快进快退",
+            _ => setting.title(),
+        };
         let (unavailable, note) = self.setting_help(setting, input);
         let press = move || {
             self.shell.note_touch_input();
@@ -1526,10 +1561,15 @@ impl Editor {
                 if self.rail.key("back", false) {
                     return;
                 }
-                if let Category::Detail(detail) = self.category.get_untracked() {
-                    self.leave_detail(detail);
-                } else {
-                    close();
+                match self.category.get_untracked() {
+                    Category::Detail(Detail::Danmaku)
+                        if !self.rail.has_browser()
+                            && self.origins.with(|stack| stack.is_empty()) =>
+                    {
+                        close()
+                    }
+                    Category::Detail(detail) => self.leave_detail(detail),
+                    _ => close(),
                 }
             }
         }
@@ -1652,7 +1692,7 @@ impl Editor {
             }
             Setting::FavoriteFolder => return self.open_folders(),
             Setting::More(Detail::Badges) if self.shell.policy_untracked().is_tablet() => return,
-            Setting::More(detail) => return self.select(Category::Detail(detail)),
+            Setting::More(detail) => return self.open_detail(detail),
             Setting::Order(group) => return self.open_order(group),
             Setting::Width(side) => return self.open_width(side),
             Setting::CardWidth(_)
@@ -1858,10 +1898,15 @@ impl Editor {
                         .shell
                         .preferences
                         .with_untracked(|p| setting.field_for(p, self.shell.tv).count());
+                    let customize =
+                        self.shell.family == UiFamily::Phone && setting == Setting::Rate;
                     let selected = self.choice.get_untracked();
                     match key {
+                        "ok" if customize && selected == count => self.activate(Setting::Rates),
                         "up" | "left" => self.choice.set(selected.saturating_sub(1)),
-                        "down" | "right" => self.choice.set((selected + 1).min(count - 1)),
+                        "down" | "right" => self
+                            .choice
+                            .set((selected + 1).min(count - 1 + usize::from(customize))),
                         "ok" => self.choose_option(setting, selected),
                         _ => {}
                     }
@@ -1958,7 +2003,24 @@ impl Editor {
                     dismiss,
                 );
             }
-            let header = choice_header(ctx, setting.title(), dismiss);
+            let header = choice_header(ctx, setting.title(), dismiss).when(
+                self.shell.family == UiFamily::Phone,
+                |header| {
+                    header.child(
+                        kit::controls::button(
+                            ctx,
+                            None,
+                            Setting::Rates.title(),
+                            kit::controls::ButtonVariant::Ghost,
+                            move || self.shell.keys.get() && self.choice.get() == count,
+                            || false,
+                            move || !self.busy.get(),
+                            move || self.activate(Setting::Rates),
+                        )
+                        .test_id(Setting::Rates.id()),
+                    )
+                },
+            );
             return choice_panel(
                 ctx,
                 "settings-picker",

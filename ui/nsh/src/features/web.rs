@@ -342,9 +342,7 @@ impl WebOverlay {
                 return;
             }
             if auth == AuthMode::MainAccount
-                && let Ok(session) = client
-                    .read(app_core::network::Priority::Interactive, main_session)
-                    .await
+                && let Ok(session) = client.read_local(main_session).await
             {
                 if self.generation.get() != id {
                     return;
@@ -561,7 +559,7 @@ impl WebOverlay {
                     }))
                     .child(self.error_overlay(ctx, page.initial_url.clone(), on_error.clone()))
                     .child(self.blocked_banner(ctx, on_error.clone()))
-                    .child(self.toast_pill());
+                    .child(self.toast_pill(ctx));
 
                 let container = view()
                     .test_id("web-overlay")
@@ -906,7 +904,7 @@ impl WebOverlay {
             }))
     }
 
-    fn toast_pill(self) -> View {
+    fn toast_pill(self, ctx: Memo<crate::policy::UiContext>) -> View {
         view()
             .absolute()
             .left(px(16.))
@@ -915,17 +913,9 @@ impl WebOverlay {
             .items_center()
             .pointer_events(PointerEvents::None)
             .child(dynamic(move || {
-                let message = self.toast.get()?;
-                Some(
-                    view()
-                        .px(px(14.))
-                        .py(px(8.))
-                        .rounded(px(tokens::radius::MD))
-                        .bg(RAISED)
-                        .border_1()
-                        .border_color(tokens::BORDER)
-                        .child(text(message).text_size(px(13.)).text_color(PRIMARY)),
-                )
+                self.toast
+                    .get()
+                    .map(|message| ui_nsh_widgets::status::toast(ctx, message))
             }))
     }
 

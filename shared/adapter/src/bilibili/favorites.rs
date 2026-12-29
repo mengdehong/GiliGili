@@ -1,9 +1,11 @@
 mod categories;
 
 use std::{
+    collections::HashSet,
     num::NonZeroU64,
     path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use chrono::DateTime;
@@ -15,8 +17,10 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{
-    API, Api, Envelope, Flag, Origin, RequestError, SITE, WEB_ORIGIN, cover_url, http_error, image_url,
+    API, Api, Envelope, Flag, Origin, PagedBatch, RequestError, SITE, WEB_ORIGIN, cache,
+    collect_pages_parallel, cover_url, http_error, image_url,
     links::{Bvid, LinkTarget, VideoId, VideoLink},
+    network::HttpError,
     signing::sign_app_query,
     video::VideoAccount,
 };
@@ -80,6 +84,41 @@ impl Api {
         self.web_post(endpoint, account.cookie, csrf, signed, [])
     }
 
+    fn fetch_favorite_subscription_ids(
+        &self,
+        owner: NonZeroU64,
+        cookie: &HeaderValue,
+    ) -> Result<Arc<HashSet<SubscriptionId>>, RequestError> {
+        const CONCURRENCY: usize = 6;
+        let ids = collect_pages_parallel(CONCURRENCY, PAGE_SIZE, |page| {
+            let data: FolderList = self
+                .get_envelope(
+                    "/x/v3/fav/folder/collected/list",
+                    SITE,
+                    [
+                        ("up_mid", owner.to_string()),
+                        ("pn", page.to_string()),
+                        ("ps", PAGE_SIZE.to_string()),
+                        ("platform", "web".into()),
+                    ],
+                    Some(cookie),
+                )?
+                .into_data()?;
+            let entries = data.list.unwrap_or_default();
+            let raw_empty = entries.is_empty();
+            let items = entries
+                .into_iter()
+                .filter_map(|folder| folder.subscription().map(|subscription| subscription.id))
+                .collect();
+            Ok(PagedBatch {
+                items,
+                has_more: data.has_more && !raw_empty,
+                total: data.count,
+            })
+        })?;
+        Ok(Arc::new(ids.into_iter().collect()))
+    }
+
     pub(super) fn favorite_json(
         &self,
         endpoint: &str,
@@ -108,6 +147,7 @@ fn joined<T: ToString>(items: &[T]) -> String {
 
 #[derive(Deserialize)]
 struct FolderList {
+    count: Option<u64>,
     list: Option<Vec<WireFolder>>,
     #[serde(default)]
     has_more: bool,
@@ -360,16 +400,14 @@ impl Favorites for Api {
         account: &VideoAccount<'_>,
         target: SubscriptionId,
     ) -> Result<bool, RequestError> {
-        for page in 1_u64.. {
-            let result = self.favorite_subscriptions(account.mid, page, account.cookie)?;
-            if result.items.iter().any(|item| item.id == target) {
-                return Ok(true);
-            }
-            if !result.has_more {
-                break;
-            }
+        if app_core::network::ReadContext::current().cancelled() {
+            return Err(http_error(HttpError::Cancelled));
         }
-        Ok(false)
+        let key = (account.mid, cache::credential(Some(account.cookie)));
+        let ids = self.favorite_subscriptions.get(key, Instant::now, || {
+            self.fetch_favorite_subscription_ids(account.mid, account.cookie)
+        })?;
+        Ok(ids.contains(&target))
     }
 
     fn favorite_page(
@@ -638,7 +676,11 @@ impl Favorites for Api {
             }
             Transfer::Move => "/x/v3/fav/resource/move",
         };
-        self.web_post(endpoint, account.cookie, account.csrf()?, fields, [])
+        let result = self.web_post(endpoint, account.cookie, account.csrf()?, fields, []);
+        let digest = cache::credential(Some(account.cookie));
+        self.favorite_subscriptions
+            .invalidate(|(mid, cookie)| *mid != account.mid && *cookie != digest);
+        result
     }
 
     fn set_favorite_subscription(
@@ -666,7 +708,11 @@ impl Favorites for Api {
                 }
             }
         };
-        self.web_post(endpoint, account.cookie, account.csrf()?, fields, [])
+        let result = self.web_post(endpoint, account.cookie, account.csrf()?, fields, []);
+        let digest = cache::credential(Some(account.cookie));
+        self.favorite_subscriptions
+            .invalidate(|(mid, cookie)| *mid != account.mid && *cookie != digest);
+        result
     }
 
     fn share_favorite_folder(

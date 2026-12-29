@@ -1,5 +1,7 @@
 use chrono::{DateTime, Local, Utc};
 
+const REENTRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub mod favorites_view;
 pub mod library_view;
 pub mod space_account_view;

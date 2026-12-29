@@ -57,19 +57,20 @@ impl Browser {
                 .map(crate::kit::transition::changes_when(
                     ctx,
                     move || route.get(),
-                    |old, new| match (old, new) {
-                        (Browse::Search(a), Browse::Search(b)) => {
-                            let delta = filters::slide(a, b);
-                            (delta != 0.).then_some(delta)
+                    |old, new| {
+                        if let Some(delta) = subpage_slide(old, new) {
+                            return Some(delta);
                         }
-                        (Browse::Creator(a), Browse::Creator(b))
-                            if a.mine == b.mine && a.at.uid == b.at.uid =>
-                        {
-                            None
+                        match (old, new) {
+                            (Browse::Creator(a), Browse::Creator(b))
+                                if a.mine == b.mine && a.at.uid == b.at.uid =>
+                            {
+                                None
+                            }
+                            (_, Browse::Creator(_)) => Some(12.),
+                            (Browse::Creator(_), _) => Some(-10.),
+                            _ => None,
                         }
-                        (_, Browse::Creator(_)) => Some(12.),
-                        (Browse::Creator(_), _) => Some(-10.),
-                        _ => None,
                     },
                 ))
                 .flex_1()

@@ -54,6 +54,7 @@ pub(super) struct Resources {
     pub(super) positions: HashMap<ResourceId, usize>,
     pub(super) next: Append,
     overlap_until: Option<NonZeroU64>,
+    pending: Option<Box<FavoritePage>>,
 }
 
 impl Resources {
@@ -119,6 +120,7 @@ impl Resources {
     }
 
     fn rebuild_positions(&mut self) {
+        self.pending = None;
         self.rows = Default::default();
         self.positions.clear();
         for (index, item) in self.items.iter().enumerate() {
@@ -299,6 +301,32 @@ impl Source {
 }
 
 impl FavoritesView {
+    fn install_folder_head(&mut self, page: FavoritePage) {
+        let next = Append::after(
+            NonZeroU64::MIN,
+            !page.complete && page.has_more && !page.items.is_empty(),
+            false,
+        );
+        let mut resources = Resources { next, ..Default::default() };
+        resources.extend(page.items);
+        self.details = CollectionDetails { info: page.info, ..Default::default() };
+        self.data = super::PageState::ready(Page::Resources(resources));
+    }
+
+    pub(super) fn apply_pending_folder(&mut self) {
+        if self.scroll.offset().y == gpui_kit::Pixels::ZERO
+            && self.batch_selection.is_none()
+            && self.panel.is_none()
+            && self.work.is_none()
+            && self.pending_removals.is_empty()
+            && self.pending_undos.is_empty()
+            && let Some(Page::Resources(resources)) = self.data.page_mut()
+            && let Some(page) = resources.pending.take()
+        {
+            self.install_folder_head(*page);
+        }
+    }
+
     pub(super) fn load_folder_head(
         &mut self,
         id: NonZeroU64,
@@ -309,7 +337,8 @@ impl FavoritesView {
     ) {
         let api = ui_core::services::application(cx);
         let revision = self.revision;
-        self.content_revision = api.favorites_revision();
+        let content_revision = api.favorites_revision();
+        self.content_revision = content_revision;
         let reader = identity.clone();
         let task = cx.spawn(async move |view, cx| {
             let result = cx
@@ -325,10 +354,8 @@ impl FavoritesView {
                 }
                 view.data.cancel_refresh();
                 if background
-                    && (view.batch_selection.is_some()
-                        || view.panel.is_some()
-                        || view.work.is_some()
-                        || view.scroll.offset().y != gpui_kit::Pixels::ZERO)
+                    && (view.content_revision != content_revision
+                        || ui_core::services::application(cx).favorites_revision() != content_revision)
                 {
                     cx.notify();
                     return;
@@ -344,15 +371,12 @@ impl FavoritesView {
                                     .set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(offset)));
                             }
                         }
-                        let next = Append::after(
-                            NonZeroU64::MIN,
-                            !page.complete && page.has_more && !page.items.is_empty(),
-                            false,
-                        );
-                        let mut resources = Resources { next, ..Default::default() };
-                        resources.extend(page.items);
-                        view.details = CollectionDetails { info: page.info, ..Default::default() };
-                        view.data = super::PageState::ready(Page::Resources(resources));
+                        if background && let Some(Page::Resources(resources)) = view.data.page_mut() {
+                            resources.pending = Some(Box::new(page));
+                            view.apply_pending_folder();
+                        } else {
+                            view.install_folder_head(page);
+                        }
                         if stale {
                             view.load_folder_head(id, identity, LoadMode::Refresh, true, cx);
                         }
@@ -378,7 +402,7 @@ impl FavoritesView {
     }
 
     pub(super) fn append(&mut self, number: NonZeroU64, cx: &mut Context<Self>) {
-        if self.panel.is_some() || self.busy() || self.refresh_account(cx) {
+        if self.panel.is_some() || self.busy() || self.data.is_refreshing() || self.refresh_account(cx) {
             return;
         }
         let source = self.source();
@@ -389,7 +413,6 @@ impl FavoritesView {
             return;
         }
         let api = ui_core::services::application(cx);
-        self.data.cancel_refresh();
         let uid = self.uid;
         let revision = self.revision;
         let task = cx.spawn(async move |view, cx| {
@@ -477,6 +500,17 @@ mod tests {
         assert!(snapshots::favorite_page(uid, uid).read(&store).into_value().is_none());
         snapshot.remove(&store);
         assert!(snapshot.read(&store).into_value().is_none());
+    }
+
+    #[test]
+    fn removing_a_favorite_discards_an_older_pending_refresh() {
+        let mut resources = Resources::default();
+        resources.extend(response(1, 40, true).items);
+        resources.pending = Some(Box::new(response(1, 20, true)));
+        let id = ResourceId::video(NonZeroU64::MIN);
+        resources.remove(&[id], false);
+        assert!(resources.pending.is_none());
+        assert!(!resources.positions.contains_key(&id));
     }
 
     #[test]

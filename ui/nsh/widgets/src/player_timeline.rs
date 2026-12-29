@@ -97,19 +97,21 @@ pub fn heat_strip(picture: ImageSrc, offset: f32, height: f32) -> impl IntoEleme
         .pointer_events(PointerEvents::None)
 }
 
-pub fn preview_card(picture: impl IntoElement, caption: impl IntoElement) -> View {
+pub fn preview_card(tv: bool, picture: impl IntoElement, caption: Text) -> View {
     view()
         .max_w(relative(0.78))
         .items_center()
-        .p(px(5.))
         .gap(px(4.))
-        .rounded(px(tokens::radius::MD))
-        .bg(rgb(tokens::player::SCRIM).opacity(tokens::player::TV_DRAWER_ALPHA))
-        .border_1()
-        .border_color(tokens::hairline)
+        .when(tv, |v| {
+            v.p(px(5.))
+                .rounded(px(tokens::radius::MD))
+                .bg(rgb(tokens::player::SCRIM).opacity(tokens::player::TV_DRAWER_ALPHA))
+                .border_1()
+                .border_color(tokens::hairline)
+        })
         .pointer_events(PointerEvents::None)
         .child(picture)
-        .child(caption)
+        .child(caption.when(!tv, tokens::overlay_text))
 }
 
 #[derive(Clone, Copy, PartialEq)]

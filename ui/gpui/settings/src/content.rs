@@ -1,17 +1,74 @@
-use gpui_kit::{AnyElement, Context, Div, Stateful, div, prelude::*, rems};
+use gpui_kit::{
+    AnyElement, Context, Div, FontWeight, Rems, SharedString, Stateful,
+    component::searchable_list::SearchableListItem, div, prelude::*, relative,
+};
 use crate::{
-    Card, SettingsView, SettingsDetail, SettingsEvent, Settings, FeedSettings, choice, dynamics,
-    controls::{toggle_chip, toggle_group},
+    Card, SettingsView, SettingsDetail, SettingsEvent, Settings, FeedSettings, dynamics,
+    controls::{multi_select, toggle_segment},
     ui::{
-        Palette,
-        settings::{Entry, detail_entry, section, SECTION_GAP, SettingRow, RowLayout, hint},
+        self, Palette,
+        settings::{
+            Entry, detail_entry, section, SECTION_GAP, SettingRow, SettingsChoice, RowLayout, hint,
+        },
     },
 };
 
 pub(super) const DISPLAY: &str = "显示评论区";
 pub(super) const INFO: &str = "评论信息";
 pub(super) const FOLD: &str = "评论折叠";
+const FIELD_GAP: f32 = 12.;
+const WIDTH: f32 = 320.;
+pub(super) const CONTROL_WIDTH: Rems = ui::rem(WIDTH);
+pub(super) const HALF_WIDTH: Rems = ui::rem((WIDTH - FIELD_GAP) / 2.);
+const LINE_PRESETS: [u16; 3] = [3, 6, 10];
+const DEPTH_PRESETS: [u16; 3] = [1, 2, 3];
 const USERS: &str = "用户黑名单";
+
+#[derive(Clone, PartialEq)]
+struct FoldChoice {
+    label: &'static str,
+    unit: &'static str,
+    value: u16,
+}
+
+impl SearchableListItem for FoldChoice {
+    type Value = u16;
+
+    fn title(&self) -> SharedString {
+        if self.value == 0 {
+            "不折叠".into()
+        } else {
+            format!("{} {}", self.value, self.unit).into()
+        }
+    }
+
+    fn value(&self) -> &u16 {
+        &self.value
+    }
+
+    fn display_title(&self) -> Option<AnyElement> {
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(ui::rem(12.))
+                .child(div().opacity(0.8).child(self.label))
+                .child(
+                    div()
+                        .font_features(ui::tabular_numbers())
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(self.title()),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+fn fold_values(presets: [u16; 3], current: u16) -> impl Iterator<Item = u16> {
+    let custom = (current != 0 && !presets.contains(&current)).then_some(current);
+    presets.into_iter().chain(custom).chain([0])
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Filter {
@@ -109,7 +166,9 @@ pub(super) fn matches(card: Card, title: &str, query: &str) -> bool {
         (Card::Comments, "快速收藏") => &["默认收藏夹"],
         (Card::Comments, DISPLAY) => &["显示视频评论区", "显示番剧评论区"],
         (Card::Comments, INFO) => &["ip 属地", "ip属地", "大会员", "用户等级", "up 主点赞", "up主点赞"],
-        (Card::Comments, FOLD) => &["长评论折叠行数", "评论线程折叠深度", "回复", "楼中楼"],
+        (Card::Comments, FOLD) => {
+            &["长评论折叠行数", "评论线程折叠深度", "回复折叠层数", "楼中楼", "不折叠"]
+        }
         (Card::Filters, USERS) => &[
             "屏蔽与黑名单",
             "本地搜索黑名单",
@@ -148,64 +207,72 @@ pub(super) fn matches(card: Card, title: &str, query: &str) -> bool {
 impl SettingsView {
     pub(super) fn comment_choices(&self, palette: Palette, cx: &Context<Self>) -> [Div; 2] {
         let prefs = &self.settings.comments;
-        let chip = |title: &'static str, label, enabled: bool, field: fn(&mut Settings) -> &mut bool| {
-            toggle_chip(title, label, title, enabled, palette).on_click(cx.listener(
-                move |view, _, window, cx| view.edit_settings(window, cx, |s| *field(s) = !enabled),
-            ))
+        let segment = |title: &'static str, label, enabled, field: fn(&mut Settings) -> &mut bool| {
+            toggle_segment(title, label, title, enabled, palette, cx)
+                .flex_1()
+                .px(ui::rem(2.))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.edit_settings(window, cx, |s| {
+                        let value = field(s);
+                        *value = !*value;
+                    });
+                }))
         };
-        let sections = toggle_group()
-            .child(chip("显示视频评论区", "视频", prefs.show_video, |s| {
+        let sections = [
+            segment("显示视频评论区", "视频", prefs.show_video, |s| {
                 &mut s.comments.show_video
-            }))
-            .child(chip("显示番剧评论区", "番剧", prefs.show_bangumi, |s| {
+            }),
+            segment("显示番剧评论区", "番剧", prefs.show_bangumi, |s| {
                 &mut s.comments.show_bangumi
-            }));
-        let info = toggle_group()
-            .child(chip("显示评论 IP 属地", "IP 属地", prefs.show_ip_location, |s| {
+            }),
+        ];
+        let info = [
+            segment("显示评论 IP 属地", "IP 属地", prefs.show_ip_location, |s| {
                 &mut s.comments.show_ip_location
-            }))
-            .child(chip("显示大会员", "大会员", prefs.show_vip, |s| {
-                &mut s.comments.show_vip
-            }))
-            .child(chip("显示用户等级", "用户等级", prefs.show_level, |s| {
+            }),
+            segment("显示大会员", "大会员", prefs.show_vip, |s| &mut s.comments.show_vip),
+            segment("显示用户等级", "用户等级", prefs.show_level, |s| {
                 &mut s.comments.show_level
-            }))
-            .child(chip("显示 UP 主点赞", "UP 主点赞", prefs.show_author_liked, |s| {
+            }),
+            segment("显示 UP 主点赞", "UP 主点赞", prefs.show_author_liked, |s| {
                 &mut s.comments.show_author_liked
-            }));
-        [sections, info]
+            }),
+        ];
+        [
+            multi_select(sections, cx).w(HALF_WIDTH),
+            multi_select(info, cx).w(CONTROL_WIDTH),
+        ]
     }
 
     pub(super) fn comment_folding(&self, cx: &Context<Self>) -> Div {
         let picker = |label: &'static str,
                       unit: &'static str,
+                      presets,
                       current,
                       field: fn(&mut Settings) -> &mut u16| {
-            let value = |n| {
-                if n == 0 {
-                    "不折叠".into()
-                } else {
-                    format!("{n} {unit}")
-                }
-            };
-            div().flex().items_center().gap_2().child(hint(label, cx)).child(
-                choice(
+            let option = |value| FoldChoice { label, unit, value };
+            div().flex_1().min_w_0().child(
+                SettingsChoice::new(
                     label,
                     label,
-                    (0..=30).map(|n| (n, value(n))),
-                    (current, value(current)),
+                    fold_values(presets, current).map(option),
+                    (current, option(current).title()),
                     move |view, next, window, cx| view.edit_settings(window, cx, |s| *field(s) = next),
                     cx,
                 )
-                .dropdown(rems(6.)),
+                .dropdown(relative(1.)),
             )
         };
-        toggle_group()
-            .gap_3()
-            .child(picker("长评论", "行", self.settings.comments.fold_lines, |s| {
+        let prefs = &self.settings.comments;
+        div()
+            .flex()
+            .w(CONTROL_WIDTH)
+            .max_w_full()
+            .gap(ui::rem(FIELD_GAP))
+            .child(picker("长评论", "行", LINE_PRESETS, prefs.fold_lines, |s| {
                 &mut s.comments.fold_lines
             }))
-            .child(picker("回复", "层", self.settings.comments.fold_depth, |s| {
+            .child(picker("回复", "层", DEPTH_PRESETS, prefs.fold_depth, |s| {
                 &mut s.comments.fold_depth
             }))
     }
@@ -395,6 +462,16 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folding_choices_keep_saved_values_without_duplicating_presets() {
+        let saved = Settings::default().comments;
+        assert_eq!(fold_values(LINE_PRESETS, saved.fold_lines).collect::<Vec<_>>(), [3, 6, 10, 0]);
+        assert_eq!(fold_values(DEPTH_PRESETS, saved.fold_depth).collect::<Vec<_>>(), [1, 2, 3, 0]);
+        assert_eq!(fold_values(LINE_PRESETS, 0).collect::<Vec<_>>(), [3, 6, 10, 0]);
+        assert_eq!(fold_values(LINE_PRESETS, 7).collect::<Vec<_>>(), [3, 6, 10, 7, 0]);
+        assert_eq!(fold_values(DEPTH_PRESETS, 30).collect::<Vec<_>>(), [1, 2, 3, 30, 0]);
+    }
 
     #[test]
     fn summaries_reflect_saved_rules_and_scopes() {

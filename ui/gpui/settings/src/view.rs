@@ -201,6 +201,7 @@ pub struct SettingsView {
     pub(crate) cloud_privacy: Entity<crate::privacy::CloudPrivacy>,
     pub(crate) message_settings: Entity<MessageSettings>,
     pub(crate) custom_density: bool,
+    pub(super) subpages_open: bool,
     pub(crate) wallpaper: crate::appearance::WallpaperEditor,
     pub(crate) theme_editor: Option<crate::appearance::ThemeEditor>,
     pub(crate) shortcut_editor: ShortcutEditor,
@@ -330,6 +331,7 @@ impl SettingsView {
             account_view,
             message_settings,
             custom_density: false,
+            subpages_open: false,
             toolbar_height,
             danmaku_scroll_speed,
             wallpaper: crate::appearance::WallpaperEditor::new(

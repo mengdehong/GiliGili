@@ -427,10 +427,7 @@ pub fn search_input(input: &Entity<InputState>, cx: &App) -> Input {
 }
 
 pub fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str) -> Button {
-    Button::new(id)
-        .ghost()
-        .small()
-        .icon(icon)
+    super::icons::motion::button(Button::new(id).ghost().small(), icon)
         .tooltip(label)
         .accessibility_label(label)
 }

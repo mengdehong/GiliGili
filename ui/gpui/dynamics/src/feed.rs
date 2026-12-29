@@ -1,6 +1,6 @@
 use ui_core::network::{Priority, ReadExecutor};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::VecDeque,
     num::NonZeroU64,
     time::{Duration, Instant},
 };
@@ -97,14 +97,15 @@ impl Feed {
         }
         let (page, fetch) = mode.plan(|| snapshots::followed_authors(owner).read(store));
         let fetch = fetch && (mode == LoadMode::Refresh || page.is_some() || !self.followed.loaded);
-        let hydrated =
-            !self.followed.loaded && page.is_some_and(|page| self.replace_followed_head(page));
-        (hydrated, fetch)
+        let hydrated = !self.followed.loaded
+            && page.is_some_and(|mut page| {
+                ui_core::dynamics::merge_followed(&mut page.items, &[]);
+                self.replace_followed_head(page)
+            });
+        (hydrated, fetch || hydrated)
     }
 
-    pub(super) fn replace_followed_head(&mut self, mut page: Page<FollowedAuthor>) -> bool {
-        let mut seen = HashSet::new();
-        page.items.retain(|author| seen.insert(author.person.id));
+    pub(super) fn replace_followed_head(&mut self, page: Page<FollowedAuthor>) -> bool {
         if self.followed_head.as_ref() == Some(&page) {
             return false;
         }
@@ -138,8 +139,8 @@ impl Feed {
         };
         self.followed_sizes.take();
         let rows = &mut self.followed.rows;
-        let mut ids: HashSet<_> = rows.iter().map(|author| author.person.id).collect();
-        rows.extend(items.into_iter().filter(|author| ids.insert(author.person.id)));
+        rows.extend(items);
+        ui_core::dynamics::merge_followed(rows, &[]);
     }
 
     pub(super) fn set_owner(&mut self, owner: Option<NonZeroU64>) {
@@ -626,7 +627,8 @@ mod tests {
         let fresh = Snapshots::default();
         snapshots::followed_authors(uid).write(&fresh, &first);
         let mut feed = Feed::new(FeedTab::All, Some(uid));
-        assert_eq!(feed.begin_followed(LoadMode::Open, &fresh), (true, false));
+        assert_eq!(feed.begin_followed(LoadMode::Open, &fresh), (true, true));
+        assert_eq!(feed.begin_followed(LoadMode::Open, &fresh), (false, false));
         assert_eq!(feed.followed.rows, first.items);
         assert_eq!(feed.followed.next, first.next);
         assert_eq!(feed.begin_followed(LoadMode::Refresh, &fresh), (false, true));
@@ -638,8 +640,13 @@ mod tests {
         assert!(feed.select_followed_author(Some(first.items[0].person.id)));
         feed.receive_followed(Ok(Page { items: vec![followed_author(4)], next: None }), Some("next"));
         assert!(!feed.replace_followed_head(first));
-        assert_eq!(feed.followed.rows.len(), 2);
-        assert!(!feed.followed.rows[0].has_update);
+        assert_eq!(
+            feed.followed.rows,
+            [
+                followed_author(4),
+                FollowedAuthor { has_update: false, ..followed_author(3) }
+            ]
+        );
         assert!(feed.followed.next.is_none());
 
         feed.set_owner(NonZeroU64::new(2));
@@ -683,7 +690,7 @@ mod tests {
         );
         assert_eq!(
             feed.followed.rows,
-            [FollowedAuthor { has_update: false, ..first }, other, appended]
+            [other, appended, FollowedAuthor { has_update: false, ..first }]
         );
         assert_eq!(feed.followed.next, None);
 
@@ -707,6 +714,7 @@ mod tests {
                 avatar: None,
             },
             has_update: true,
+            room: None,
         }
     }
 
@@ -1270,7 +1278,7 @@ mod tests {
         assert!(!allows_post(&prefs, &blocked, &reshare));
         blocked.platform = Default::default();
         assert!(allows_post(&prefs, &blocked, &reshare));
-        blocked.local.insert(id);
+        blocked.local = ui_core::feed::LocalBlocks::from_uids(std::collections::HashSet::from([id]));
         assert!(!allows_post(&prefs, &blocked, &reshare));
     }
 

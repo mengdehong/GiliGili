@@ -102,14 +102,11 @@ impl Reaction {
         }
     }
 
-    fn icon(self, selected: bool) -> &'static str {
-        match (self, selected) {
-            (Self::Like, false) => "thumbs-up",
-            (Self::Like, true) => "thumbs-up-solid",
-            (Self::Coin, false) => "coin-single",
-            (Self::Coin, true) => "coin-single-solid",
-            (Self::Favorite, false) => "star",
-            (Self::Favorite, true) => "star-fill",
+    fn selected_icon(self) -> &'static str {
+        match self {
+            Self::Like => "thumbs-up-solid",
+            Self::Coin => "coin-single-solid",
+            Self::Favorite => "star-fill",
         }
     }
 
@@ -666,8 +663,7 @@ impl DetailView {
         let tense = visual.charging.map_or(0., |frame| frame.tense);
         let icon = self.shortcut_hints.icon(
             shortcut,
-            video_icon(reaction.icon(visual.selected), ICON_SIZE)
-                .transform(visual.effect.transform(reaction, tense)),
+            visual.effect.artwork(reaction, visual.selected, tense),
             ICON_SIZE,
             cx,
         );

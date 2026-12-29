@@ -7,7 +7,7 @@ use std::{
 use app_core::{
     Application, RequestError, VideoDetail,
     accounts::{AccountReader, AccountScope, AccountSelection, Identity, Purpose},
-    history::{LocalWatch, PlaybackHistory, ResumePoint, WatchPoint, WatchProgress},
+    history::{LocalWatch, PlaybackRecord, ResumePoint, WatchPoint, WatchProgress},
     list::{HistoryKey, HistoryKeys, ListPage},
 };
 
@@ -180,54 +180,60 @@ pub fn save_progress(
     }
     let video = &detail.video;
     let selected = video.part(Some(part)).map_err(RequestError::Unavailable)?;
-    let history = app.history().map_err(storage_error)?;
-    expected.recording.check()?;
-    require_identity(accounts.as_ref(), expected.identity)?;
-    history.save_metadata(video, part).map_err(storage_error)?;
-    if let Some(entry) = detail
+    let season = detail
         .series()
         .and_then(|series| series.info.entry(series.selected))
-    {
-        history
-            .save_season_entry(&video.bvid, selected.cid, entry)
-            .map_err(storage_error)?;
-    }
-    expected.recording.check()?;
-    if review {
-        let progress = if completed {
-            WatchProgress::Completed
-        } else {
-            WatchProgress::At(position)
-        };
-        return history
-            .save_review(
-                expected.identity,
-                &video.bvid,
-                LocalWatch {
+        .map(|entry| (selected.cid, entry));
+    let progress = if completed {
+        WatchProgress::Completed
+    } else {
+        WatchProgress::At(position)
+    };
+    let record = if review {
+        PlaybackRecord::Review {
+            identity: expected.identity,
+            watch: LocalWatch {
+                part,
+                point: WatchPoint {
+                    cid: selected.cid,
+                    progress,
+                },
+            },
+        }
+    } else {
+        match expected.identity {
+            Identity::Guest if completed => PlaybackRecord::GuestCompletion {
+                cid: selected.cid,
+                part,
+            },
+            Identity::Guest => PlaybackRecord::GuestResume(ResumePoint {
+                cid: selected.cid,
+                part,
+                position,
+            }),
+            Identity::Saved(uid) => PlaybackRecord::AccountResume {
+                uid,
+                watch: LocalWatch {
                     part,
                     point: WatchPoint {
                         cid: selected.cid,
                         progress,
                     },
                 },
-            )
-            .map_err(storage_error);
-    }
-    save(
-        history.as_ref(),
-        expected.identity,
-        &video.bvid,
-        ResumePoint {
-            cid: selected.cid,
-            part,
-            position,
-        },
-        completed,
-    )
+            },
+        }
+    };
+    expected.recording.check()?;
+    require_identity(accounts.as_ref(), expected.identity)?;
+    app.with_history(|history| {
+        history.save_progress(&video.bvid, Some((video, part)), season, record)
+    })
+    .map_err(storage_error)
 }
 
+#[cfg(test)]
 fn save(
-    history: &dyn PlaybackHistory,
+    history: &dyn app_core::history::PlaybackHistory,
     identity: Identity,
     bvid: &app_core::links::Bvid,
     point: ResumePoint,
@@ -420,6 +426,7 @@ mod tests {
     use super::*;
     use app_core::{
         accounts::{Account, Buvid, Cookies, LoginMethod, Session},
+        history::PlaybackHistory,
         links::{Bvid, LinkTarget},
     };
 

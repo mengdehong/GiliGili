@@ -33,6 +33,8 @@ impl Hit {
 
     fn matches(self, query: &str, input: InputMode, keyboard_navigation: bool, tv: bool) -> bool {
         let aliases = match self.setting {
+            Setting::More(Detail::Player) => "播放引擎 画质 硬解 缓冲 音量 音画同步 系统媒体控制",
+            Setting::More(Detail::Skipping) => "片头 片尾 空降助手 SponsorBlock",
             Setting::More(Detail::Interaction) => "音量 音画同步",
             Setting::More(Detail::Motion) => "滚动速度 时长 轨道",
             Setting::More(Detail::WebDav) => "云备份 备份与恢复",
@@ -185,7 +187,11 @@ impl Editor {
                 continue;
             }
             for &(group, settings) in page.groups(ctx.experience) {
-                for &setting in settings {
+                for setting in settings.iter().copied().flat_map(|setting| {
+                    let rates =
+                        (ctx.is_phone() && setting == Setting::Rate).then_some(Setting::Rates);
+                    std::iter::once(setting).chain(rates)
+                }) {
                     if !matches!(setting, Setting::Message(_)) && !self.available(page, setting) {
                         continue;
                     }
@@ -267,6 +273,11 @@ impl Editor {
             self.typography.set(true);
         }
         self.select(hit.page);
+        if hit.setting == Setting::Rates && self.shell.family == UiFamily::Phone {
+            self.focus_item(Setting::Rate);
+            self.edit_text(Setting::Rates);
+            return;
+        }
         self.focus_item(hit.setting);
         self.search.reveal.start(async move {
             next_frame().await;

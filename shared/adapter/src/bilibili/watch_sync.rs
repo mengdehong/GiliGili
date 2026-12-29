@@ -36,12 +36,17 @@ impl WatchRemote for Api {
         cookie: &HeaderValue,
     ) -> Result<Option<WatchPoint>, RequestError> {
         let referer = format!("{SITE}video/{bvid}/");
-        let request = self
-            .signed_player_request(bvid, cid, &referer, Some(cookie))?
-            .timeout(WATCH_READ_TIMEOUT);
-        let info: WireWatchPoint =
-            self.read_envelope(request.call().map_err(http_error)?)?.into_data()?;
-        info.into_point(uid, cid)
+        let info = self.cached_play_info(bvid, cid, &referer, Some(cookie), Some(WATCH_READ_TIMEOUT))?;
+        let login_mid = info
+            .login_mid
+            .ok_or_else(|| RequestError::InvalidResponse("哔哩哔哩返回的播放进度不完整。".into()))?;
+        WireWatchPoint {
+            cid: info.cid,
+            login_mid,
+            last_play_cid: info.last_play_cid,
+            last_play_time: info.last_play_time,
+        }
+        .into_point(uid, cid)
     }
 
     fn read_season_progress(
@@ -79,16 +84,18 @@ impl WatchRemote for Api {
             }
             None => ("/x/v2/history/report", report_fields(report).into(), Default::default()),
         };
-        self.web_post_envelope_with_timeout::<serde::de::IgnoredAny>(
-            endpoint,
-            cookie,
-            csrf,
-            fields,
-            query,
-            Some(WATCH_REPORT_TIMEOUT),
-        )?
-        .checked()
-        .map(|_| ())
+        let result = self
+            .web_post_envelope_with_timeout::<serde::de::IgnoredAny>(
+                endpoint,
+                cookie,
+                csrf,
+                fields,
+                query,
+                Some(WATCH_REPORT_TIMEOUT),
+            )
+            .and_then(|envelope| envelope.checked().map(|_| ()));
+        self.play_infos.invalidate(|key| key.bvid() != &report.bvid);
+        result
     }
 }
 

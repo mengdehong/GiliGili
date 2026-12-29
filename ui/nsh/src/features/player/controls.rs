@@ -81,6 +81,41 @@ impl Player {
         })
     }
 
+    pub(super) fn touch_prompt(self) -> View {
+        view()
+            .absolute()
+            .role(AccessibilityRole::Button)
+            .min_h(px(tokens::MIN_TOUCH_TARGET))
+            .justify_center()
+            .rounded(px(tokens::radius::XS))
+            .hover(|s| {
+                s.bg(rgb(tokens::player::SCRIM).opacity(tokens::player::COVER_ICON_BG_ALPHA))
+            })
+            .active(|s| s.opacity(0.72))
+            .bottom(move || {
+                let inset = if self.is_fullscreen() {
+                    self.shell.ui_ctx.get().playback_hud_insets().bottom
+                } else {
+                    0.
+                };
+                if self.chrome.is_visible() {
+                    px(self
+                        .controls_height
+                        .get()
+                        .max(2. * tokens::MIN_TOUCH_TARGET + inset))
+                } else {
+                    px(inset + tokens::space::SM)
+                }
+            })
+            .pt(move || {
+                px(if self.chrome.is_visible() {
+                    tokens::space::LG
+                } else {
+                    0.
+                })
+            })
+    }
+
     pub(super) fn resume_button(self) -> impl IntoElement {
         let state = computed(move || {
             if self.surface.get() != PlayerSurface::None {
@@ -100,30 +135,55 @@ impl Player {
         dynamic(move || {
             let time = state.get()?;
             let tv = self.shell.tv;
-            let size = if tv { 18. } else { 14. };
-            let button = view()
-                .absolute()
-                .bg(tokens::player::floating_btn_bg())
-                .px(px(tokens::space::MD))
-                .py(px(10.))
-                .role(AccessibilityRole::Button);
-            let fallback = if tv { 134. } else { 76. };
+            let ctx = self.shell.ui_ctx.get();
+            let full = self.is_fullscreen();
+            let size = if tv {
+                18.
+            } else {
+                TypeScale::for_distance(ctx.distance).label
+            };
+            let button = if tv {
+                view()
+                    .absolute()
+                    .role(AccessibilityRole::Button)
+                    .bg(tokens::player::floating_btn_bg())
+                    .px(px(tokens::space::MD))
+                    .py(px(10.))
+                    .bottom(move || {
+                        let height = self.controls_height.get();
+                        px(if time.is_some() && height > 0. {
+                            height + tokens::space::SM
+                        } else {
+                            134.
+                        })
+                    })
+            } else {
+                self.touch_prompt()
+            }
+            .left(px(if tv && time.is_none() {
+                tokens::space::LG
+            } else if full {
+                ctx.playback_hud_insets().left
+            } else {
+                tokens::space::MD
+            }));
             let Some(time) = time else {
                 return Some(
                     button
-                        .left(px(16.))
-                        .bottom(px(fallback))
                         .rounded(px(tokens::radius::SM))
                         .label("播放下一季")
                         .test_id("play-next-season")
                         .on_press(move || self.step(Move::Next))
-                        .child(label("播放下一季", size, tokens::player::INK)),
+                        .child(
+                            label("播放下一季", size, tokens::player::INK)
+                                .when(!tv, tokens::overlay_text),
+                        ),
                 );
             };
             if self.shell.in_pip.get() || self.is_locked() || self.scrub.get().is_some() {
                 return None;
             }
-            let action = if tv && self.is_fullscreen() {
+            let action = if tv && full {
                 "按左键从头播放"
             } else {
                 "从头播放"
@@ -134,30 +194,26 @@ impl Player {
                     .label("从头播放")
                     .on_press(move || self.restart_resume())
                     .rounded(px(tokens::radius::XS))
-                    .left(move || {
-                        px(if self.is_fullscreen() {
-                            self.shell.ui_ctx.get().playback_hud_insets().left
-                        } else {
-                            tokens::space::MD
-                        })
-                    })
-                    .bottom(move || {
-                        let height = self.controls_height.get();
-                        px(if height > 0. {
-                            height + tokens::space::SM
-                        } else {
-                            fallback
-                        })
-                    })
                     .flex_row()
                     .items_center()
-                    .gap(px(tokens::space::MD))
                     .min_h(px(tokens::MIN_TOUCH_TARGET))
-                    .child(label(
-                        format!("续播至 {}", clock(time)),
-                        size,
-                        tokens::player::MUTED,
-                    ))
+                    .gap(px(if tv {
+                        tokens::space::MD
+                    } else {
+                        tokens::space::SM
+                    }))
+                    .child(
+                        label(
+                            format!("续播至 {}", clock(time)),
+                            size,
+                            if tv {
+                                tokens::player::MUTED
+                            } else {
+                                tokens::player::INK
+                            },
+                        )
+                        .when(!tv, tokens::overlay_text),
+                    )
                     .child(
                         view()
                             .flex_row()
@@ -166,7 +222,10 @@ impl Player {
                             .child(icon(tokens::icons::RESTART, size, || {
                                 tokens::PLAYER_ACCENT.rgba()
                             }))
-                            .child(label(action, size, tokens::PLAYER_ACCENT)),
+                            .child(
+                                label(action, size, tokens::PLAYER_ACCENT)
+                                    .when(!tv, tokens::overlay_text),
+                            ),
                     ),
             )
         })
@@ -285,7 +344,7 @@ impl Player {
         }
     }
 
-    fn playback_time(self) -> View {
+    pub(super) fn playback_time(self) -> View {
         let ctx = self.shell.ui_ctx;
         let elapsed = computed(move || {
             self.scrub
@@ -370,9 +429,9 @@ impl Player {
         )
         .test_id(id)
     }
-    pub(super) fn transport_row(self, bar: Memo<Toolbar>) -> View {
+    pub(super) fn play_button(self) -> View {
         let playing = computed(move || self.is_playing());
-        let play = hud_action(
+        hud_action(
             self.shell.ui_ctx,
             move || HudAction::playback(playing.get()),
             move || self.hud_focused(Tool::Play),
@@ -389,14 +448,16 @@ impl Player {
         .on_long_press(move || {
             self.shell.note_touch_input();
             self.end_options();
-        });
+        })
+    }
 
+    pub(super) fn transport_row(self, bar: Memo<Toolbar>) -> View {
         view()
             .w_full()
             .flex_row()
             .items_center()
             .gap(px(if self.shell.tv { 4. } else { 0. }))
-            .child(play)
+            .child(self.play_button())
             .child(when(
                 move || bar.get().visible(Tool::Next),
                 move || self.action_icon(Tool::Next, NEXT, "播放下一个", "player-next"),
@@ -913,7 +974,7 @@ impl Player {
         Rail::playback(3.).view(move || self.played_fraction(), buffer)
     }
 
-    fn progress_bar(self) -> View {
+    pub(super) fn progress_bar(self) -> View {
         let inline = move || self.shell.policy().is_tablet() && !self.is_fullscreen();
         let bar = stored(1.0_f32);
         view()
@@ -939,7 +1000,10 @@ impl Player {
                             .absolute()
                             .left(move || relative(self.played_fraction()))
                             .opacity(move || {
-                                if inline() || self.scrub.with(Option::is_some) {
+                                if inline()
+                                    || self.portrait_fullscreen()
+                                    || self.scrub.with(Option::is_some)
+                                {
                                     1.
                                 } else {
                                     0_f32

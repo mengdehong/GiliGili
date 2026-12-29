@@ -598,8 +598,13 @@ impl LiveView {
 
     pub fn audio_meter(&self) -> Option<media_output::OutputGate> {
         let active = self.active()?;
-        (self.audio_only && !active.paused && active.status.phase == Phase::Playing)
-            .then(|| active.player.output_gate())
+        let gate = active.player.output_gate();
+        (self.audio_only
+            && !active.paused
+            && active.status.phase == Phase::Playing
+            && self.player_volume().level > 0
+            && !gate.muted())
+        .then_some(gate)
     }
 
     pub fn background_audio(&self) -> Option<BackgroundAudio> {

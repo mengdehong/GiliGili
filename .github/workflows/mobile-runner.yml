@@ -1,4 +1,4 @@
-name: Mobile CI runner
+name: Google Cloud Linux runner
 
 on:
   workflow_call:
@@ -20,21 +20,26 @@ jobs:
     permissions:
       id-token: write
     outputs:
-      runner: ${{ steps.ready.outputs.runner }}
+      runner: ${{ steps.check.outputs.runner || steps.ready.outputs.runner }}
     steps:
-      - id: check
+      - name: Check credit window and cloud runner
+        id: check
         env:
           CREDIT_UNTIL: ${{ vars.GCE_CI_CREDIT_UNTIL }}
           GH_TOKEN: ${{ secrets.CI_RUNNERS_READ_TOKEN }}
         run: |
           if [[ ! "$CREDIT_UNTIL" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ || ! $(date -u +%F) < "$CREDIT_UNTIL" ]]; then
-            echo "::notice::Cloud credit window closed. Using the usual mobile runner."
+            echo "::notice::Cloud credit window closed. Using the fallback runner."
             exit 0
           fi
-          if [[ -n "$GH_TOKEN" ]] && timeout 10 gh api "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" \
-            --jq '.runners[] | select(.name == "giligili-gce-mobile") | .status' | grep -Fx offline >/dev/null; then
-            echo "start=true" >> "$GITHUB_OUTPUT"
+          if [[ -z "$GH_TOKEN" ]] || ! state=$(timeout 10 gh api "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" \
+            --jq '.runners[] | select(.name == "giligili-gce-mobile" and .busy == false) | .status'); then
+            exit 0
           fi
+          case "$state" in
+            online) echo "runner=giligili-gce-mobile" >> "$GITHUB_OUTPUT" ;;
+            offline) echo "start=true" >> "$GITHUB_OUTPUT" ;;
+          esac
 
       - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77
         if: steps.check.outputs.start == 'true'
@@ -45,7 +50,7 @@ jobs:
           create_credentials_file: false
           export_environment_variables: false
 
-      - name: Start mobile runner and wait for registration
+      - name: Start cloud runner and wait for registration
         id: ready
         if: steps.auth.outcome == 'success'
         env:
@@ -54,7 +59,7 @@ jobs:
         run: |
           if ! curl -fsS --max-time 15 -X POST -H "Authorization: Bearer $CLOUD_TOKEN" \
             -o /dev/null https://compute.googleapis.com/compute/v1/projects/giligili-ci-qe8ak1n/zones/us-central1-a/instances/ci-mobile/start; then
-            echo "::notice::Cloud runner could not start. Using the usual mobile runner."
+            echo "::notice::Cloud runner could not start. Using the fallback runner."
             exit 0
           fi
           deadline=$((SECONDS+120))
@@ -66,4 +71,4 @@ jobs:
               exit 0
             fi
           done
-          echo "::notice::Cloud runner did not become ready. Using the usual mobile runner."
+          echo "::notice::Cloud runner did not become ready. Using the fallback runner."

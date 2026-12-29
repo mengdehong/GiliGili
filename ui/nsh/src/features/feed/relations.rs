@@ -24,11 +24,35 @@ enum GroupsLoad {
     Failed(String),
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum ObserveScope {
+    None,
+    Creator {
+        epoch: u64,
+        owner: NonZeroU64,
+        target: NonZeroU64,
+    },
+    Search {
+        epoch: u64,
+        owner: NonZeroU64,
+        query: mobile_client::search::Query,
+        revision: u64,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CreatorSync {
+    Needed,
+    Loading,
+    Ready,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Follows {
     values: Signal<BTreeSet<NonZeroU64>>,
     specials: Signal<BTreeSet<NonZeroU64>>,
     busy: Signal<Option<NonZeroU64>>,
+    refresh_token: Signal<u64>,
     request: Task,
     groups_owner: Stored<Option<NonZeroU64>>,
     groups: Signal<GroupsLoad>,
@@ -81,6 +105,7 @@ impl Follows {
             values: signal(Default::default()),
             specials: signal(Default::default()),
             busy: signal(None),
+            refresh_token: signal(0),
             request: Task::new(),
             groups_owner: stored(None),
             groups: signal_with(GroupsLoad::Idle, SignalEquals::Never),
@@ -98,6 +123,17 @@ impl Follows {
 
     pub(super) fn is_special(self, uid: NonZeroU64) -> bool {
         self.specials.with_untracked(|set| set.contains(&uid))
+    }
+
+    #[cfg(test)]
+    pub(super) fn seed_following(self, uid: NonZeroU64, following: bool) {
+        self.values.update(|set| {
+            if following {
+                set.insert(uid);
+            } else {
+                set.remove(&uid);
+            }
+        });
     }
 
     fn card_special(b: Browser, uid: NonZeroU64) -> Option<bool> {
@@ -175,6 +211,23 @@ impl Follows {
                 }
             },
         );
+    }
+
+    pub(in crate::features::feed) fn swipe_shelves(self, shelf: Shelf) -> Vec<Shelf> {
+        if self.selecting.get_untracked() {
+            return Vec::new();
+        }
+        if shelf.is_following() {
+            let mut shelves = vec![Shelf::Following];
+            if let GroupsLoad::Ready(groups) = self.groups.get_untracked() {
+                shelves.extend(groups.iter().map(|group| Shelf::FollowingGroup(group.id.0)));
+            }
+            return shelves;
+        }
+        if shelf.is_fans() {
+            return vec![Shelf::Fans, Shelf::MutualFans];
+        }
+        Vec::new()
     }
 
     pub(super) fn relation_route(route: &Browse) -> Option<(NonZeroU64, Shelf)> {
@@ -1061,80 +1114,142 @@ impl Follows {
         }
     }
 
+    pub(super) fn refresh_creator(self) {
+        self.refresh_token.update(|n| *n = n.wrapping_add(1));
+    }
+
     pub(super) fn observe(self, b: Browser) {
         let checked = stored(0usize);
-        let scope = stored(None);
+        let scope = stored(ObserveScope::None);
         let account = stored(None);
+        let creator_sync = stored(CreatorSync::Needed);
+        let detail_was_open = stored(false);
+        let last_refresh = stored(0u64);
         effect(move || {
             let epoch = b.shell.identity_epoch.get();
             if account.replace(Some(epoch)) != Some(epoch) {
                 self.busy.set(None);
             }
-            let route = b.route.get();
             let uid = b.main_uid();
-            let key = (
-                epoch,
-                uid,
-                route.clone(),
-                b.revision.get(),
-                b.detail.is_open(),
-            );
-            if scope.with(|old| old.as_ref() != Some(&key)) {
-                scope.replace(Some(key));
-                checked.replace(0);
-                self.values.set(Default::default());
-                self.specials.set(Default::default());
-            }
-            self.request.cancel();
-            let Some(owner) = uid else { return };
-            if self.busy.get().is_some() || b.detail.is_open() {
-                return;
-            }
-            if let Browse::Creator(q) = &route
-                && !q.mine
-                && q.at.uid != owner
-            {
-                let target = q.at.uid;
-                b.shell.load(
-                    self.request,
-                    Priority::Background,
-                    move |app| creator::relationship(app, owner, target),
-                    move |result| {
-                        if let Ok(rel) = result {
-                            self.values.update(|known| {
-                                if rel.follows() {
-                                    known.insert(target);
-                                } else {
-                                    known.remove(&target);
-                                }
-                            });
-                            self.specials.update(|known| {
-                                if rel.special {
-                                    known.insert(target);
-                                } else {
-                                    known.remove(&target);
-                                }
-                            });
-                        }
-                    },
-                );
-                return;
-            }
-            let end = if matches!(route, Browse::Search(_)) {
-                b.count.get()
-            } else {
-                0
-            };
-            let targets: Vec<NonZeroU64> = match route {
-                Browse::Search(q)
+            let route = b.route.get();
+            let detail_open = b.detail.is_open();
+            let refresh_gen = self.refresh_token.get();
+            let next_scope = match (uid, &route) {
+                (Some(owner), Browse::Creator(q)) if !q.mine && q.at.uid != owner => {
+                    ObserveScope::Creator {
+                        epoch,
+                        owner,
+                        target: q.at.uid,
+                    }
+                }
+                (Some(owner), Browse::Search(q))
                     if b.shell.policy_untracked().is_tablet()
                         && matches!(
                             q.category,
                             app_core::search::Category::User | app_core::search::Category::All
                         ) =>
                 {
-                    b.rows.with(|r| {
-                        let start = checked.get().min(end);
+                    ObserveScope::Search {
+                        epoch,
+                        owner,
+                        query: q.clone(),
+                        revision: b.revision.get(),
+                    }
+                }
+                _ => ObserveScope::None,
+            };
+            let scope_changed = scope.with(|old| *old != next_scope);
+            if scope_changed {
+                scope.replace(next_scope.clone());
+                checked.replace(0);
+                creator_sync.replace(CreatorSync::Needed);
+                self.request.cancel();
+                self.values.set(Default::default());
+                self.specials.set(Default::default());
+            }
+            let was_detail_open = detail_was_open.replace(detail_open);
+            let refreshed = last_refresh.replace(refresh_gen) != refresh_gen;
+            if detail_open {
+                self.request.cancel();
+                if creator_sync.get() == CreatorSync::Loading {
+                    creator_sync.replace(CreatorSync::Needed);
+                }
+                return;
+            }
+            if !scope_changed && (was_detail_open || refreshed) {
+                match next_scope {
+                    ObserveScope::Creator { .. } => {
+                        creator_sync.replace(CreatorSync::Needed);
+                    }
+                    ObserveScope::Search { .. } if was_detail_open => {
+                        checked.replace(0);
+                    }
+                    _ => {}
+                }
+            }
+            if self.busy.get().is_some() {
+                self.request.cancel();
+                if creator_sync.get() == CreatorSync::Loading {
+                    creator_sync.replace(CreatorSync::Needed);
+                }
+                return;
+            }
+            match next_scope {
+                ObserveScope::None => {}
+                ObserveScope::Creator { owner, target, .. } => {
+                    if creator_sync.get() != CreatorSync::Needed {
+                        return;
+                    }
+                    creator_sync.replace(CreatorSync::Loading);
+                    let expected = next_scope.clone();
+                    b.shell.load(
+                        self.request,
+                        Priority::Background,
+                        move |app| creator::relationship(app, owner, target),
+                        move |result| {
+                            if scope.with(|current| *current != expected) {
+                                return;
+                            }
+                            match result {
+                                Ok(rel) => {
+                                    creator_sync.replace(CreatorSync::Ready);
+                                    let follows = rel.follows();
+                                    if self.values.with_untracked(|known| known.contains(&target))
+                                        != follows
+                                    {
+                                        self.values.update(|known| {
+                                            if follows {
+                                                known.insert(target);
+                                            } else {
+                                                known.remove(&target);
+                                            }
+                                        });
+                                    }
+                                    if self
+                                        .specials
+                                        .with_untracked(|known| known.contains(&target))
+                                        != rel.special
+                                    {
+                                        self.specials.update(|known| {
+                                            if rel.special {
+                                                known.insert(target);
+                                            } else {
+                                                known.remove(&target);
+                                            }
+                                        });
+                                    }
+                                }
+                                Err(_) => {
+                                    creator_sync.replace(CreatorSync::Needed);
+                                }
+                            }
+                        },
+                    );
+                }
+                ObserveScope::Search { owner, .. } => {
+                    let end = b.count.get();
+                    let start = checked.get().min(end);
+                    let targets: Vec<NonZeroU64> = b.rows.with(|r| {
                         r.items
                             .iter()
                             .skip(start)
@@ -1144,30 +1259,43 @@ impl Follows {
                                 _ => None,
                             })
                             .collect()
-                    })
+                    });
+                    if targets.is_empty() {
+                        return;
+                    }
+                    let expected = next_scope.clone();
+                    let checked_targets = targets.clone();
+                    self.request.cancel();
+                    b.shell.load(
+                        self.request,
+                        Priority::Background,
+                        move |app| {
+                            let client = app.space_client()?;
+                            if client.uid() != Some(owner) {
+                                return Err(RequestError::PermissionDenied);
+                            }
+                            client.followed_users(owner, &targets)
+                        },
+                        move |r| {
+                            if scope.with(|current| *current != expected) {
+                                return;
+                            }
+                            if let Ok(values) = r {
+                                checked.replace(end);
+                                self.values.update(|known| {
+                                    for id in &checked_targets {
+                                        if values.contains(id) {
+                                            known.insert(*id);
+                                        } else {
+                                            known.remove(id);
+                                        }
+                                    }
+                                });
+                            }
+                        },
+                    );
                 }
-                _ => return,
-            };
-            if targets.is_empty() {
-                return;
             }
-            b.shell.load(
-                self.request,
-                Priority::Background,
-                move |app| {
-                    let client = app.space_client()?;
-                    if client.uid() != Some(owner) {
-                        return Err(RequestError::PermissionDenied);
-                    }
-                    client.followed_users(owner, &targets)
-                },
-                move |r| {
-                    if let Ok(values) = r {
-                        checked.replace(end);
-                        self.values.update(|known| known.extend(values));
-                    }
-                },
-            );
         });
     }
 
@@ -1210,13 +1338,7 @@ impl Follows {
         ))
     }
 
-    pub(super) fn creator_button(
-        self,
-        b: Browser,
-        uid: NonZeroU64,
-        on_scrim: bool,
-        fill_width: bool,
-    ) -> View {
+    pub(super) fn creator_button(self, b: Browser, uid: NonZeroU64, on_scrim: bool) -> View {
         let width = move || px(ui_nsh_widgets::UserCard::follow_width(b.shell.ui_ctx.get()));
         let following = move || self.values.with(|values| values.contains(&uid));
         let busy = move || self.busy.get() == Some(uid);
@@ -1238,12 +1360,7 @@ impl Follows {
             };
             self.press_follow(b, uid, action);
         };
-        let host = if fill_width && !on_scrim {
-            view().flex_1().min_w_0()
-        } else {
-            view().flex_none()
-        };
-        host.child(when(
+        view().flex_none().child(when(
             move || b.main_uid() != Some(uid) && b.shell.secure_storage,
             move || {
                 if on_scrim {
@@ -1259,7 +1376,7 @@ impl Follows {
                     .w(width)
                     .test_id(&format!("follow-{uid}"))
                 } else {
-                    let button = ui_nsh_widgets::space::follow_button(
+                    ui_nsh_widgets::space::follow_button(
                         b.shell.ui_ctx,
                         caption,
                         following,
@@ -1267,12 +1384,9 @@ impl Follows {
                         move || enabled() && !busy(),
                         press,
                     )
-                    .test_id(&format!("follow-{uid}"));
-                    if fill_width {
-                        button.w_full().min_w(width)
-                    } else {
-                        button.flex_none().w(width)
-                    }
+                    .flex_none()
+                    .w(width)
+                    .test_id(&format!("follow-{uid}"))
                 }
             },
         ))
@@ -1316,7 +1430,7 @@ impl Follows {
                         }
                         b.following.clear();
                         if b.route.with_untracked(social::timeline) {
-                            b.following.load(b.shell, true);
+                            b.following.load(b, true);
                         }
                         b.notify(if status.following {
                             "已关注"

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use app_core::{
     links::LinkTarget,
     messages::{LikeActor, LikeCursor, NoticeCursor, NoticeKind, NoticeSubject, Notification},
@@ -15,6 +17,7 @@ use gpui_kit::{
     px, rgb,
 };
 
+use ui_core::message_settings::NoticeEmoteQueue;
 use ui_kit::ui;
 
 use super::{MessageEvent, MessagesView, Paged, Screen};
@@ -24,7 +27,7 @@ mod system;
 const NOTICE_WIDTH: f32 = 840.;
 
 struct Likes {
-    notice: Notification,
+    notice: Arc<Notification>,
     people: Paged<LikeActor, LikeCursor>,
 }
 
@@ -90,14 +93,25 @@ pub(super) struct Notices {
     pub(super) kind: NoticeKind,
     pub(super) entries: Paged<Notification, NoticeCursor>,
     likes: Option<Likes>,
+    emote_queue: NoticeEmoteQueue,
+    emote_request: Option<gpui_kit::Task<()>>,
+}
+
+impl Notices {
+    fn new(kind: NoticeKind) -> Self {
+        Self {
+            kind,
+            entries: Paged::default(),
+            likes: None,
+            emote_queue: NoticeEmoteQueue::default(),
+            emote_request: None,
+        }
+    }
 }
 
 impl MessagesView {
     pub(super) fn open_notices(&mut self, kind: NoticeKind, cx: &mut Context<Self>) {
-        self.change_screen(
-            Screen::Notices(Notices { kind, entries: Paged::default(), likes: None }),
-            cx,
-        );
+        self.change_screen(Screen::Notices(Notices::new(kind)), cx);
         self.load_notices(true, cx);
     }
 
@@ -116,24 +130,9 @@ impl MessagesView {
             return;
         };
         let kind = page.kind;
-        if kind != NoticeKind::System
-            && matches!(self.notice_emotes, super::Read::Idle | super::Read::Failed(_))
-        {
-            self.notice_emotes = super::Read::Loading {
-                _task: Self::fetch(
-                    cx,
-                    client.clone(),
-                    |client| client.emotes(),
-                    |view, result, cx| {
-                        view.notice_emotes = result
-                            .map(|emotes| {
-                                emotes.into_iter().map(|emote| (emote.token.clone(), emote)).collect()
-                            })
-                            .into();
-                        cx.notify();
-                    },
-                ),
-            };
+        if reset {
+            page.emote_request = None;
+            page.emote_queue = NoticeEmoteQueue::default();
         }
         page.entries.load(reset, |cursor| {
             Self::fetch(
@@ -155,11 +154,15 @@ impl MessagesView {
                                 if let Some(Err(error)) = ack {
                                     view.feedback = Some(error.to_string());
                                 }
+                                for notice in &entries.items {
+                                    page.emote_queue.push(notice);
+                                }
                                 (entries.items, entries.next)
                             }),
                             false,
                         );
                         if updated {
+                            view.load_notice_emotes(cx);
                             view.refresh_unread(cx);
                         }
                         cx.notify();
@@ -170,9 +173,35 @@ impl MessagesView {
         cx.notify();
     }
 
+    fn load_notice_emotes(&mut self, cx: &mut Context<Self>) {
+        let (Screen::Notices(page), Ok(Some(client))) =
+            (&mut self.screen, self.client.as_ref().cloned())
+        else {
+            return;
+        };
+        let Some(source) = page.emote_queue.start(&self.notice_emotes) else {
+            return;
+        };
+        page.emote_request = Some(Self::fetch(
+            cx,
+            client,
+            move |client| client.emotes(source),
+            move |view, result, cx| {
+                if let Screen::Notices(page) = &mut view.screen {
+                    page.emote_queue.finish();
+                    if let Ok(emotes) = result {
+                        view.notice_emotes.insert(source, emotes);
+                        cx.notify();
+                    }
+                    view.load_notice_emotes(cx);
+                }
+            },
+        ));
+    }
+
     fn open_likes(&mut self, notice: Notification, cx: &mut Context<Self>) {
         if let Screen::Notices(page) = &mut self.screen {
-            page.likes = Some(Likes { notice, people: Paged::default() });
+            page.likes = Some(Likes { notice: Arc::new(notice), people: Paged::default() });
             self.load_likes(true, cx);
         }
     }
@@ -281,17 +310,9 @@ impl MessagesView {
     }
 
     fn notice_message(&self, text: &str, mention: Option<&str>) -> AnyElement {
-        let empty = Default::default();
-        let emotes = match &self.notice_emotes {
-            super::Read::Ready(emotes) => emotes,
-            super::Read::Idle | super::Read::Loading { .. } | super::Read::Failed(_) => &empty,
-        };
         let tokens = mention.into_iter().map(|name| format!("@{name}")).collect();
-        ui_comments::inline::Message::new(text, emotes, ui::BASE_REM_SIZE).into_text(
-            tokens,
-            false,
-            self.palette,
-        )
+        ui_comments::inline::Message::new(text, self.notice_emotes.images(), ui::BASE_REM_SIZE)
+            .into_text(tokens, false, self.palette)
     }
 
     fn notice_quote(&self, quote: &str, yours: bool) -> Div {
@@ -639,17 +660,18 @@ mod tests {
             content: String::new(),
             subject: NoticeSubject::Video,
             quoted_reply: None,
+            comment: None,
             cover: None,
             system_segments: Vec::new(),
             target: None,
             timestamp: String::new(),
             system_cursor: None,
         };
-        let mut page = Notices { kind, entries: Paged::default(), likes: None };
+        let mut page = Notices::new(kind);
         let cursor = NoticeCursor { kind, owner, id: 1, time: None };
         page.entries.complete(Ok((vec![notice.clone()], Some(cursor))), false);
         page.entries.load(false, |_| Task::ready(()));
-        page.likes = Some(Likes { notice, people: Paged::default() });
+        page.likes = Some(Likes { notice: Arc::new(notice), people: Paged::default() });
         if let Some(likes) = &mut page.likes {
             likes.people.load(true, |_| Task::ready(()));
         }

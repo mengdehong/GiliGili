@@ -15,29 +15,6 @@ on:
         type: choice
         options: [auto, local, hosted]
         default: auto
-  workflow_call:
-    inputs:
-      reuse_linux_libmpv:
-        type: boolean
-        default: false
-      linux:
-        type: boolean
-        default: true
-      macos:
-        type: boolean
-        default: true
-      mobile:
-        type: boolean
-        default: true
-      runner:
-        type: string
-        default: auto
-      macos_runner:
-        type: string
-        default: ''
-    secrets:
-      CI_RUNNERS_READ_TOKEN:
-        required: false
 
 permissions:
   actions: read
@@ -52,12 +29,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      linux: ${{ steps.select.outputs.linux }}
-      macos: ${{ steps.select.outputs.macos }}
+      desktop: ${{ steps.select.outputs.desktop }}
       mobile: ${{ steps.select.outputs.mobile }}
-      macos_runner: ${{ inputs.macos_runner || steps.route.outputs.macos || 'macos-26' }}
-      linux_runner: ${{ steps.route.outputs.linux || 'ubuntu-24.04' }}
-      mobile_runner: ${{ steps.route.outputs.linux || 'ubuntu-24.04' }}
+      macos_runner: ${{ steps.route.outputs.macos || 'macos-26' }}
+      linux_runner: ${{ steps.route.outputs.linux }}
+      allow_cloud: ${{ steps.route.outcome == 'success' && (inputs.runner || 'auto') == 'auto' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -67,38 +43,23 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           SCOPE: ${{ inputs.scope || 'all' }}
-          IN_LINUX: ${{ inputs.linux }}
-          IN_MACOS: ${{ inputs.macos }}
-          IN_MOBILE: ${{ inputs.mobile }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ -n "$IN_LINUX" ]]; then
-            linux=$IN_LINUX
-            macos=$IN_MACOS
-            mobile=$IN_MOBILE
-          else
-            if [[ "$EVENT_NAME" == schedule ]]; then
-              passed=$(gh run list --workflow full-tests.yml --branch main --commit "$GITHUB_SHA" --limit 5 \
-                --json conclusion --jq 'any(.[]; .conclusion == "success")')
-              if [[ "$passed" == true ]]; then
-                echo "Full tests already passed for $GITHUB_SHA."
-                {
-                  echo "linux=false"
-                  echo "macos=false"
-                  echo "mobile=false"
-                } >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
+          if [[ "$EVENT_NAME" == schedule ]]; then
+            passed=$(gh run list --workflow full-tests.yml --branch main --commit "$GITHUB_SHA" --limit 5 \
+              --json conclusion --jq 'any(.[]; .conclusion == "success")')
+            if [[ "$passed" == true ]]; then
+              echo "Full tests already passed for $GITHUB_SHA."
+              exit 0
             fi
-            case "$SCOPE" in
-              desktop) linux=true; macos=true; mobile=false ;;
-              mobile) linux=false; macos=false; mobile=true ;;
-              *) linux=true; macos=true; mobile=true ;;
-            esac
           fi
+          case "$SCOPE" in
+            desktop) desktop=true; mobile=false ;;
+            mobile) desktop=false; mobile=true ;;
+            *) desktop=true; mobile=true ;;
+          esac
           {
-            echo "linux=$linux"
-            echo "macos=$macos"
+            echo "desktop=$desktop"
             echo "mobile=$mobile"
           } >> "$GITHUB_OUTPUT"
 
@@ -108,18 +69,44 @@ jobs:
         if: >-
           github.repository == 'mengdehong/GiliGili' && github.ref == 'refs/heads/main' &&
           (github.event_name == 'schedule' || (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner)) &&
-          inputs.runner != 'hosted'
+          inputs.runner != 'hosted' &&
+          (steps.select.outputs.desktop == 'true' || steps.select.outputs.mobile == 'true')
         env:
           MODE: ${{ inputs.runner || 'auto' }}
           GH_TOKEN: ${{ secrets.CI_RUNNERS_READ_TOKEN }}
         run: bash .github/select-runners
 
-  mobile-runner:
+  local_desktop:
     needs: plan
+    if: needs.plan.outputs.desktop == 'true' && needs.plan.outputs.linux_runner != ''
+    runs-on: ${{ needs.plan.outputs.linux_runner }}
+    timeout-minutes: 2
+    env:
+      RUNNER_LABEL: ${{ needs.plan.outputs.linux_runner }}
+    outputs: &desktop-capabilities
+      libmpv: ${{ steps.check.outputs.libmpv }}
+      playback: ${{ steps.check.outputs.playback }}
+    steps: &check-desktop
+      - id: check
+        run: |
+          if timeout 15 docker info >/dev/null; then
+            echo "libmpv=$RUNNER_LABEL" >> "$GITHUB_OUTPUT"
+          fi
+          for tool in xvfb-run xauth pulseaudio pactl ffmpeg import convert weston wayland-info; do
+            if ! type -P "$tool" >/dev/null; then
+              echo "::notice::$tool is missing on $RUNNER_LABEL. Trying the next playback runner."
+              exit 0
+            fi
+          done
+          echo "playback=$RUNNER_LABEL" >> "$GITHUB_OUTPUT"
+
+  linux_cloud:
+    needs: [plan, local_desktop]
     if: >-
-      inputs.mobile && needs.plan.outputs.mobile == 'true' && inputs.runner == 'auto' &&
-      github.repository == 'mengdehong/GiliGili' && github.ref == 'refs/heads/main' &&
-      github.event_name != 'pull_request'
+      !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.allow_cloud == 'true' &&
+      (needs.plan.outputs.linux_runner == '' ||
+       (needs.plan.outputs.desktop == 'true' &&
+        (needs.local_desktop.outputs.libmpv == '' || needs.local_desktop.outputs.playback == '')))
     permissions:
       id-token: write
     uses: ./.github/workflows/mobile-runner.yml
@@ -127,9 +114,9 @@ jobs:
       CI_RUNNERS_READ_TOKEN: ${{ secrets.CI_RUNNERS_READ_TOKEN }}
 
   mobile-full:
-    needs: [plan, mobile-runner]
+    needs: [plan, linux_cloud]
     if: "!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.mobile == 'true'"
-    runs-on: ${{ needs.mobile-runner.outputs.runner || needs.plan.outputs.mobile_runner }}
+    runs-on: ${{ needs.plan.outputs.linux_runner || needs.linux_cloud.outputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: '0'
@@ -238,19 +225,27 @@ jobs:
       - name: Run full mobile tests
         run: scripts/mobile/dev host-ci-full
 
+  cloud_desktop:
+    needs: [plan, linux_cloud]
+    if: "!cancelled() && needs.plan.outputs.desktop == 'true' && needs.linux_cloud.outputs.runner != ''"
+    runs-on: ${{ needs.linux_cloud.outputs.runner }}
+    timeout-minutes: 2
+    env:
+      RUNNER_LABEL: ${{ needs.linux_cloud.outputs.runner }}
+    outputs: *desktop-capabilities
+    steps: *check-desktop
+
   libmpv:
-    needs: plan
-    if: needs.plan.outputs.linux == 'true' && !inputs.reuse_linux_libmpv
+    needs: [plan, local_desktop, cloud_desktop]
+    if: "!cancelled() && needs.plan.result == 'success' && needs.plan.outputs.desktop == 'true'"
     uses: ./.github/workflows/linux-libmpv.yml
     with:
-      runner: ubuntu-24.04
+      runner: ${{ needs.local_desktop.outputs.libmpv || needs.cloud_desktop.outputs.libmpv || 'ubuntu-24.04' }}
 
   linux-playback:
-    needs: [plan, libmpv]
-    if: >-
-      !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.linux == 'true' &&
-      (inputs.reuse_linux_libmpv || needs.libmpv.result == 'success')
-    runs-on: ${{ needs.plan.outputs.linux_runner }}
+    needs: [local_desktop, cloud_desktop, libmpv]
+    if: "!cancelled() && needs.libmpv.result == 'success'"
+    runs-on: ${{ needs.local_desktop.outputs.playback || needs.cloud_desktop.outputs.playback || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       - *checkout
@@ -341,7 +336,7 @@ jobs:
 
   macos-playback:
     needs: plan
-    if: needs.plan.outputs.macos == 'true'
+    if: needs.plan.outputs.desktop == 'true'
     runs-on: ${{ needs.plan.outputs.macos_runner }}
     timeout-minutes: 90
     steps:

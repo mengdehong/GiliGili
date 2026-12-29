@@ -7,14 +7,16 @@ use crate::{
     kit::{
         InputContext,
         controls::{icon_button, switch_row},
-        sheet::{ListSheetMetrics, SheetPresentation, option_row, sheet_key},
+        sheet::{ListSheetMetrics, option_row, sheet_key},
     },
     policy::{UiContext, UiFamily},
     tokens::{self, ControlScale, TypeScale},
 };
 use nsh_core::prelude::*;
 use std::rc::Rc;
-use ui_nsh_widgets::sheet::{modal_backdrop, sheet_backdrop, sheet_surface};
+use ui_nsh_widgets::sheet::{
+    dialog_surface, modal_backdrop, modal_scrim, sheet_backdrop, sheet_surface,
+};
 
 mod filter;
 
@@ -255,8 +257,8 @@ pub(crate) fn choice_header(
         .gap(px(tokens::space::SM))
         .min_h(move || px(if ctx.get().is_tv() { 60. } else { 48. }))
         .px(px(tokens::space::MD))
-        .border_b_1()
-        .border_color(tokens::hairline)
+        .border_b(tokens::hairline_width)
+        .border_b_color(tokens::hairline)
         .child(icon_button(ctx, BACK, "返回", || false, || false, back))
         .child(
             text(title)
@@ -292,14 +294,11 @@ pub(crate) fn choice_panel(
                 let pad = policy.overscan_padding();
                 px(h.min((policy.viewport.height.0 - pad.top - pad.bottom - 24.).max(96.)))
             })
-            .bg(tokens::POPOVER)
-            .rounded(px(tokens::radius::SM))
-            .border_1()
-            .border_color(tokens::hairline_strong)
+            .map(dialog_surface)
             .overflow_hidden()
             .child(header)
             .child(view().flex_1().min_h_0().child(rows));
-        return modal_backdrop(rgb(tokens::player::SCRIM).opacity(0.52), dismiss)
+        return modal_backdrop(modal_scrim, dismiss)
             .test_id(id)
             .pt(move || px(ctx.get().overscan_padding().top))
             .pb(move || px(ctx.get().overscan_padding().bottom))
@@ -317,25 +316,11 @@ pub(crate) fn choice_panel(
         min_width: 260.,
     }
     .layout(ctx, count);
-    let bottom = move || layout.get().presentation == SheetPresentation::BottomSheet;
     let panel = sheet_surface(
         crate::kit::transition::panel(ctx),
         layout,
         tokens::radius::XL,
     )
-    .bg(move || {
-        if bottom() {
-            tokens::POPOVER
-                .rgba()
-                .opacity(tokens::player::SHEET_OPAQUE_ALPHA)
-        } else {
-            tokens::CHROME.rgba()
-        }
-    })
-    .border_l(move || px(if bottom() { 0. } else { 1. }))
-    .border_l_color(tokens::hairline)
-    .border_t(move || px(if bottom() { 1. } else { 0. }))
-    .border_t_color(tokens::hairline)
     .child(header)
     .child(view().flex_1().min_h_0().child(rows));
 
@@ -447,7 +432,7 @@ fn filter_dialog_inner(
     let auto_focus = ctx
         .get_untracked()
         .search_auto_focus(shell.fullscreen_input);
-    modal_backdrop(rgb(tokens::player::SCRIM).opacity(0.70), move || dismiss())
+    modal_backdrop(modal_scrim, move || dismiss())
         .pt(move || px(ctx.get().overscan_padding().top + tokens::space::MD))
         .pl(move || px(ctx.get().overscan_padding().left + tokens::space::SM))
         .pr(move || px(ctx.get().overscan_padding().right + tokens::space::SM))
@@ -457,16 +442,9 @@ fn filter_dialog_inner(
                 .map(crate::kit::transition::dialog(ctx))
                 .w_full()
                 .max_w(px(620.))
-                .bg(move || {
-                    tokens::POPOVER
-                        .rgba()
-                        .opacity(tokens::player::SHEET_OPAQUE_ALPHA)
-                })
-                .border_1()
-                .border_color(tokens::hairline)
+                .map(dialog_surface)
                 .p(px(tokens::space::SM))
                 .gap(px(tokens::space::SM))
-                .rounded(px(tokens::radius::XL))
                 .child(
                     view()
                         .flex_row()
@@ -481,52 +459,45 @@ fn filter_dialog_inner(
                             move || cancel(),
                         ))
                         .child(
-                            nsh_core::element::input()
-                                .element_ref(&field)
-                                .test_id(id)
-                                .auto_focus(auto_focus)
-                                .select_text_on_focus(true)
-                                // Android's decimal keyboard excludes the colon.
-                                .masked(matches!(prompt, Prompt::Credential(_, _, _, true)))
-                                .auto_correct(!exact)
-                                .auto_capitalize(if exact {
-                                    nsh_core::AutoCapitalize::None
+                            ui_nsh_widgets::controls::field_surface(
+                                nsh_core::element::input(),
+                                ctx,
+                                || false,
+                            )
+                            .element_ref(&field)
+                            .test_id(id)
+                            .auto_focus(auto_focus)
+                            .select_text_on_focus(true)
+                            // Android's decimal keyboard excludes the colon.
+                            .masked(matches!(prompt, Prompt::Credential(_, _, _, true)))
+                            .auto_correct(!exact)
+                            .auto_capitalize(if exact {
+                                nsh_core::AutoCapitalize::None
+                            } else {
+                                nsh_core::AutoCapitalize::Sentences
+                            })
+                            .max_length(limit)
+                            .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
+                            .text_color(tokens::INK)
+                            .placeholder(placeholder)
+                            .placeholder_color(Hsla::from(tokens::MUTED.rgba()))
+                            .value(move || query.get())
+                            .return_key_type(key)
+                            // Return to the dialog for validation when a
+                            // full-screen keyboard would hide the message.
+                            .submit_behavior(
+                                if shell.fullscreen_input
+                                    || matches!(prompt, Prompt::Search(_) | Prompt::Episode(_))
+                                {
+                                    nsh_core::SubmitBehavior::BlurAndSubmit
                                 } else {
-                                    nsh_core::AutoCapitalize::Sentences
-                                })
-                                .max_length(limit)
-                                .text_size(move || {
-                                    px(TypeScale::for_distance(ctx.get().distance).body)
-                                })
-                                .text_color(tokens::INK)
-                                .placeholder(placeholder)
-                                .placeholder_color(Hsla::from(tokens::MUTED.rgba()))
-                                .value(move || query.get())
-                                .return_key_type(key)
-                                // Return to the dialog for validation when a
-                                // full-screen keyboard would hide the message.
-                                .submit_behavior(
-                                    if shell.fullscreen_input
-                                        || matches!(prompt, Prompt::Search(_) | Prompt::Episode(_))
-                                    {
-                                        nsh_core::SubmitBehavior::BlurAndSubmit
-                                    } else {
-                                        nsh_core::SubmitBehavior::Submit
-                                    },
-                                )
-                                .on_change(move |s: &str| query.set(s.to_owned()))
-                                .on_submit(move |text: &str| on_submit(text))
-                                .h(
-                                    move || {
-                                        px(ControlScale::for_distance(ctx.get().distance).button)
-                                    },
-                                )
-                                .px(px(tokens::space::MD))
-                                .rounded(px(tokens::radius::SM))
-                                .border(move || px(1. / pixel_ratio().max(1.)))
-                                .border_color(tokens::BORDER)
-                                .flex_1()
-                                .bg(tokens::CHROME),
+                                    nsh_core::SubmitBehavior::Submit
+                                },
+                            )
+                            .on_change(move |s: &str| query.set(s.to_owned()))
+                            .on_submit(move |text: &str| on_submit(text))
+                            .h(move || px(ControlScale::for_distance(ctx.get().distance).button))
+                            .flex_1(),
                         )
                         .child(icon_button(
                             ctx,

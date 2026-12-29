@@ -118,8 +118,8 @@ fn phone_appearance_swatches_stack_and_fullscreen_caption_readout_fits_at_411dp(
     );
 
     ui.press("id:settings-viewing")?;
-    ui.wait_for("id:settings-cat-3")?;
-    ui.press("id:settings-cat-3")?;
+    ui.wait_for("id:settings-caption-style")?;
+    ui.press("id:settings-caption-style")?;
     ui.wait_for("id:settings-caption-fullscreen-scale")?;
 
     let fs_row = ui
@@ -161,6 +161,7 @@ fn phone_appearance_swatches_stack_and_fullscreen_caption_readout_fits_at_411dp(
         .bounds;
     assert!(bar.origin.x.0 >= 48.);
     assert!(bar.origin.x.0 + bar.size.width.0 <= 891. - 16.);
-    wait_selected(&mut ui, "id:settings-cat-3")?;
+    wait_selected(&mut ui, "id:settings-viewing")?;
+    ui.wait_for("id:caption-settings")?;
     Ok(())
 }

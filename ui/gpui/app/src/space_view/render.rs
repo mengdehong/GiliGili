@@ -497,7 +497,7 @@ impl SpaceView {
         } else {
             self.palette.player()
         };
-        let badge = |label: String, color| {
+        let badge = |label: &'static str, color| {
             div()
                 .flex_none()
                 .rounded_sm()
@@ -559,16 +559,9 @@ impl SpaceView {
                             .items_center()
                             .gap_2()
                             .child(name)
-                            .children(
-                                profile
-                                    .level
-                                    .map(|level| badge(format!("LV{level}"), palette.warning.ink)),
-                            )
+                            .children(profile.level.and_then(ui::level_badge))
                             .children(ui_account::membership_label(summary).map(|label| {
-                                badge(
-                                    label.to_owned(),
-                                    if palette.is_dark() { 0xff91b6 } else { 0xb62860 },
-                                )
+                                badge(label, if palette.is_dark() { 0xff91b6 } else { 0xb62860 })
                             }))
                             .children(
                                 profile

@@ -115,11 +115,22 @@ impl SettingsView {
                     .iter()
                     .map(|(host, result)| {
                         let status = match result {
-                            Ok(sample) => div().text_sm().child(format!(
-                                "{} ms · {:.1} MiB/s",
-                                sample.latency.as_millis(),
-                                sample.bytes_per_second as f64 / 1_048_576.
-                            )),
+                            Ok(sample) => div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .text_sm()
+                                .font_features(crate::ui::tabular_numbers())
+                                .child(
+                                    div()
+                                        .min_w(crate::ui::rem(76.))
+                                        .text_right()
+                                        .child(format!("{} ms", sample.latency.as_millis())),
+                                )
+                                .child(div().min_w(crate::ui::rem(104.)).text_right().child(format!(
+                                    "{:.1} MiB/s",
+                                    sample.bytes_per_second as f64 / 1_048_576.
+                                ))),
                             Err(error) => hint(error.to_string(), cx).text_color(cx.theme().danger),
                         };
                         SettingRow::new(host.clone(), status).render(cx)
