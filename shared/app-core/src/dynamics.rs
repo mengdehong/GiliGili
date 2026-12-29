@@ -96,11 +96,22 @@ pub enum Source {
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Segment {
     Text(String),
-    Emoji { token: String, url: Option<String> },
+    Emoji {
+        token: String,
+        url: Option<String>,
+        #[serde(default)]
+        size: crate::comments::EmoteSize,
+    },
     Mention(Person),
     Topic(Topic),
-    Link { label: String, url: Url },
-    Lottery { label: String, url: Option<Url> },
+    Link {
+        label: String,
+        url: Url,
+    },
+    Lottery {
+        label: String,
+        url: Option<Url>,
+    },
 }
 
 impl Segment {

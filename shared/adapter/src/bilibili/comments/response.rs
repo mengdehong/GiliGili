@@ -341,7 +341,10 @@ fn package_items(package: &Value, entries: &[Value]) -> Vec<EmoteChoice> {
                 EmoteChoice::Text(token.to_owned())
             } else {
                 let mut image = emote(entry, token)?;
-                if number(&entry["meta"]["size"]).is_none() {
+                if number(&entry["meta"]["size"])
+                    .or_else(|| number(&entry["size"]))
+                    .is_none()
+                {
                     image.size = emote_size(package);
                 }
                 EmoteChoice::Image(image)
@@ -371,13 +374,17 @@ fn content_emotes(content: &Value) -> BTreeMap<String, Emote> {
         .collect()
 }
 
-fn emote(value: &Value, token: &str) -> Option<Emote> {
+pub(in crate::bilibili) fn emote_sources(value: &Value) -> impl Iterator<Item = &str> {
+    ["webp_url", "gif_url", "url", "icon_url", "uri"]
+        .into_iter()
+        .filter_map(|key| text(&value[key]))
+}
+
+pub(in crate::bilibili) fn emote(value: &Value, token: &str) -> Option<Emote> {
     if token.trim().is_empty() {
         return None;
     }
-    let url = ["webp_url", "gif_url", "url", "icon_url"]
-        .into_iter()
-        .find_map(|key| asset(&value[key]))?;
+    let url = emote_sources(value).find_map(crate::bilibili::image_url)?.into();
     Some(Emote {
         token: token.into(),
         url,
@@ -392,8 +399,8 @@ fn emote(value: &Value, token: &str) -> Option<Emote> {
     })
 }
 
-fn emote_size(value: &Value) -> EmoteSize {
-    match number(&value["meta"]["size"]) {
+pub(in crate::bilibili) fn emote_size(value: &Value) -> EmoteSize {
+    match number(&value["meta"]["size"]).or_else(|| number(&value["size"])) {
         Some(2) => EmoteSize::Large,
         _ => EmoteSize::Small,
     }

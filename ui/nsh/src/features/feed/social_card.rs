@@ -502,7 +502,7 @@ fn model(post: &PostPreview, desktop: bool, show_more: bool, allow_web: bool) ->
                         Run::Emote {
                             source: source.clone(),
                             label: span.text.clone(),
-                            large: false,
+                            large: span.emoji_size == app_core::comments::EmoteSize::Large,
                         }
                     } else if let Some(action) = span.link.as_ref().and_then(|u| {
                         let search = match app_core::links::PageLink::from_url(u) {

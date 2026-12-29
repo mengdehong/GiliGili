@@ -38,7 +38,7 @@ pub(super) fn warm(url: &Arc<str>, cx: &mut App) {
     ImageCache::warm::<CoverImage>(&source(url), cx);
 }
 
-pub(super) fn load(url: &Arc<str>, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+pub fn load(url: &Arc<str>, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
     ImageCache::use_image::<CoverImage>(&source(url), window, cx).flatten()
 }
 

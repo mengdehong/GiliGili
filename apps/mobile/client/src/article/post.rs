@@ -58,7 +58,8 @@ fn push_segment(segment: Segment, topic: Option<&DynamicTopic>, spans: &mut Vec<
     let mut span = ArticleSpan::default();
     match segment {
         Segment::Text(_) => unreachable!(),
-        Segment::Emoji { token, url } => {
+        Segment::Emoji { token, url, size } => {
+            span.emoji_size = size;
             span.text = token;
             span.emoji = url;
         }
@@ -988,6 +989,37 @@ mod tests {
                 reference: 1
             }
         ));
+    }
+
+    #[test]
+    fn post_preview_and_document_keep_large_animated_emotes() {
+        use app_core::comments::EmoteSize;
+        let mut entry = post(9);
+        let url = "https://i0.hdslb.com/bfs/emote/large.gif";
+        entry.body = vec![Segment::Emoji {
+            token: "[测试_开心]".into(),
+            url: Some(format!("{url}@160w.webp")),
+            size: EmoteSize::Large,
+        }];
+        let card = social_card(entry, Identity::Guest);
+        let preview = &card.post.as_ref().unwrap().spans[0];
+        assert_eq!(preview.emoji.as_deref(), Some(url));
+        assert_eq!(preview.emoji_size, EmoteSize::Large);
+        let doc = card.document.as_ref().unwrap();
+        let span = doc
+            .body
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                Block::Paragraph(_, runs) => runs
+                    .iter()
+                    .map(|run| &run.span)
+                    .find(|span| span.text == "[测试_开心]"),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(span.emoji.as_deref(), Some(url));
+        assert_eq!(span.emoji_size, EmoteSize::Large);
     }
 
     #[test]

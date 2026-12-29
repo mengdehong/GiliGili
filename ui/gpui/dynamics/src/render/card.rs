@@ -522,7 +522,11 @@ impl DynamicsView {
                     .when(feed || detail, |text| {
                         text.text_size(px(super::body::FONT_SIZE * content_scale))
                     })
-                    .line_height(px(super::body::LINE_HEIGHT * content_scale))
+                    .line_height(px(if !fit_text && plan.has_large_emote() {
+                        44.
+                    } else {
+                        super::body::LINE_HEIGHT
+                    } * content_scale))
                     .when(quote, |text| text.line_clamp(3).text_ellipsis().overflow_hidden())
                     .when(!quote && !fit_text && (long || open_full) && !expanded, |text| {
                         text.line_clamp(5).text_ellipsis().overflow_hidden()

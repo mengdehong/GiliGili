@@ -1022,13 +1022,25 @@ pub fn thumbnail(url: Option<&str>, width: u16) -> Option<String> {
     cover_url(url, width, false)
 }
 
+fn display_image(mut url: url::Url) -> String {
+    if url.query().is_none()
+        && let Some((path, _)) = url.path().split_once('@')
+        && path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("gif"))
+    {
+        url.set_path(&path.to_owned());
+    }
+    url.into()
+}
+
 pub fn image_source(raw: &str) -> Option<String> {
     if raw.len() > 4096 {
         return None;
     }
     let url = app_core::image_url(raw)?;
     (app_core::bili_image_host(&url) && url.port().is_none() && url.query().is_none())
-        .then(|| url.into())
+        .then(|| display_image(url))
 }
 
 pub fn cover_url(url: Option<&str>, width: u16, portrait: bool) -> Option<String> {
@@ -1044,7 +1056,7 @@ pub fn cover_url(url: Option<&str>, width: u16, portrait: bool) -> Option<String
             height: height.try_into().ok()?,
         },
     )?;
-    app_core::bili_image_host(&url).then(|| url.into())
+    app_core::bili_image_host(&url).then(|| display_image(url))
 }
 
 impl Detail {
@@ -1144,6 +1156,26 @@ impl Detail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gif_previews_and_gallery_keep_the_animation_without_rewriting_other_images() {
+        let source = "https://i0.hdslb.com/bfs/new_dyn/example.GIF@320w_320h_1c.webp";
+        let original = "https://i0.hdslb.com/bfs/new_dyn/example.GIF";
+        assert_eq!(image_source(source).as_deref(), Some(original));
+        assert_eq!(
+            crate::rich::thumbnail(source, 160).as_deref(),
+            Some(original)
+        );
+        assert_eq!(
+            cover_url(Some(source), 160, false).as_deref(),
+            Some(original)
+        );
+        let still = "https://i0.hdslb.com/example.jpg@320w.webp";
+        assert_eq!(image_source(still).as_deref(), Some(still));
+        assert!(image_source("https://example.com/file.gif@320w.webp").is_none());
+        let signed = "https://i0.hdslb.com/example.gif@320w.webp?token=fixture";
+        assert_eq!(cover_url(Some(signed), 160, false).as_deref(), Some(signed));
+    }
 
     #[test]
     fn direct_links_keep_requested_part_and_start() {

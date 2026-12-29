@@ -221,8 +221,9 @@ pub struct Emote {
     pub size: EmoteSize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum EmoteSize {
+    #[default]
     Small,
     Large,
 }
