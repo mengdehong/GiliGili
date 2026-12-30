@@ -274,30 +274,22 @@ impl SettingsView {
                 .default_value(f32::from(settings.window.toolbar_height))
         });
         let backdrop_caps = crate::preferences::BackdropCapabilities::for_window(window, cx);
-        let backdrop_dark = settings.theme.effective_mode(window.appearance())
-            == gpui_kit::component::ThemeMode::Dark;
+        let backdrop_dark =
+            settings.theme.effective_mode(window.appearance()) == gpui_kit::component::ThemeMode::Dark;
         let resolved_backdrop = settings.backdrop.with_style(
             backdrop_caps
                 .resolve_style(settings.backdrop.style)
                 .unwrap_or(settings.backdrop.style),
         );
         let backdrop_opacity = cx.new(|_| {
-            SliderState::new()
-                .min(0.)
-                .max(100.)
-                .step(1.)
-                .default_value(f32::from(
-                    resolved_backdrop.opacity_value(backdrop_dark, backdrop_caps.system_blur),
-                ))
+            SliderState::new().min(0.).max(100.).step(1.).default_value(f32::from(
+                resolved_backdrop.opacity_value(backdrop_dark, backdrop_caps.system_blur),
+            ))
         });
         let backdrop_effect = cx.new(|_| {
-            SliderState::new()
-                .min(0.)
-                .max(100.)
-                .step(1.)
-                .default_value(f32::from(
-                    resolved_backdrop.effect_value(backdrop_dark, backdrop_caps.system_blur),
-                ))
+            SliderState::new().min(0.).max(100.).step(1.).default_value(f32::from(
+                resolved_backdrop.effect_value(backdrop_dark, backdrop_caps.system_blur),
+            ))
         });
         let subscriptions = vec![
             cx.subscribe_in(&toolbar_height, window, |view, _, event, window, cx| match event {
@@ -518,8 +510,8 @@ impl SettingsView {
         cx: &Context<Self>,
     ) -> Option<gpui_kit::component::button::Button> {
         let active = self.settings.backdrop_mode() == crate::preferences::BackdropMode::Frosted;
-        let customized = self.settings.backdrop.opacity.is_some()
-            || self.settings.backdrop.effect.is_some();
+        let customized =
+            self.settings.backdrop.opacity.is_some() || self.settings.backdrop.effect.is_some();
         (active && self.backdrop_expanded && customized).then(|| {
             crate::controls::group_reset("恢复默认背景效果").on_click(cx.listener(
                 |view, _, window, cx| {

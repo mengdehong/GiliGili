@@ -165,16 +165,17 @@ impl BackdropCapabilities {
     pub fn detect(cx: &App) -> Self {
         #[cfg(windows)]
         {
-            const STYLES: [BackdropStyle; 3] = [
-                BackdropStyle::Subtle,
-                BackdropStyle::Rich,
-                BackdropStyle::Translucent,
-            ];
+            const STYLES: [BackdropStyle; 3] =
+                [BackdropStyle::Subtle, BackdropStyle::Rich, BackdropStyle::Translucent];
             let _ = cx;
             if win32::high_contrast() || !win32::supports_system_backdrop() {
                 Self::default()
             } else {
-                Self { transparent: true, system_blur: true, styles: &STYLES }
+                Self {
+                    transparent: true,
+                    system_blur: true,
+                    styles: &STYLES,
+                }
             }
         }
         #[cfg(target_os = "macos")]
@@ -184,7 +185,11 @@ impl BackdropCapabilities {
             if macos::reduce_transparency() {
                 Self::default()
             } else {
-                Self { transparent: true, system_blur: true, styles: &STYLES }
+                Self {
+                    transparent: true,
+                    system_blur: true,
+                    styles: &STYLES,
+                }
             }
         }
         #[cfg(target_os = "linux")]
@@ -586,8 +591,15 @@ mod tests {
         assert_eq!(mac_like.resolve_style(BackdropStyle::Rich), Some(BackdropStyle::Rich));
         assert_eq!(mac_like.resolve_style(BackdropStyle::Translucent), Some(BackdropStyle::Rich));
 
-        let linux_like = BackdropCapabilities { transparent: true, system_blur: false, styles: &ONE };
-        assert_eq!(linux_like.resolve_style(BackdropStyle::Translucent), Some(BackdropStyle::Subtle));
+        let linux_like = BackdropCapabilities {
+            transparent: true,
+            system_blur: false,
+            styles: &ONE,
+        };
+        assert_eq!(
+            linux_like.resolve_style(BackdropStyle::Translucent),
+            Some(BackdropStyle::Subtle)
+        );
 
         let unsupported = BackdropCapabilities::default();
         assert!(!unsupported.available());

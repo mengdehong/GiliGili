@@ -1124,12 +1124,13 @@ mod tests {
 
     #[test]
     fn backdrop_scales_window_fill_and_respects_preview_and_capabilities() {
-        const STYLES: [BackdropStyle; 3] = [
-            BackdropStyle::Subtle,
-            BackdropStyle::Rich,
-            BackdropStyle::Translucent,
-        ];
-        let caps = BackdropCapabilities { transparent: true, system_blur: true, styles: &STYLES };
+        const STYLES: [BackdropStyle; 3] =
+            [BackdropStyle::Subtle, BackdropStyle::Rich, BackdropStyle::Translucent];
+        let caps = BackdropCapabilities {
+            transparent: true,
+            system_blur: true,
+            styles: &STYLES,
+        };
         let mut backdrop = BackdropSettings::default();
         backdrop.style = BackdropStyle::Rich;
         backdrop.opacity = Some(40);

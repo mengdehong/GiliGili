@@ -490,8 +490,7 @@ impl SettingsView {
             .justify_end()
             .max_w_full()
             .children(status.map(|(message, is_error)| {
-                hint(message.to_owned(), cx)
-                    .when(is_error, |el| el.text_color(rgb(palette.danger.ink)))
+                hint(message.to_owned(), cx).when(is_error, |el| el.text_color(rgb(palette.danger.ink)))
             }))
             .child(choices)
             .when(can_adjust, |row| {

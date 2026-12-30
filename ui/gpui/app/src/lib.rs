@@ -3154,12 +3154,13 @@ pub fn run_web<B: Backend + 'static>(
             placement,
             false,
             move |window, cx| {
-            ui::after_next_draw(window, move |window, cx| {
-                on_ready(window, cx);
-                let _ = presented.try_send(());
-            });
-            cx.new(|cx| MainView::new(startup, settings_error, true, window, cx))
-        });
+                ui::after_next_draw(window, move |window, cx| {
+                    on_ready(window, cx);
+                    let _ = presented.try_send(());
+                });
+                cx.new(|cx| MainView::new(startup, settings_error, true, window, cx))
+            },
+        );
         cx.spawn(async move |cx| {
             if let Err(error) = opening.await {
                 local.record_error("无法打开主窗口", &error.to_string());
