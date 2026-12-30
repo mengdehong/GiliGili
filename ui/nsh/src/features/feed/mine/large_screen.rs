@@ -25,7 +25,7 @@ impl Browser {
         }
         if tv {
             row.extend(
-                sections(self.shell.secure_storage)
+                sections(self.shell.caps.secure_storage)
                     .iter()
                     .copied()
                     .map(Focus::Mine),
@@ -65,7 +65,7 @@ impl Browser {
     }
 
     pub(in crate::features::feed) fn enter_mine(self) {
-        use mobile_client::preferences::navigation::MineStart;
+        use nsh_client::preferences::navigation::MineStart;
         let start = self
             .shell
             .preferences
@@ -85,7 +85,7 @@ impl Browser {
     }
 
     pub(in crate::features::feed) fn mine_tabs(self) -> usize {
-        sections(self.shell.secure_storage).len()
+        sections(self.shell.caps.secure_storage).len()
     }
 
     pub(in crate::features::feed) fn mine_primary(self, route: &Browse) -> Option<usize> {
@@ -104,7 +104,7 @@ impl Browser {
     }
 
     pub(in crate::features::feed) fn select_mine_section(self, index: usize) {
-        let Some(&item) = sections(self.shell.secure_storage).get(index) else {
+        let Some(&item) = sections(self.shell.caps.secure_storage).get(index) else {
             return;
         };
         if self.route.get_untracked() == Browse::Mine {
@@ -126,7 +126,7 @@ impl Browser {
     }
 
     pub(in crate::features::feed) fn large_mine_toolbar(self) -> View {
-        let tabs = sections(self.shell.secure_storage);
+        let tabs = sections(self.shell.caps.secure_storage);
         view()
             .min_w_0()
             .flex_1()
@@ -181,7 +181,7 @@ impl Browser {
                         v.refreshing(pulling)
                             .pull_value(&pull)
                             .refresh_indicator(Some(px(
-                                ui_nsh_widgets::status::PULL_REFRESH_HEIGHT,
+                                ui_nsh_widgets::status::pull_refresh_height(),
                             )))
                             .on_refresh(move || {
                                 pulling.set(true);
@@ -192,9 +192,16 @@ impl Browser {
                     .flex_1()
                     .content_offset(point(px(0.), px(state.offsets.get()[5])))
                     .on_scroll(move |event: &ScrollEvent| {
-                        state.offsets.with(|all| all[5] = event.offset.y.0.max(0.))
+                        let y = event.offset.y.0.max(0.);
+                        state.offsets.with(|all| all[5] = y);
+                        if y > 1. {
+                            state.reveal.on_scroll();
+                        }
                     })
-                    .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input())
+                    .on_scroll_drag_start(move |_: &Point<Points>| {
+                        self.shell.note_touch_input();
+                        state.reveal.on_scroll();
+                    })
                     .child(
                         view()
                             .w_full()
@@ -211,8 +218,13 @@ impl Browser {
                                 view()
                                     .w_full()
                                     .gap(px(16.))
-                                    .child(self.shell.secure_storage.then(|| self.account_strip()))
-                                    .child(self.library_sections()),
+                                    .child(
+                                        self.shell
+                                            .caps
+                                            .secure_storage
+                                            .then(|| self.account_strip()),
+                                    )
+                                    .child(self.library_sections(None)),
                             ),
                     ),
             )
@@ -243,8 +255,8 @@ impl Browser {
     }
 
     pub(super) fn media_lines(self) -> Vec<Vec<Entry>> {
-        let mut lines = vec![sections(self.shell.secure_storage).to_vec()];
-        if self.shell.secure_storage {
+        let mut lines = vec![sections(self.shell.caps.secure_storage).to_vec()];
+        if self.shell.caps.secure_storage {
             lines.push(vec![Account]);
         }
         self.append_media_lines(&mut lines);

@@ -1,6 +1,6 @@
 use crate::controls::selection;
 use crate::{
-    icons::{DONE, WATCH_LATER, pop_icon},
+    icons::{DONE, WATCH_LATER, icon_bold, pop_icon},
     tokens::{self, player, radius},
     video_tile,
 };
@@ -10,6 +10,7 @@ pub struct VideoCard;
 
 impl VideoCard {
     pub fn watch_later_button(
+        background_alpha: f32,
         saved: impl Fn() -> bool + Copy + 'static,
         busy: impl Fn() -> bool + Copy + 'static,
         press: impl Fn() + 'static,
@@ -31,6 +32,7 @@ impl VideoCard {
             .role(AccessibilityRole::Button)
             .label(label)
             .tooltip(crate::controls::icon_hint(label))
+            .disabled(busy)
             .accessibility_state(move || AccessibilityState {
                 disabled: busy(),
                 ..selection(saved())
@@ -40,29 +42,23 @@ impl VideoCard {
                     press();
                 }
             })
-            .active(|v| v.opacity(0.72))
+            .group()
             .child(
                 view()
                     .size(px(26.))
                     .rounded(px(radius::SM))
                     .items_center()
                     .justify_center()
-                    .bg(rgb(player::SCRIM).opacity(player::COVER_ICON_BG_ALPHA))
-                    .hover(|v| v.bg(rgb(player::SCRIM).opacity(0.6)))
+                    .bg(rgb(player::SCRIM).opacity(background_alpha))
+                    .pointer_events(PointerEvents::None)
+                    .group_hover(|v| v.bg(rgb(player::SCRIM).opacity(0.6)))
+                    .group_active(|v| v.bg(rgb(player::SCRIM).opacity(0.78)))
+                    .map(crate::focus::feedback)
                     .opacity(move || if busy() { 0.45_f32 } else { 1. })
-                    .child(pop_icon(
-                        move || if saved() { DONE } else { WATCH_LATER },
-                        saved,
-                        15.,
-                        move || {
-                            let alpha = if saved() {
-                                player::COVER_ICON_ACTIVE_ALPHA
-                            } else {
-                                player::COVER_ICON_ALPHA
-                            };
-                            rgb(0xffffff).opacity(alpha)
-                        },
-                    )),
+                    .child(pop_icon(saved, 15., move |size| {
+                        let glyph = if saved() { DONE } else { WATCH_LATER };
+                        icon_bold(glyph, size, || rgb(player::COVER_ICON))
+                    })),
             )
     }
 
@@ -102,7 +98,7 @@ impl VideoCard {
                 }
             })
             .hover(|v| v.bg(tokens::HOVER))
-            .active(|v| v.opacity(0.8))
+            .map(crate::focus::card_feedback)
             .accessibility_state(move || selection(focused()))
             .on_press(open)
             .map(move |card| crate::controls::with_card_menu(card, options))
@@ -114,6 +110,15 @@ impl VideoCard {
             .overflow_hidden()
             .rounded(px(radius))
             .child(art)
+            .child(
+                view()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(radius))
+                    .border(tokens::hairline_width)
+                    .border_color(tokens::cover_outline)
+                    .pointer_events(PointerEvents::None),
+            )
     }
 
     pub fn image(
@@ -128,8 +133,32 @@ impl VideoCard {
         placeholder: bool,
         fallback: impl Fn() -> View + 'static,
     ) -> View {
+        Self::cover_image_inner(url, placeholder, fallback, None::<(fn(), fn())>)
+    }
+
+    pub fn cover_image_observed(
+        url: impl Fn() -> Option<String> + Copy + 'static,
+        placeholder: bool,
+        fallback: impl Fn() -> View + 'static,
+        on_load: impl Fn() + Copy + 'static,
+        on_error: impl Fn() + Copy + 'static,
+    ) -> View {
+        Self::cover_image_inner(url, placeholder, fallback, Some((on_load, on_error)))
+    }
+
+    fn cover_image_inner<L, E>(
+        url: impl Fn() -> Option<String> + Copy + 'static,
+        placeholder: bool,
+        fallback: impl Fn() -> View + 'static,
+        observer: Option<(L, E)>,
+    ) -> View
+    where
+        L: Fn() + Copy + 'static,
+        E: Fn() + Copy + 'static,
+    {
         let url = computed(url);
         let result = signal(None::<(String, bool)>);
+        let observed = observer.is_some();
         view()
             .absolute()
             .inset_0()
@@ -153,16 +182,28 @@ impl VideoCard {
                         .inset_0()
                         .size_full()
                         .object_fit(ResizeMode::Cover)
-                        .fade_duration(move || if reduce_motion() { 0_f32 } else { 140. })
+                        .fade_duration(move || {
+                            if observed || reduce_motion() {
+                                0_f32
+                            } else {
+                                140.
+                            }
+                        })
                         .on_load(move |_: &Size<DevicePixels>| {
                             result.set(if placeholder {
                                 url.get_untracked().map(|s| (s, true))
                             } else {
                                 None
                             });
+                            if let Some((on_load, _)) = observer {
+                                on_load();
+                            }
                         })
                         .on_error(move |_: &str| {
-                            result.set(url.get_untracked().map(|s| (s, false)))
+                            result.set(url.get_untracked().map(|s| (s, false)));
+                            if let Some((_, on_error)) = observer {
+                                on_error();
+                            }
                         })
                 },
             ))

@@ -293,10 +293,13 @@ async fn search(main: &WeakEntity<MainView>, cx: &mut AsyncWindowContext) -> gpu
             .cloned()
             .ok_or_else(|| io::Error::other("回车提交 alpha 后未关闭浮层并进入搜索结果页"))
     })??;
-    let input = main.update_in(cx, |main, window, _| {
-        gpui::point(window.viewport_size().width / 2., gpui::px(main.toolbar_height() / 2.))
-    })?;
-    super::click(input, cx)?;
+    let input = main
+        .read_with(cx, |main, cx| {
+            Some(main.search_bar.as_ref()?.prompt.read(cx).input_bounds(cx))
+        })?
+        .filter(|bounds| !bounds.is_empty())
+        .ok_or_else(|| io::Error::other("搜索结果页未显示搜索框"))?;
+    super::click(input.center(), cx)?;
     draw_frame(cx).await?;
     if !main.read_with(cx, |main, _| main.active_prompt().is_some())? {
         return Err(io::Error::other("点击结果页搜索框未打开浮层").into());

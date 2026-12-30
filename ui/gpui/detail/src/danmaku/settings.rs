@@ -3,12 +3,9 @@ use std::time::Duration;
 use gpui_kit::{
     Context, Div, Window,
     assets::IconName,
-    base::slider::{SliderEvent, SliderState},
     component::{
         Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
-        slider::Slider,
-        tooltip::{ManagedTooltipExt as _, Tooltip},
     },
     div,
     prelude::*,
@@ -24,7 +21,7 @@ use ui_kit::ui::{
     browse::ghost_colors,
     page::soft_accent_colors,
     player,
-    settings::{CONTROL_HEIGHT, more_settings_button},
+    settings::{CONTROL_HEIGHT, ToggleSegment, joined_segments, more_settings_button},
 };
 
 use super::{DanmakuPreferences, DefaultChanges, DefaultsFeedback, panel::panel_button};
@@ -65,38 +62,7 @@ impl DetailView {
                     .children(appearance)
                     .child(self.danmaku_area(cx)),
             )
-            .child(divider().child(player::danmaku_setting("显示类型").child(
-                player::danmaku_presets(palette).children(BLOCK_TYPES.map(|(kind, label)| {
-                    let shown = !state.blocks_type(kind);
-                    let glyph = match kind {
-                        danmaku_core::preferences::BlockType::Scroll => Some("danmaku-scroll"),
-                        danmaku_core::preferences::BlockType::Top => Some("danmaku-top"),
-                        danmaku_core::preferences::BlockType::Bottom => Some("danmaku-bottom"),
-                        _ => None,
-                    };
-                    player::danmaku_preset(("block-danmaku", kind as usize), "", shown, palette)
-                        .accessibility_label(format!("显示{label}弹幕"))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .children(glyph.map(|name| {
-                                    Icon::empty().path(format!("iconoir/{name}.svg")).size(ui::rem(14.))
-                                }))
-                                .child(div().child(label).when(!shown, |label| {
-                                    label.text_color(rgb(palette.muted)).line_through()
-                                })),
-                        )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if let Some(quick) = view.danmaku_quick_mut(cx) {
-                                quick.defaults.blocked.insert(kind, shown);
-                                view.danmaku.rebuild_cues();
-                                view.danmaku_defaults_changed(cx);
-                            }
-                        }))
-                })),
-            )))
+            .child(divider().child(self.danmaku_types(cx)))
             .child(
                 divider()
                     .flex()
@@ -226,80 +192,38 @@ impl DetailView {
         let setting = kind.setting();
         let danmaku = &self.danmaku;
         let value = danmaku.numeric(kind, setting.value(&danmaku.prefs));
-        let NumericSetting { minimum, maximum, step, format, .. } = setting;
-        let speed = kind == Numeric::ScrollDuration;
-        let position = move |value| {
-            if speed {
-                Prefs::scroll_speed_slider_position(value)
-            } else {
-                value
-            }
-        };
-        let selected = f32::from(position(value));
-        let view = cx.weak_entity();
-        let slider = window
-            .use_keyed_state(("danmaku-quick-slider", kind as usize), cx, |_, cx| {
-                let slider = cx.new(|_| {
-                    SliderState::new()
-                        .min(f32::from(minimum))
-                        .max(f32::from(maximum))
-                        .step(f32::from(step))
-                        .default_value(selected)
-                });
-                let events = cx.subscribe(&slider, move |_, _, event, cx| {
-                    if let SliderEvent::Change(value) = event {
-                        let _ = view.update(cx, |view, cx| {
-                            view.set_danmaku_quick_number(
-                                kind,
-                                position(value.end().round() as u16),
-                                cx,
-                            );
-                        });
-                    }
-                });
-                (slider, events)
-            })
-            .read(cx)
-            .0
-            .clone();
-        if slider.read(cx).value().end() != selected {
-            slider.update(cx, |slider, cx| slider.set_value(selected, window, cx));
-        }
-        let display = if speed {
-            Prefs::format_scroll_speed(value)
-        } else {
-            format(value)
-        };
-        let tooltip = speed.then(|| Prefs::scroll_speed_tooltip(value));
+        player::danmaku_slider(
+            player::QuickNumber::Danmaku(kind),
+            label,
+            value,
+            self.palette.player(),
+            window,
+            cx,
+            move |view, value, _, cx| view.set_danmaku_quick_number(kind, value, cx),
+        )
+    }
+
+    fn danmaku_types(&self, cx: &Context<Self>) -> Div {
         let palette = self.palette.player();
-        let label_el = div()
-            .id(("danmaku-quick-label", kind as usize))
-            .when_some(tooltip.clone(), |el, tip| {
-                el.managed_tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
-            .child(label);
-        let slider_el = div()
-            .id(("danmaku-quick-slider-wrap", kind as usize))
-            .flex_1()
-            .min_w_0()
-            .px_1()
-            .when_some(tooltip.clone(), |el, tip| {
-                el.managed_tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
-            .child(Slider::new(&slider).accessibility_label(label).bg(rgb(palette.accent)));
-        let readout_el = div()
-            .id(("danmaku-quick-readout", kind as usize))
-            .w(ui::rem(44.))
-            .flex_none()
-            .text_right()
-            .when_some(tooltip, |el, tip| {
-                el.managed_tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
-            .child(display);
-        player::danmaku_setting(label_el)
-            .h(ui::rem(28.))
-            .child(slider_el)
-            .child(readout_el)
+        let types = BLOCK_TYPES.map(|(kind, label)| {
+            let shown = !self.danmaku.blocks_type(kind);
+            let button = player::danmaku_preset(("block-danmaku", kind as usize), label, shown, palette)
+                .accessibility_label(format!("显示{label}弹幕"))
+                .when(!shown, |button| button.text_color(rgb(palette.muted)))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if let Some(quick) = view.danmaku_quick_mut(cx) {
+                        quick.defaults.blocked.insert(kind, shown);
+                        view.danmaku.rebuild_cues_and_clear_overlay(cx);
+                        view.danmaku_defaults_changed(cx);
+                    }
+                }));
+            ToggleSegment::new(button, shown)
+        });
+        player::danmaku_setting("显示类型").child(joined_segments(
+            player::danmaku_presets(palette).gap_0().items_center(),
+            types,
+            rgb(palette.ink).opacity(0.16).into(),
+        ))
     }
 
     fn danmaku_area(&self, cx: &Context<Self>) -> Div {
@@ -364,7 +288,18 @@ impl DetailView {
                         "降低",
                         value.saturating_sub(step).max(minimum),
                     ))
-                    .child(div().w(ui::rem(36.)).text_center().child(format(value)))
+                    .child(
+                        ui::numeric::centered_readout(
+                            "danmaku-cloud-level",
+                            label,
+                            format(value),
+                            self.palette.player(),
+                            cx.processor(move |view, number, _, cx| {
+                                view.set_danmaku_quick_number(kind, kind.from_display(number), cx);
+                            }),
+                        )
+                        .w(ui::rem(46.)),
+                    )
                     .child(stepper(
                         "danmaku-cloud-up",
                         "+",
@@ -396,7 +331,7 @@ impl DetailView {
                         if let Some(quick) = view.danmaku_quick_mut(cx) {
                             *field(&mut quick.defaults) = Some(*next);
                             if previous_merge != view.danmaku.merge() {
-                                view.danmaku.rebuild_cues();
+                                view.danmaku.rebuild_cues_and_clear_overlay(cx);
                             }
                             match (previous_avoidance, view.danmaku.avoid_subjects()) {
                                 (false, true) => view.update_danmaku(cx),
@@ -410,10 +345,13 @@ impl DetailView {
     }
 
     fn set_danmaku_quick_number(&mut self, kind: Numeric, value: u16, cx: &mut Context<Self>) {
+        if self.danmaku.numeric(kind, kind.setting().value(&self.danmaku.prefs)) == value {
+            return;
+        }
         if let Some(quick) = self.danmaku_quick_mut(cx) {
             quick.defaults.numeric.insert(kind, value);
             if kind == Numeric::Cloud {
-                self.danmaku.rebuild_cues();
+                self.danmaku.rebuild_cues_and_clear_overlay(cx);
             }
             self.danmaku_defaults_changed(cx);
         }

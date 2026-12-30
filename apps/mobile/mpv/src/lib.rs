@@ -22,20 +22,26 @@ use std::{
     },
     task::{Context, Poll, Waker},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use libmpv2::{Error as MpvError, Mpv, MpvInitializer, mpv_error};
+use libmpv2::{Error as MpvError, Mpv, MpvInitializer, events::Event, mpv_error};
 use media_core::{
     playback::{
-        AUDIO_DELAY_MAX_MS, AUDIO_DELAY_MIN_MS, Buffer, Command, DynamicRange, HardwareDecode,
-        HardwareDecoder, HdrOutput, Mode, Options, OutputOptions, Phase, Start, Status,
+        AUDIO_DELAY_MAX_MS, AUDIO_DELAY_MIN_MS, Buffer, Command, DynamicRange, Enhancement,
+        EnhancementPipeline, EnhancementState, HardwareDecode, HardwareDecoder, HdrOutput,
+        MobileDecodePath, MobileEnhancementProfile, MobilePerformanceGuard, MobilePlatform,
+        MobileVideoContext, Mode, Options, OutputOptions, OverloadSeverity, Phase, Start, Status,
         SuperResolution, VideoCommand, VideoOptions, Volume, clamp_audio_delay_ms,
         session::Updates,
     },
     source::{AudioCandidates, LocalMedia, LocalTracks, Media, MediaCandidate, Source},
 };
-use media_mpv::{Changes, Job, Render, Session, VideoOutput, diagnostics::Measurements, shaders};
+use media_mpv::{
+    Changes, Job, Render, Session, VideoOutput,
+    diagnostics::{self, Measurements},
+    shaders,
+};
 use serde::{Deserialize, Deserializer};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -76,12 +82,6 @@ enum ShaderPreset {
     )]
     ArtCnnC4F16,
     Fsr,
-}
-
-impl ShaderPreset {
-    fn is_active(self) -> bool {
-        self != Self::Off
-    }
 }
 
 impl From<ShaderPreset> for SuperResolution {
@@ -179,8 +179,13 @@ struct Request {
     #[serde(default)]
     hdr: HdrMode,
     #[serde(default)]
+    hdr_content: bool,
+    #[serde(default)]
+    source_height: Option<u32>,
+    #[serde(default)]
+    source_fps: Option<f64>,
+    #[serde(default)]
     shader_dir: Option<PathBuf>,
-    #[cfg(not(any(target_os = "ios", target_os = "tvos")))]
     #[serde(default)]
     surface_size: Option<[u32; 2]>,
 }
@@ -285,9 +290,411 @@ impl Request {
     }
 }
 
+fn configure_shader_cache(
+    init: &MpvInitializer,
+    shader_dir: Option<&std::path::Path>,
+) -> libmpv2::Result<()> {
+    let Some(dir) = shader_dir else {
+        return Ok(());
+    };
+    let cache = dir.join("cache");
+    if std::fs::create_dir_all(&cache).is_ok()
+        && let Some(path) = cache.to_str()
+    {
+        set_optional(init, "gpu-shader-cache", "yes")?;
+        set_optional(init, "gpu-shader-cache-dir", path)?;
+    }
+    Ok(())
+}
+
+struct MobileEnhancement {
+    requested: SuperResolution,
+    platform: MobilePlatform,
+    decode: MobileDecodePath,
+    gpu_enabled: bool,
+    shader_dir: PathBuf,
+    logs: Option<Mpv>,
+    context: MobileVideoContext,
+    demotions: u8,
+    state: EnhancementState,
+    installed: Option<EnhancementPipeline>,
+    guard: MobilePerformanceGuard,
+    last_logged: Option<(EnhancementState, Option<EnhancementPipeline>, u8)>,
+}
+
+impl MobileEnhancement {
+    fn new(
+        mpv: &Mpv,
+        requested: SuperResolution,
+        platform: MobilePlatform,
+        default_decode: MobileDecodePath,
+        gpu_enabled: bool,
+        shader_dir: Option<PathBuf>,
+        output_size: Option<[u32; 2]>,
+    ) -> Self {
+        let logs = if gpu_enabled && requested != SuperResolution::Off {
+            mpv.create_client(None).ok().and_then(|client| {
+                let status = unsafe {
+                    libmpv2_sys::mpv_request_log_messages(client.ctx.as_ptr(), c"warn".as_ptr())
+                };
+                (status >= 0).then_some(client)
+            })
+        } else {
+            None
+        };
+        let state = if requested == SuperResolution::Off {
+            EnhancementState::Off
+        } else if gpu_enabled {
+            EnhancementState::Pending
+        } else {
+            EnhancementState::Direct
+        };
+        Self {
+            requested,
+            platform,
+            decode: default_decode,
+            gpu_enabled,
+            shader_dir: shader_dir.unwrap_or_else(|| std::env::temp_dir().join("giligili-shaders")),
+            logs,
+            context: MobileVideoContext {
+                output: output_size.filter(|[w, h]| *w > 0 && *h > 0),
+                ..MobileVideoContext::default()
+            },
+            demotions: 0,
+            state,
+            installed: None,
+            guard: MobilePerformanceGuard::default(),
+            last_logged: None,
+        }
+    }
+
+    fn status(&self) -> Enhancement {
+        Enhancement {
+            requested: self.requested,
+            selected: self.requested,
+            state: self.state,
+            pipeline: self.installed,
+        }
+    }
+
+    fn set_output_size(&mut self, size: [u32; 2]) {
+        if size[0] > 0 && size[1] > 0 {
+            self.context.output = Some(size);
+        }
+    }
+
+    fn interrupt(&mut self, now: Instant) {
+        self.guard
+            .arm_grace(now, MobilePerformanceGuard::DEFAULT_GRACE);
+    }
+
+    fn drain_shader_errors(&self) -> bool {
+        let Some(logs) = &self.logs else {
+            return false;
+        };
+        let mut failed = false;
+        while let Some(event) = logs.wait_event(0.) {
+            match event {
+                Ok(Event::LogMessage {
+                    prefix,
+                    level,
+                    text,
+                    ..
+                }) => {
+                    if shaders::is_shader_error(prefix, text) {
+                        platform::log_info(&format!(
+                            "sr shader_error level={level} prefix={prefix}"
+                        ));
+                        failed = true;
+                    }
+                }
+                Ok(Event::QueueOverflow) => {
+                    platform::log_info("sr shader_error queue_overflow");
+                    failed = true;
+                }
+                _ => {}
+            }
+        }
+        failed
+    }
+
+    fn update_decode_from_hwdec(&mut self, hwdec: Option<&str>) {
+        match hwdec {
+            Some("no" | "") => self.decode = MobileDecodePath::Software,
+            Some("mediacodec-copy" | "videotoolbox-copy") => {
+                self.decode = MobileDecodePath::CopyBack;
+            }
+            Some("videotoolbox" | "mediacodec") => self.decode = MobileDecodePath::ZeroCopy,
+            _ => {}
+        }
+    }
+
+    fn refresh_output_from_mpv(&mut self, mpv: &Mpv) {
+        if self.context.output.is_none()
+            && let Some(size) = media_mpv::dimensions(mpv, "osd-width", "osd-height")
+        {
+            self.context.output = Some(size);
+        }
+    }
+
+    fn oriented(size: [u32; 2], rotation: i64) -> [u32; 2] {
+        if matches!(rotation.rem_euclid(360), 90 | 270) {
+            [size[1], size[0]]
+        } else {
+            size
+        }
+    }
+
+    fn refresh_from_mpv(
+        &mut self,
+        mpv: &Mpv,
+        display_size: Option<[u32; 2]>,
+        rotation: i64,
+        speed: f64,
+    ) {
+        if self.requested == SuperResolution::Off {
+            return;
+        }
+        let info = diagnostics::video_info(mpv);
+        let source = media_mpv::dimensions(mpv, "video-out-params/w", "video-out-params/h")
+            .or(info.resolution)
+            .or(display_size)
+            .map(|size| Self::oriented(size, rotation));
+        if source.is_some() {
+            self.context.source = source;
+        }
+        self.refresh_output_from_mpv(mpv);
+        let speed = if speed.is_finite() && speed > 0. {
+            speed
+        } else {
+            1.
+        };
+        self.context.effective_fps = info.source_fps.or(Some(30.)).map(|fps| fps * speed);
+        self.context.range = info.color.dynamic_range;
+        self.context.bit_depth = info.color.bit_depth;
+        self.context.rgb = info.color.matrix.as_deref() == Some("rgb")
+            || info.color.pixel_format.as_deref().is_some_and(|fmt| {
+                fmt.starts_with("rgb")
+                    || fmt.starts_with("bgr")
+                    || fmt.starts_with("rgba")
+                    || fmt.starts_with("bgra")
+            });
+        match info.hardware_decoder.as_ref() {
+            Some(HardwareDecoder::Software) => self.decode = MobileDecodePath::Software,
+            Some(HardwareDecoder::Hardware(name)) => {
+                self.update_decode_from_hwdec(Some(name.as_str()));
+            }
+            None => {}
+        }
+    }
+
+    fn refresh_from_status(&mut self, mpv: &Mpv, status: &Status) {
+        if self.requested == SuperResolution::Off {
+            return;
+        }
+        self.refresh_output_from_mpv(mpv);
+        let speed = if status.speed.is_finite() && status.speed > 0. {
+            status.speed
+        } else {
+            1.
+        };
+        if let Some(video) = status.info.as_ref().and_then(|info| info.video.as_ref()) {
+            if let Some(size) = status.display_size.or(video.resolution) {
+                self.context.source = Some(size);
+            }
+            self.context.effective_fps = video.source_fps.or(Some(30.)).map(|fps| fps * speed);
+            self.context.range = video.color.dynamic_range;
+            self.context.bit_depth = video.color.bit_depth;
+            self.context.rgb = video.color.matrix.as_deref() == Some("rgb")
+                || video.color.pixel_format.as_deref().is_some_and(|fmt| {
+                    fmt.starts_with("rgb")
+                        || fmt.starts_with("bgr")
+                        || fmt.starts_with("rgba")
+                        || fmt.starts_with("bgra")
+                });
+            match video.hardware_decoder.as_ref() {
+                Some(HardwareDecoder::Software) => self.decode = MobileDecodePath::Software,
+                Some(HardwareDecoder::Hardware(name)) => {
+                    self.update_decode_from_hwdec(Some(name.as_str()));
+                }
+                None => {}
+            }
+        }
+    }
+
+    fn profile(&self) -> MobileEnhancementProfile {
+        MobileEnhancementProfile {
+            platform: self.platform,
+            decode: self.decode,
+        }
+    }
+
+    fn log_state(&mut self, reason: &str) {
+        let key = (self.state, self.installed, self.demotions);
+        if self.last_logged == Some(key) {
+            return;
+        }
+        self.last_logged = Some(key);
+        let src = self
+            .context
+            .source
+            .map_or_else(|| "none".to_owned(), |[w, h]| format!("{w}x{h}"));
+        let out = self
+            .context
+            .output
+            .map_or_else(|| "none".to_owned(), |[w, h]| format!("{w}x{h}"));
+        let fps = self
+            .context
+            .effective_fps
+            .map_or_else(|| "none".to_owned(), |v| format!("{v:.1}"));
+        let pipeline = self.installed.map_or("none", EnhancementPipeline::label);
+        platform::log_info(&format!(
+            "sr reason={reason} state={:?} pipeline={pipeline} src={src} out={out} fps={fps} decode={:?} demotions={}",
+            self.state, self.decode, self.demotions
+        ));
+    }
+
+    fn apply_pipeline(
+        &mut self,
+        mpv: &Mpv,
+        target: Option<EnhancementPipeline>,
+        now: Instant,
+    ) -> Result<(), String> {
+        if target == self.installed {
+            return Ok(());
+        }
+        match target {
+            None => {
+                shaders::apply_glsl_shaders(mpv, &[])?;
+                self.installed = None;
+                self.guard.reset();
+                Ok(())
+            }
+            Some(pipeline) => {
+                let _ = self.drain_shader_errors();
+                let staged = if self.platform == MobilePlatform::AndroidGles {
+                    shaders::stage_pipeline_gles(&self.shader_dir, pipeline)?
+                } else {
+                    shaders::stage_pipeline(&self.shader_dir, pipeline, false)?
+                };
+                let cpaths = staged
+                    .iter()
+                    .map(|path| shaders::shader_cpath(path))
+                    .collect::<Result<Vec<_>, _>>()?;
+                shaders::apply_glsl_shaders(mpv, &cpaths)?;
+                self.installed = Some(pipeline);
+                self.guard
+                    .arm_grace(now, MobilePerformanceGuard::DEFAULT_GRACE);
+                Ok(())
+            }
+        }
+    }
+
+    fn sync(&mut self, mpv: &Mpv, now: Instant, reason: &str) {
+        if self.requested == SuperResolution::Off {
+            self.state = EnhancementState::Off;
+            return;
+        }
+        if !self.gpu_enabled {
+            self.state = EnhancementState::Direct;
+            self.log_state("preopen_bypass");
+            return;
+        }
+        let (state, target) = self
+            .profile()
+            .select(self.requested, self.context, self.demotions);
+        match self.apply_pipeline(mpv, target, now) {
+            Ok(()) => {
+                self.state = state;
+                self.log_state(reason);
+            }
+            Err(error) => {
+                platform::log_info(&format!("sr apply_error={error}"));
+                self.demote(mpv, 1, "apply_error", now);
+            }
+        }
+    }
+
+    fn demote(&mut self, mpv: &Mpv, steps: u8, reason: &str, now: Instant) {
+        if !self.gpu_enabled || self.requested == SuperResolution::Off {
+            return;
+        }
+        self.demotions = self.demotions.saturating_add(steps);
+        let (state, target) = self
+            .profile()
+            .select(self.requested, self.context, self.demotions);
+        if target.is_none() {
+            self.demotions = u8::MAX;
+        }
+        if self.apply_pipeline(mpv, target, now).is_err() {
+            self.demotions = u8::MAX;
+            let _ = shaders::apply_glsl_shaders(mpv, &[]);
+            self.installed = None;
+            self.guard.reset();
+            self.state = EnhancementState::Failed;
+            self.log_state(reason);
+            return;
+        }
+        self.state = state;
+        self.log_state(reason);
+    }
+
+    fn on_statistics(
+        &mut self,
+        mpv: &Mpv,
+        current: &mut Status,
+        previous: &Status,
+        playing: bool,
+        now: Instant,
+    ) {
+        if self.requested == SuperResolution::Off {
+            return;
+        }
+        if !self.gpu_enabled {
+            current.super_resolution = self.status();
+            return;
+        }
+        if self.installed.is_some() && self.drain_shader_errors() {
+            self.demote(mpv, 1, "shader_error", now);
+        }
+        self.refresh_from_status(mpv, current);
+        self.sync(mpv, now, "stats");
+        let speed_changed = (current.speed - previous.speed).abs() > f64::EPSILON;
+        if !playing || self.installed.is_none() || speed_changed {
+            if self.installed.is_some() {
+                self.guard
+                    .arm_grace(now, MobilePerformanceGuard::DEFAULT_GRACE);
+            }
+        } else {
+            let total_dropped = current
+                .stats
+                .output_dropped_frames
+                .unwrap_or(0)
+                .saturating_add(current.stats.decoder_dropped_frames.unwrap_or(0));
+            let actual_fps = mpv
+                .get_property::<f64>("estimated-vf-fps")
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.);
+            let severity =
+                self.guard
+                    .observe(now, total_dropped, actual_fps, self.context.effective_fps);
+            if severity != OverloadSeverity::None {
+                let reason = match severity {
+                    OverloadSeverity::Severe => "severe_overload",
+                    OverloadSeverity::Mild => "mild_overload",
+                    OverloadSeverity::None => "ok",
+                };
+                self.demote(mpv, severity.demotion_steps(), reason, now);
+            }
+        }
+        current.super_resolution = self.status();
+    }
+}
+
 struct Direct<'a> {
     mpv: &'a Mpv,
     runtime: platform::Runtime,
+    enhancement: MobileEnhancement,
 }
 
 impl VideoOutput for Direct<'_> {
@@ -297,11 +704,40 @@ impl VideoOutput for Direct<'_> {
     fn command(&mut self, command: VideoCommand, _: &Phase, _: &mut Measurements) -> Changes {
         if let VideoCommand::Resize([width, height]) = command {
             platform::resize(self.mpv, &self.runtime, width, height);
+            self.enhancement.set_output_size([width, height]);
+            self.enhancement.sync(self.mpv, Instant::now(), "resize");
+            return Changes {
+                status: self.enhancement.requested != SuperResolution::Off,
+                redraw: false,
+            };
         }
         Changes::default()
     }
     fn capture(&self, request: Infallible) {
         match request {}
+    }
+    fn reset(&mut self) {
+        self.enhancement.interrupt(Instant::now());
+    }
+    fn seek(&mut self) {
+        self.enhancement.interrupt(Instant::now());
+    }
+    fn reconfigure(&mut self) {
+        let speed = self
+            .mpv
+            .get_property::<f64>("speed")
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.)
+            .unwrap_or(1.);
+        let display = media_mpv::dimensions(self.mpv, "dwidth", "dheight");
+        let rotation = self
+            .mpv
+            .get_property::<i64>("video-out-params/rotate")
+            .unwrap_or_default();
+        self.enhancement
+            .refresh_from_mpv(self.mpv, display, rotation, speed);
+        self.enhancement
+            .sync(self.mpv, Instant::now(), "reconfigure");
     }
     fn can_fallback(&self) -> bool {
         false
@@ -315,27 +751,31 @@ impl VideoOutput for Direct<'_> {
             return Ok(None);
         }
         platform::validate(self.mpv, &self.runtime)?;
+        self.enhancement.refresh_from_mpv(
+            self.mpv,
+            pass.display_size,
+            pass.rotation,
+            pass.status.speed,
+        );
+        self.enhancement.sync(self.mpv, pass.now, "first_frame");
         Ok(Some(()))
     }
-}
 
-fn apply_super_resolution(
-    mpv: &Mpv,
-    preset: SuperResolution,
-    shader_dir: Option<&PathBuf>,
-) -> Result<(), String> {
-    if preset == SuperResolution::Off {
-        return Ok(());
+    fn capabilities(&self, current: &mut Status) {
+        current.super_resolution = self.enhancement.status();
+        current.supports_super_resolution = self.enhancement.gpu_enabled;
     }
-    let directory = shader_dir
-        .cloned()
-        .unwrap_or_else(|| std::env::temp_dir().join("giligili-shaders"));
-    let staged = shaders::stage_preset(&directory, preset, false)?;
-    let cpaths = staged
-        .iter()
-        .map(|path| shaders::shader_cpath(path))
-        .collect::<Result<Vec<_>, _>>()?;
-    shaders::apply_glsl_shaders(mpv, &cpaths)
+
+    fn statistics(
+        &mut self,
+        current: &mut Status,
+        previous: &Status,
+        playing: bool,
+        observed_at: Instant,
+    ) {
+        self.enhancement
+            .on_statistics(self.mpv, current, previous, playing, observed_at);
+    }
 }
 
 fn play(
@@ -382,9 +822,8 @@ fn play(
     })
     .map_err(|e| e.to_string())?;
     configured.map_err(|e| e.to_string())?;
-    if !request.audio_only && output.super_resolution != SuperResolution::Off {
-        apply_super_resolution(&mpv, output.super_resolution, request.shader_dir.as_ref())?;
-    }
+    let shader_dir = request.shader_dir.clone();
+    let surface_size = request.surface_size;
     if reporter.is_closed() {
         return Ok(());
     }
@@ -402,8 +841,24 @@ fn play(
     if shutdown.is_null() {
         return Err("mpv client".into());
     }
-    let result = Session::new(&mpv, gain)
-        .and_then(|mut session| session.play(job, |_, _| Ok(Direct { mpv: &mpv, runtime })));
+    let enhancement = MobileEnhancement::new(
+        &mpv,
+        output.super_resolution,
+        platform::platform(),
+        platform::default_decode(&runtime),
+        platform::gpu_enabled(&runtime),
+        shader_dir,
+        surface_size,
+    );
+    let result = Session::new(&mpv, gain).and_then(|mut session| {
+        session.play(job, |_, _| {
+            Ok(Direct {
+                mpv: &mpv,
+                runtime,
+                enhancement,
+            })
+        })
+    });
     drop(mpv);
     unsafe { libmpv2_sys::mpv_terminate_destroy(shutdown) };
     result
@@ -531,6 +986,25 @@ struct Metadata<'a> {
     audio_codec: Option<&'a str>,
     channels: Option<u32>,
     sample_rate: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enhancement: Option<&'static str>,
+}
+
+fn enhancement_summary(enhancement: Enhancement) -> Option<&'static str> {
+    if enhancement.requested == SuperResolution::Off {
+        return None;
+    }
+    match enhancement.pipeline {
+        Some(pipeline) => Some(pipeline.label()),
+        None => match enhancement.state {
+            EnhancementState::Bypassed => Some("bypassed"),
+            EnhancementState::Direct => Some("direct"),
+            EnhancementState::Failed => Some("failed"),
+            EnhancementState::Unavailable => Some("unavailable"),
+            EnhancementState::Pending | EnhancementState::Off => None,
+            EnhancementState::Submitted | EnhancementState::Recovered => None,
+        },
+    }
 }
 
 fn snapshot(status: &Status, frame: bool) -> Snapshot<'_> {
@@ -578,6 +1052,7 @@ fn snapshot(status: &Status, frame: bool) -> Snapshot<'_> {
             audio_codec: audio.and_then(|a| a.codec.as_deref()),
             channels: audio.and_then(|a| a.channel_count),
             sample_rate: audio.and_then(|a| a.sample_rate),
+            enhancement: enhancement_summary(status.super_resolution),
         },
         video_bitrate: stats.video_bitrate,
         audio_bitrate: stats.audio_bitrate,
@@ -671,6 +1146,9 @@ mod tests {
             "hardware": "software",
             "superResolution": "anime4k_m",
             "hdr": true,
+            "hdrContent": true,
+            "sourceHeight": 2160,
+            "sourceFps": 60.0,
             "shaderDir": "/tmp/shaders",
             "surfaceSize": [1920, 1080]
         }))?;
@@ -678,6 +1156,9 @@ mod tests {
         assert_eq!(output.hardware, HardwareDecode::Off);
         assert_eq!(output.super_resolution, SuperResolution::Anime4kM);
         assert_eq!(output.hdr, HdrOutput::Auto);
+        assert!(req.hdr_content);
+        assert_eq!(req.source_height, Some(2160));
+        assert_eq!(req.source_fps, Some(60.0));
         assert_eq!(
             req.shader_dir.as_deref(),
             Some(std::path::Path::new("/tmp/shaders"))
@@ -731,12 +1212,10 @@ mod tests {
         });
         request.volume_gain_db = -4.;
         request.audio_delay_ms = -175;
-        request.hardware = DecodeMode::Software;
-        request.super_resolution = ShaderPreset::Anime4kS;
-        let shader_dir =
-            std::env::temp_dir().join(format!("giligili-mobile-mpv-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&shader_dir);
-        request.shader_dir = Some(shader_dir.clone());
+        request.hardware = DecodeMode::Auto;
+        request.super_resolution = ShaderPreset::ArtCnnC4F16;
+        let shader_dir = tempfile::tempdir()?;
+        request.shader_dir = Some(shader_dir.path().to_path_buf());
         unsafe { libmpv2_sys::load(std::path::Path::new("libmpv.so.2"))? };
         let (output, gain) = request.output();
         assert_eq!(output.volume.level, 60);
@@ -747,7 +1226,100 @@ mod tests {
             init.set_option("ao", "null")?;
             init.set_option("hwdec", "no")
         })?;
-        apply_super_resolution(&mpv, output.super_resolution, request.shader_dir.as_ref())?;
+        let mut controller = MobileEnhancement::new(
+            &mpv,
+            output.super_resolution,
+            MobilePlatform::AndroidGles,
+            MobileDecodePath::CopyBack,
+            true,
+            request.shader_dir.clone(),
+            Some([2247, 1264]),
+        );
+        let now = Instant::now();
+        controller.context.source = Some([1920, 1080]);
+        controller.context.effective_fps = Some(30.);
+        controller.context.range = Some(DynamicRange::Sdr);
+        controller.context.bit_depth = Some(8);
+        controller.sync(&mpv, now, "test_landscape_30");
+        assert_eq!(
+            controller.installed,
+            Some(EnhancementPipeline::MobileFsr(
+                media_core::playback::EnhancementTier::Quality
+            ))
+        );
+        let shaders_prop = mpv.get_property::<String>("glsl-shaders")?;
+        assert!(
+            shaders_prop.contains("FSR_EASU.glsl") && shaders_prop.contains("FSR_RCAS_sharp.glsl"),
+            "unexpected glsl-shaders: {shaders_prop}"
+        );
+        assert!(!shaders_prop.contains("ArtCNN"));
+
+        controller.set_output_size([1264, 711]);
+        controller.sync(&mpv, now + Duration::from_secs(1), "test_portrait_bypass");
+        assert_eq!(controller.installed, None);
+        assert_eq!(controller.state, EnhancementState::Bypassed);
+        assert!(mpv.get_property::<String>("glsl-shaders")?.is_empty());
+
+        controller.set_output_size([2247, 1264]);
+        controller.context.effective_fps = Some(60.);
+        controller.sync(&mpv, now + Duration::from_secs(2), "test_landscape_60");
+        assert_eq!(
+            controller.installed,
+            Some(EnhancementPipeline::MobileFsr(
+                media_core::playback::EnhancementTier::Performance
+            ))
+        );
+        let shaders_60 = mpv.get_property::<String>("glsl-shaders")?;
+        assert!(
+            shaders_60.contains("FSR_EASU.glsl") && shaders_60.contains("FSR_RCAS_balanced.glsl"),
+            "unexpected 60fps glsl-shaders: {shaders_60}"
+        );
+
+        let mut status = Status {
+            phase: Phase::Playing,
+            speed: 1.,
+            display_size: Some([1920, 1080]),
+            info: Some(Arc::new(media_core::playback::PlaybackInfo {
+                video: Some(media_core::playback::VideoStreamInfo {
+                    resolution: Some([1920, 1080]),
+                    source_fps: Some(60.),
+                    hardware_decoder: Some(HardwareDecoder::Hardware("mediacodec-copy".into())),
+                    color: media_core::playback::VideoColor {
+                        bit_depth: Some(8),
+                        dynamic_range: Some(DynamicRange::Sdr),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let previous = status.clone();
+        controller.on_statistics(
+            &mpv,
+            &mut status,
+            &previous,
+            true,
+            now + Duration::from_secs(4),
+        );
+        assert_eq!(
+            controller.installed,
+            Some(EnhancementPipeline::MobileFsr(
+                media_core::playback::EnhancementTier::Performance
+            ))
+        );
+        status.stats.output_dropped_frames = Some(20);
+        controller.on_statistics(
+            &mpv,
+            &mut status,
+            &previous,
+            true,
+            now + Duration::from_secs(5),
+        );
+        assert_eq!(controller.installed, None);
+        assert_eq!(controller.state, EnhancementState::Bypassed);
+        assert!(mpv.get_property::<String>("glsl-shaders")?.is_empty());
         assert_eq!(
             mpv.get_property::<i64>("options/demuxer-max-bytes")?,
             64 * 1024 * 1024
@@ -755,17 +1327,12 @@ mod tests {
         assert_eq!(mpv.get_property::<f64>("options/cache-secs")?, 30.);
         assert!((mpv.get_property::<f64>("options/audio-delay")? - (-0.175)).abs() < 1e-6);
         assert_eq!(mpv.get_property::<String>("options/hwdec")?, "no");
-        let shaders_prop = mpv.get_property::<String>("glsl-shaders")?;
-        assert!(
-            shaders_prop.contains("Anime4K_Upscale_CNN_x2_S.glsl"),
-            "unexpected glsl-shaders: {shaders_prop}"
-        );
         if let Ok(db) = mpv.get_property::<f64>("options/volume-gain") {
             assert_eq!(db, -4.);
         } else {
             assert!(mpv.get_property::<String>("options/af")?.contains("-4dB"));
         }
-        let _ = std::fs::remove_dir_all(&shader_dir);
+        drop(shader_dir);
 
         let mut live_request = self::request()?;
         live_request.live = true;

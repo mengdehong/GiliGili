@@ -355,7 +355,7 @@ fn retry_after_delays_the_next_range_request() {
                     .unwrap()
                     .into());
             }
-            assert!(limited.get().unwrap().elapsed() >= Duration::from_secs(1));
+            assert!(limited.get().unwrap().elapsed() >= retry_wait(Duration::from_secs(1)));
             Ok(partial(&bytes, range.unwrap()))
         })
     });
@@ -530,4 +530,196 @@ fn anomalous_offsets_and_empty_ranges_do_not_panic() {
 
     let outcome = fetch_part(0..0, 0, |_| unreachable!(), |_, _| true);
     assert!(matches!(outcome, Attempt::Complete));
+}
+
+mod property_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[derive(Clone, Debug)]
+    enum SchedOp {
+        Advance(u64),
+        Schedule,
+        Finish { slot: usize, outcome: FinishOutcome },
+    }
+
+    #[derive(Clone, Debug)]
+    enum FinishOutcome {
+        Complete,
+        Superseded,
+        Unsupported,
+        Failed,
+        Retry(Option<u64>),
+    }
+
+    fn sched_op_strategy() -> impl Strategy<Value = SchedOp> {
+        let outcome = prop_oneof![
+            Just(FinishOutcome::Complete),
+            Just(FinishOutcome::Superseded),
+            Just(FinishOutcome::Unsupported),
+            Just(FinishOutcome::Failed),
+            prop::option::of(prop_oneof![0u64..=100, Just(31_000u64)]).prop_map(FinishOutcome::Retry),
+        ];
+        prop_oneof![
+            (0u64..=120).prop_map(SchedOp::Advance),
+            Just(SchedOp::Schedule),
+            (0usize..16, outcome).prop_map(|(slot, outcome)| SchedOp::Finish { slot, outcome }),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn window_aimd_stays_within_bounds_and_adjusts_deterministically(
+            initial_limit in 1usize..=WORKERS,
+            outcomes in prop::collection::vec(any::<bool>(), 1..=80),
+        ) {
+            let mut window = Window { limit: initial_limit, successes: 0 };
+            for success in outcomes {
+                let prev_limit = window.limit;
+                let prev_successes = window.successes;
+                window.record(success);
+                prop_assert!((1..=WORKERS).contains(&window.limit));
+                prop_assert!(window.successes < window.limit);
+                if !success {
+                    prop_assert_eq!(window.limit, (prev_limit / 2).max(1));
+                    prop_assert_eq!(window.successes, 0);
+                } else if prev_successes + 1 >= prev_limit {
+                    prop_assert_eq!(window.limit, (prev_limit + 1).min(WORKERS));
+                    prop_assert_eq!(window.successes, 0);
+                } else {
+                    prop_assert_eq!(window.limit, prev_limit);
+                    prop_assert_eq!(window.successes, prev_successes + 1);
+                }
+            }
+        }
+
+        #[test]
+        fn pure_instant_scheduler_preserves_lane_and_part_invariants(
+            num_lanes in 1usize..=4,
+            num_parts in 1usize..=6,
+            ops in prop::collection::vec(sched_op_strategy(), 1..=40),
+        ) {
+            let mut now = Instant::now();
+            let mut lanes: Vec<_> = (0..num_lanes).map(|_| Lane::new(now)).collect();
+            let mut parts: Vec<_> = (0..num_parts)
+                .map(|i| Part {
+                    path: PathBuf::new(),
+                    range: (i as u64 * 100)..((i as u64 + 1) * 100),
+                    file: None,
+                    state: PartState::Pending,
+                    complete: Arc::default(),
+                })
+                .collect();
+            let mut in_flight: Vec<(usize, usize)> = Vec::new();
+            let mut terminal_lanes = vec![false; num_lanes];
+
+            for op in ops {
+                match op {
+                    SchedOp::Advance(dt_ms) => {
+                        now += Duration::from_millis(dt_ms);
+                    }
+                    SchedOp::Schedule => {
+                        let decision = assignment(&lanes, &parts, now);
+                        let has_pending = parts.iter().any(|p| p.state.is_pending());
+                        if let Some((lane_idx, part_idx)) = decision {
+                            prop_assert!(lanes[lane_idx].can_schedule(now));
+                            prop_assert!(!terminal_lanes[lane_idx]);
+                            if has_pending {
+                                prop_assert!(parts[part_idx].state.is_pending());
+                            } else {
+                                prop_assert!(parts[part_idx].state.can_race(lane_idx, now));
+                            }
+                            for (other_idx, other) in lanes.iter().enumerate() {
+                                if other.can_schedule(now)
+                                    && (has_pending
+                                        || parts.iter().any(|p| p.state.can_race(other_idx, now)))
+                                {
+                                    prop_assert!(lanes[lane_idx].active <= other.active);
+                                }
+                            }
+                            parts[part_idx].state.assign(lane_idx, now);
+                            lanes[lane_idx].active += 1;
+                            in_flight.push((lane_idx, part_idx));
+                        } else {
+                            for (lane_idx, lane) in lanes.iter().enumerate() {
+                                if lane.can_schedule(now) {
+                                    prop_assert!(!has_pending);
+                                    for part in &parts {
+                                        prop_assert!(!part.state.can_race(lane_idx, now));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    SchedOp::Finish { slot, outcome } => {
+                        if in_flight.is_empty() {
+                            continue;
+                        }
+                        let idx = slot % in_flight.len();
+                        let (lane_idx, part_idx) = in_flight.remove(idx);
+                        parts[part_idx].state.release(lane_idx, now);
+                        lanes[lane_idx].active = lanes[lane_idx].active.saturating_sub(1);
+                        match outcome {
+                            FinishOutcome::Complete => {
+                                parts[part_idx].state = PartState::Complete;
+                                lanes[lane_idx].record_complete();
+                            }
+                            FinishOutcome::Superseded => {}
+                            FinishOutcome::Unsupported => {
+                                lanes[lane_idx].mark_unsupported();
+                                terminal_lanes[lane_idx] = true;
+                            }
+                            FinishOutcome::Failed => {
+                                lanes[lane_idx].mark_failed("src", "err");
+                                terminal_lanes[lane_idx] = true;
+                            }
+                            FinishOutcome::Retry(delay_ms) => {
+                                let delay = delay_ms.map(Duration::from_millis);
+                                lanes[lane_idx].retry("src", delay, now);
+                                if !lanes[lane_idx].is_available() {
+                                    terminal_lanes[lane_idx] = true;
+                                } else {
+                                    prop_assert!(!lanes[lane_idx].can_schedule(now));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for (i, lane) in lanes.iter().enumerate() {
+                    let expected_active = in_flight.iter().filter(|&&(l, _)| l == i).count();
+                    prop_assert_eq!(lane.active, expected_active);
+                    if terminal_lanes[i] {
+                        prop_assert!(!lane.is_available());
+                        prop_assert!(!lane.can_schedule(now));
+                    }
+                }
+
+                for (j, part) in parts.iter().enumerate() {
+                    if matches!(part.state, PartState::Complete) {
+                        continue;
+                    }
+                    let mut expected: Vec<_> = in_flight
+                        .iter()
+                        .filter_map(|&(l, p)| (p == j).then_some(l))
+                        .collect();
+                    expected.sort_unstable();
+                    let mut actual = match &part.state {
+                        PartState::Pending => Vec::new(),
+                        PartState::Downloading { lane, .. } => vec![*lane],
+                        PartState::Raced { lanes } => lanes.clone(),
+                        PartState::Complete => unreachable!(),
+                    };
+                    actual.sort_unstable();
+                    prop_assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
 }

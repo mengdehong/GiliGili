@@ -5,11 +5,11 @@ use gpui_kit::{
     component::{Disableable, checkbox::Checkbox},
     div,
     prelude::*,
-    px, rems, rgb, transparent_black,
+    px, relative, rgb, transparent_black,
 };
 
 use super::{MediaLayout, ROW, RowActions, interactive_row_with_hover};
-use crate::gallery::CardMenu;
+use crate::gallery::{CardMenu, CardOverlay};
 use crate::ui::{MediaRow, Palette, browse::CONTROL_HEIGHT, tabular_numbers};
 
 type SelectionHandler = dyn Fn(&bool, &mut Window, &mut App);
@@ -92,7 +92,7 @@ impl VideoRow {
         let grid = self.layout == MediaLayout::Grid;
         let content = div().id("video-row-content").flex().flex_1().min_w_0();
         let content = match self.layout {
-            MediaLayout::List => content.items_center().gap_3(),
+            MediaLayout::List => content.group(CardOverlay::GROUP).items_center().gap_3(),
             MediaLayout::Grid => content.flex_col().gap_2(),
         };
         let accent = rgb(match self.layout {
@@ -134,25 +134,38 @@ impl VideoRow {
                             .group_hover(ROW, move |title| title.text_color(accent))
                             .child(title.to_owned()),
                     )
-                    .when_some(self.menu.as_ref(), |text, menu| {
-                        text.relative().child(menu.more().absolute().bottom_0().right_0())
-                    })
-                    .when(!grid && self.menu.is_some() && subtitle.is_empty(), |text| {
-                        text.pr(crate::ui::rem(22.))
-                    })
-                    .when(grid || !subtitle.is_empty(), |text| {
-                        text.child(
-                            Self::caption(self.palette, self.layout)
-                                .when(grid, |caption| {
-                                    caption.h(crate::ui::rem(18.)).line_height(crate::ui::rem(18.))
-                                })
-                                .when(self.menu.is_some(), |caption| caption.pr(crate::ui::rem(22.)))
-                                .text_xs()
-                                .truncate()
-                                .child(subtitle.to_owned()),
-                        )
-                    }),
+                    .children(self.footer(subtitle)),
             )
+    }
+
+    fn footer(&self, subtitle: &str) -> Option<Div> {
+        let grid = self.layout == MediaLayout::Grid;
+        if !grid && subtitle.is_empty() && self.metadata.is_empty() && self.menu.is_none() {
+            return None;
+        }
+        let caption = || Self::caption(self.palette, self.layout).text_xs().min_w_0().truncate();
+        let label = if grid {
+            caption().line_height(crate::ui::rem(18.)).child(subtitle.to_owned())
+        } else if self.metadata.is_empty() {
+            caption().child(subtitle.to_owned())
+        } else {
+            let metadata = caption().font_features(tabular_numbers()).child(self.metadata.clone());
+            if subtitle.is_empty() {
+                metadata
+            } else {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(caption().flex_1().child(subtitle.to_owned()))
+                    .child(metadata.max_w(relative(0.55)))
+            }
+        };
+        Some(
+            label
+                .when_some(self.menu.as_ref(), |label, menu| menu.metadata_row(label))
+                .when(grid, |footer| footer.h(crate::ui::rem(18.))),
+        )
     }
 
     pub fn menu(mut self, menu: Option<CardMenu>) -> Self {
@@ -206,7 +219,7 @@ impl VideoRow {
                     .bg(self.palette.card_action_fill())
             })
         });
-        let metadata = (!self.metadata.is_empty()).then(|| {
+        let metadata = (grid && !self.metadata.is_empty()).then(|| {
             Self::caption(self.palette, self.layout)
                 .min_w_0()
                 .truncate()
@@ -268,24 +281,12 @@ impl VideoRow {
                 .children(checkbox)
                 .children(actions)
         } else {
-            let details = (metadata.is_some() || self.actions.is_some()).then(|| {
-                div()
-                    .self_stretch()
-                    .min_w_0()
-                    .max_w(rems(17.))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .items_end()
-                    .child(div().flex_none().h(CONTROL_HEIGHT).children(self.actions))
-                    .children(metadata.map(|metadata| metadata.text_right()))
-            });
             row.items_center()
                 .min_h(self.metrics.height)
                 .gap_3()
                 .children(checkbox)
                 .child(content)
-                .children(details)
+                .children(self.actions)
         }
     }
 }
@@ -483,32 +484,28 @@ mod tests {
                 let video = VideoCardMenu::new(link, "视频", None, None);
                 let remove = CardRemoval::new("移除", false, |_, _, _| {});
                 let metrics = MediaRow::new(360., 1.);
+                let quick = || {
+                    (self.0 == MediaLayout::Grid).then(|| video.later(cx).button().into_any_element())
+                };
                 let rows = [
-                    (
-                        "history",
-                        Some(video.later(cx).button().into_any_element()),
-                        Some("12:34"),
-                        true,
-                    ),
-                    ("later", Some(video.favorite_button(None, false, cx)), None, true),
-                    (
-                        "favorites",
-                        Some(video.later(cx).button().into_any_element()),
-                        Some("昨天 · 20播放"),
-                        false,
-                    ),
+                    ("history", quick(), Some("12:34"), true),
+                    ("later", Some(video.favorite_button(self.0, None, false, cx)), None, true),
+                    ("favorites", quick(), Some("昨天 · 20播放"), false),
                     ("single", None, None, false),
                 ];
                 div().flex().flex_col().w(px(360.)).children(rows.into_iter().map(
                     |(id, quick, metadata, compact)| {
                         let row = VideoRow::new(id, self.0, metrics, Palette::DARK)
                             .compact(compact)
-                            .metadata(metadata.map(str::to_owned));
-                        let content = row.content("视频", "UP 主", Some(div().size_full()));
+                            .metadata(metadata.map(str::to_owned))
+                            .menu(CardMenu::managed(None, None, Some(remove.clone())));
+                        let content = row
+                            .content("视频", "UP 主", Some(div().size_full()))
+                            .debug_selector(move || format!("{id}-content"));
                         let actions = RowActions::default().children(quick).child(
                             div()
                                 .debug_selector(move || format!("{id}-remove"))
-                                .child(remove.button()),
+                                .child(remove.button(self.0)),
                         );
                         row.actions(Some(actions))
                             .render(content)
@@ -535,6 +532,11 @@ mod tests {
             assert_eq!(offset("history", "history-remove"), later);
             assert_eq!(offset("favorites", "favorites-remove"), later);
             assert_eq!(offset("single", "single-remove"), later);
+            if layout == MediaLayout::List {
+                let right = cx.debug_bounds("single-content").unwrap().right();
+                assert_eq!(cx.debug_bounds("history-content").unwrap().right(), right);
+                assert_eq!(cx.debug_bounds("favorites-content").unwrap().right(), right);
+            }
         }
     }
 
@@ -563,7 +565,8 @@ mod tests {
                     .on_click(cx.listener(|view, _, _, _| view.opens += 1));
                 let action = |id: &'static str, icon| {
                     div().debug_selector(move || id.into()).child(
-                        RowActions::icon_button(id, icon, id)
+                        MediaLayout::Grid
+                            .action_button(id, icon, id)
                             .disabled(self.disabled)
                             .on_click(cx.listener(move |view, _, _, _| view.actions.push(id))),
                     )

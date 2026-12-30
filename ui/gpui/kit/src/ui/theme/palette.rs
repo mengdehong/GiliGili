@@ -4,8 +4,6 @@ use gpui_kit::{
     App, Axis, Background, linear_color_stop, linear_gradient, FontWeight, Rgba, Window,
     component::ThemeMode, rgb,
 };
-use material_colors::scheme::Scheme;
-use platform::desktop::WindowMaterial;
 use ui_core::{
     preferences::{
         DarkTheme, LightTheme, ThemeColors, ThemePreset, ThemeSettings, WallpaperAdjustments,
@@ -30,8 +28,6 @@ struct WallpaperPanel {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct WallpaperColors {
-    primary: u32,
-    on_primary: u32,
     on_selection: u32,
     panel_accent: u32,
     panel_selection: u32,
@@ -43,8 +39,6 @@ struct WallpaperColors {
 pub struct Palette {
     colors: Option<WallpaperColors>,
     mode: ThemeMode,
-    material: WindowMaterial,
-    material_effect: u8,
     panel: Option<WallpaperPanel>,
     pub background: u32,
     pub chrome: u32,
@@ -56,6 +50,8 @@ pub struct Palette {
     pub meta: u32,
     pub border: u32,
     pub accent: u32,
+    primary: Option<u32>,
+    on_primary: u32,
     pub hover: u32,
     pub pressed: u32,
     pub selection: u32,
@@ -64,36 +60,10 @@ pub struct Palette {
     pub warning: StatusColor,
     pub success: StatusColor,
     pub info: StatusColor,
+    pub author_badge: StatusColor,
     family: Accent,
     pub(super) primary_hover: u32,
     pub(super) primary_active: u32,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MaterialPreview {
-    pub opacity: Option<u8>,
-    pub effect: Option<u8>,
-}
-
-thread_local! {
-    static PREVIEW: std::cell::RefCell<Option<MaterialPreview>> = const { std::cell::RefCell::new(None) };
-}
-
-impl MaterialPreview {
-    pub fn read() -> Option<Self> {
-        PREVIEW.with(|cell| *cell.borrow())
-    }
-
-    pub fn set(preview: Option<MaterialPreview>) -> bool {
-        PREVIEW.with(|cell| {
-            let mut current = cell.borrow_mut();
-            if *current == preview {
-                return false;
-            }
-            *current = preview.filter(|p| p.opacity.is_some() || p.effect.is_some());
-            true
-        })
-    }
 }
 
 impl Palette {
@@ -118,8 +88,6 @@ impl Palette {
         };
         Self {
             mode,
-            material: WindowMaterial::Solid,
-            material_effect: 0,
             panel: None,
             colors: None,
             family,
@@ -136,6 +104,11 @@ impl Palette {
             hover: base.hover,
             pressed: base.pressed,
             accent: accent.fill,
+            primary: None,
+            on_primary: match mode {
+                ThemeMode::Light => 0xffffff,
+                ThemeMode::Dark => 0x102735,
+            },
             primary_hover: accent.hover,
             primary_active: accent.active,
             selection: accent.selection,
@@ -143,6 +116,7 @@ impl Palette {
             warning: status.warning,
             success: status.success,
             info: status.info,
+            author_badge: status.author_badge,
         }
     }
 
@@ -150,21 +124,17 @@ impl Palette {
         design::theme::generated::random_seed(previous)
     }
 
-    pub fn generated([r, g, b]: [u8; 3], mode: ThemeMode) -> Self {
+    pub fn generated(seed: [u8; 3], mode: ThemeMode) -> Self {
         thread_local! {
             static PAIR: Cell<Option<([u8; 3], Palette, Palette)>> = const { Cell::new(None) };
         }
-        let seed = [r, g, b];
         let (_, light, dark) = PAIR.get().filter(|(key, ..)| *key == seed).unwrap_or_else(|| {
             let schemes = design::theme::generated::schemes(seed);
-            let make = |base: Self, scheme: &Scheme| {
-                let palette = base.with_scheme(scheme);
-                palette.customized(ThemeColors {
-                    accent: Some(((palette.accent << 8) | 255).to_be_bytes()),
-                    ..Default::default()
-                })
-            };
-            let pair = (seed, make(Self::LIGHT, &schemes.light), make(Self::DARK, &schemes.dark));
+            let pair = (
+                seed,
+                Self::from_generated(ThemeMode::Light, schemes.light),
+                Self::from_generated(ThemeMode::Dark, schemes.dark),
+            );
             PAIR.set(Some(pair));
             pair
         });
@@ -174,35 +144,25 @@ impl Palette {
         }
     }
 
-    fn with_scheme(mut self, scheme: &Scheme) -> Self {
-        let base = Base::from_scheme(scheme, self.is_dark());
-        self.background = base.background;
-        self.chrome = base.chrome;
-        self.surface = base.surface;
-        self.popover = base.popover;
-        self.ink = base.ink;
-        self.muted = base.muted;
-        self.meta = base.meta;
-        self.border = base.border;
-        self.input = base.input;
-        self.scrollbar_hover = base.scrollbar_hover;
-        self.hover = base.hover;
-        self.pressed = base.pressed;
-        self.accent = scheme.primary.as_u32();
-        self
+    fn from_generated(mode: ThemeMode, scheme: design::theme::Palette) -> Self {
+        Self {
+            accent: scheme.accent_ink,
+            primary: Some(scheme.accent.fill),
+            on_primary: scheme.on_accent,
+            primary_hover: scheme.accent.hover,
+            primary_active: scheme.accent.active,
+            selection: scheme.accent.selection,
+            ..Self::new(mode, scheme.base, Accent::Custom(scheme.player_accent))
+        }
     }
 
-    pub(in crate::ui) fn with_wallpaper_scheme(self, scheme: &Scheme) -> Self {
-        let mut palette = self.with_scheme(scheme);
-        palette.primary_hover = shade(palette.accent, palette.ink, 10);
-        palette.primary_active = shade(palette.accent, palette.ink, 18);
-        palette.selection = scheme.primary_container.as_u32();
+    pub(in crate::ui) fn with_wallpaper_scheme(self, scheme: design::theme::Palette) -> Self {
+        let mut palette = Self::from_generated(self.mode, scheme);
+        palette.family = self.family;
         palette.colors = Some(WallpaperColors {
-            primary: palette.accent,
-            on_primary: scheme.on_primary.as_u32(),
-            on_selection: scheme.on_primary_container.as_u32(),
+            on_selection: palette.accent,
             panel_accent: palette.accent,
-            panel_selection: scheme.on_primary_container.as_u32(),
+            panel_selection: palette.accent,
             chrome_accent: palette.accent,
             focus_ring: palette.accent,
         });
@@ -250,10 +210,10 @@ impl Palette {
             let selected_panel = luminance(u32::from(backdrop.blend(surface).blend(selection)) >> 8);
             colors.panel_selection = readable(colors.panel_selection, selected_panel, 4.5);
             colors.on_selection = readable(colors.on_selection, selected, 4.5);
-            colors.chrome_accent = readable(colors.primary, selected_chrome, 4.5);
-            colors.panel_accent = readable(colors.primary, panel, 4.5);
-            colors.focus_ring = readable(colors.primary, paper, 3.);
-            self.accent = readable(colors.primary, paper, 4.5);
+            colors.chrome_accent = readable(self.accent, selected_chrome, 4.5);
+            colors.panel_accent = readable(self.accent, panel, 4.5);
+            colors.focus_ring = readable(self.accent, paper, 3.);
+            self.accent = readable(self.accent, paper, 4.5);
             self.colors = Some(colors);
         }
         self
@@ -263,8 +223,12 @@ impl Palette {
         self.colors.is_some()
     }
 
+    pub(in crate::ui) fn has_generated_colors(self) -> bool {
+        self.primary.is_some()
+    }
+
     pub fn primary_fill(self) -> u32 {
-        self.colors.map_or(self.accent, |colors| colors.primary)
+        self.primary.unwrap_or(self.accent)
     }
 
     pub fn selection_ink(self) -> u32 {
@@ -313,6 +277,16 @@ impl Palette {
 
     pub fn interface_alpha(self) -> f32 {
         f32::from(self.panel.map_or(100, |panel| panel.opacity)) / 100.
+    }
+
+    pub(in crate::ui) fn generated_in_scope(mode: ThemeMode, cx: &App) -> bool {
+        if let Some(palette) = cx.try_global::<Self>() {
+            return palette.has_generated_colors();
+        }
+        cx.try_global::<CurrentSettings>().is_some_and(|settings| {
+            let theme = &settings.0.theme;
+            theme.seed().is_some() && theme.preset(mode) == ThemePreset::generated(mode)
+        })
     }
 
     pub fn wallpaper(cx: &App) -> Option<Self> {
@@ -382,7 +356,7 @@ impl Palette {
     }
 
     pub fn soft_fill(self, opacity: f32) -> Rgba {
-        if self.follows_wallpaper() {
+        if self.has_generated_colors() {
             self.selection_fill()
         } else {
             self.accent_fill(opacity)
@@ -398,6 +372,9 @@ impl Palette {
     }
 
     pub fn segment_fill(self) -> Option<Rgba> {
+        if self.has_generated_colors() && !self.has_wallpaper() {
+            return Some(self.selection_fill());
+        }
         self.panel.map(|_| {
             let color = if self.is_dark() {
                 self.pressed
@@ -498,13 +475,7 @@ impl Palette {
     }
 
     pub fn on_accent(self) -> u32 {
-        if let Some(colors) = self.colors {
-            colors.on_primary
-        } else if self.is_dark() {
-            0x102735
-        } else {
-            0xffffff
-        }
+        self.on_primary
     }
 
     pub(super) fn danger_hover(self) -> u32 {
@@ -571,89 +542,8 @@ impl Palette {
         }
     }
 
-    pub fn with_preview(self, preview: Option<MaterialPreview>) -> Self {
-        let Some(preview) = preview else {
-            return self;
-        };
-        if self.material.is_solid() {
-            return self;
-        }
-        let opacity = preview.opacity.unwrap_or_else(|| {
-            if self.panel.is_some() {
-                self.panel.map_or(100, |panel| panel.opacity)
-            } else {
-                self.material.default_opacity(self.is_dark())
-            }
-        });
-        let effect = preview.effect.unwrap_or(self.material_effect);
-        self.with_material(self.material, Some(opacity.min(100)), Some(effect.min(100)))
-    }
-
     pub(super) fn for_mode(theme: &ThemeSettings, mode: ThemeMode) -> Self {
-        Self::for_preset(theme, theme.preset(mode)).with_material(
-            theme.material.effective(),
-            theme.material_opacity,
-            theme.material_effect,
-        )
-    }
-
-    pub(in crate::ui) fn with_material(
-        mut self,
-        material: WindowMaterial,
-        opacity: Option<u8>,
-        effect: Option<u8>,
-    ) -> Self {
-        let material = material.effective();
-        let dark = self.is_dark();
-        if material.is_solid() {
-            return self;
-        }
-        let opacity = opacity.unwrap_or_else(|| material.default_opacity(dark)).min(100);
-        let effect = effect.unwrap_or_else(|| material.default_effect(dark)).min(100);
-        let backdrop = if dark { 0x202020 } else { 0xf3f3f3 };
-        let adjustments = WallpaperAdjustments {
-            interface_opacity: Some(opacity),
-            chrome_opacity: opacity,
-            ..Default::default()
-        };
-        self = self.with_wallpaper(adjustments, rgb(backdrop));
-        self.material = material;
-        self.material_effect = effect;
-        self
-    }
-
-    pub fn window_fill(self) -> Rgba {
-        match self.material {
-            WindowMaterial::Solid => rgb(self.background),
-            _ => {
-                let effect = f32::from(self.material_effect) / 100.;
-                rgb(self.background).opacity((1. - effect).max(0.))
-            }
-        }
-    }
-
-    pub fn background_fill(self) -> Rgba {
-        if self.has_wallpaper() {
-            self.surface_fill()
-        } else {
-            rgb(self.background)
-        }
-    }
-
-    pub fn popover_fill(self) -> Rgba {
-        if self.has_wallpaper() {
-            rgb(self.popover).opacity(0.94 + self.interface_alpha() * 0.06)
-        } else {
-            rgb(self.popover)
-        }
-    }
-
-    pub fn workspace_fill(self) -> Rgba {
-        if self.material.is_solid() {
-            rgb(self.background)
-        } else {
-            rgb(self.background).opacity(0.)
-        }
+        Self::for_preset(theme, theme.preset(mode))
     }
 
     pub fn for_preset(theme: &ThemeSettings, preset: ThemePreset) -> Self {
@@ -703,7 +593,9 @@ impl Palette {
             self.muted = readable(self.muted, text_limit);
             self.meta = readable(self.meta, text_limit);
         }
-        let requested = colors.accent.map_or(self.accent, |color| blend(self.accent, color));
+        let requested = colors
+            .accent
+            .map_or(self.accent, |color| blend(self.primary_fill(), color));
         if colors.accent.is_some() {
             let media = adjust(requested, 0xffffff, |l| l >= 0.39);
             self.family = Accent::Custom(media);
@@ -716,14 +608,16 @@ impl Palette {
             self.on_accent(),
         ]);
         let fill = readable(requested, fill_limit);
-        self.selection = shade(self.background, fill, 13);
+        if colors.accent.is_some() || colors.background.is_some() {
+            self.selection = shade(self.background, fill, 13);
+        }
         self.accent = readable(fill, limit(&[self.selection]));
         if let Some(wallpaper) = &mut self.colors {
-            wallpaper.primary = self.accent;
             wallpaper.on_selection = self.accent;
             wallpaper.panel_selection = self.accent;
         }
-        if colors.accent.is_some() || self.accent != requested {
+        if colors.accent.is_some() || (self.primary.is_none() && self.accent != requested) {
+            self.primary = self.primary.map(|_| self.accent);
             let toward = if (luminance(self.accent) - luminance(ink)).abs() < 0.04 {
                 paper
             } else {
@@ -795,9 +689,9 @@ mod tests {
 
     #[test]
     fn wallpaper_scheme_preserves_button_pairs_and_adapts_to_each_surface() {
-        use material_colors::{color::Rgb, theme::ThemeBuilder};
-        for seed in [0x7da5c2, 0x32bc77, 0x9933ff, 0xff8822, 0xe21a37] {
-            let schemes = ThemeBuilder::with_source(Rgb::from_u32(seed)).build().schemes;
+        for seed in [0x7da5c2_u32, 0x32bc77, 0x9933ff, 0xff8822, 0xe21a37] {
+            let [_, r, g, b] = seed.to_be_bytes();
+            let schemes = design::theme::generated::schemes([r, g, b]);
             for (base, scheme, backdrop) in [
                 (Palette::LIGHT, schemes.light, 0x80919f),
                 (Palette::DARK, schemes.dark, 0x555960),
@@ -808,7 +702,7 @@ mod tests {
                         interface_opacity: Some(opacity),
                         ..Default::default()
                     };
-                    let p = base.with_wallpaper_scheme(&scheme).with_wallpaper(prefs, rgb(backdrop));
+                    let p = base.with_wallpaper_scheme(scheme).with_wallpaper(prefs, rgb(backdrop));
                     for fill in [p.primary_fill(), p.primary_hover, p.primary_active] {
                         check_text(p.on_accent(), fill);
                     }
@@ -826,7 +720,7 @@ mod tests {
                             >> 8,
                     );
                     assert_eq!(p.selection_fill().a, p.interface_alpha());
-                    assert_eq!(p.primary_fill(), scheme.primary.as_u32());
+                    assert_eq!(p.primary_fill(), scheme.accent.fill);
                     assert!(p.danger == base.danger && p.success == base.success);
                     assert!(p.gallery() == base.gallery());
                 }
@@ -973,7 +867,7 @@ mod tests {
             for fill in [p.accent, p.primary_hover, p.primary_active] {
                 check_text(p.on_accent(), fill);
             }
-            for status in [p.danger, p.warning, p.success, p.info] {
+            for status in [p.danger, p.warning, p.success, p.info, p.author_badge] {
                 check_text(status.ink, status.tint);
                 check_text(status.on_fill, status.ink);
             }
@@ -1001,6 +895,14 @@ mod tests {
             for mode in [ThemeMode::Light, ThemeMode::Dark] {
                 let base = Palette::for_mode(&theme, mode);
                 assert!(base == Palette::generated(seed, mode));
+                let shared = design::theme::Palette::generated(seed, base.is_dark());
+                assert_eq!(base.accent, shared.accent_ink);
+                assert_eq!(base.primary_fill(), shared.accent.fill);
+                assert_eq!(base.on_accent(), shared.on_accent);
+                assert_eq!(base.selection, shared.accent.selection);
+                assert_eq!(base.segment_fill(), Some(rgb(shared.accent.selection)));
+                assert_eq!(base.soft_fill(0.14), base.selection_fill());
+                assert_eq!(base.player().accent, shared.player_accent);
                 assert!(!base.has_wallpaper() && !base.follows_wallpaper());
                 let glass = base.with_wallpaper(Default::default(), rgb(base.background));
                 assert!(glass.has_wallpaper() && !glass.follows_wallpaper());
@@ -1012,9 +914,17 @@ mod tests {
                 for state in [base.hover, base.pressed, base.selection] {
                     check_text(base.accent, state);
                 }
-                for fill in [base.accent, base.primary_hover, base.primary_active] {
+                for fill in [base.primary_fill(), base.primary_hover, base.primary_active] {
                     check_text(base.on_accent(), fill);
                 }
+                let tinted = base.customized(ThemeColors {
+                    background: Some([120, 115, 180, 128]),
+                    ..Default::default()
+                });
+                assert_eq!(tinted.primary_fill(), base.primary_fill());
+                assert_eq!(tinted.player().accent, shared.player_accent);
+                check_text(tinted.accent, tinted.pressed);
+                check_text(tinted.accent, tinted.selection);
                 let custom = base.customized(ThemeColors {
                     accent: Some([245, 1, 104, 255]),
                     ..Default::default()
@@ -1120,54 +1030,5 @@ mod tests {
         ] {
             assert!(Palette::for_mode(&theme, theme.effective_mode(appearance)) == expected);
         }
-    }
-}
-
-#[cfg(test)]
-mod material_tests {
-    use super::*;
-    use ui_core::preferences::ThemeSettings;
-
-    fn mode() -> ThemeMode {
-        ThemeMode::Dark
-    }
-
-    #[test]
-    fn window_backdrop_follows_theme_background_and_material_effect() {
-        for effect in [0u8, 25, 50, 75, 100] {
-            let mut theme = ThemeSettings::default();
-            theme.material = WindowMaterial::Mica;
-            theme.material_opacity = Some(30);
-            theme.material_effect = Some(effect);
-            let palette = Palette::for_mode(&theme, mode());
-            let fill = palette.window_fill();
-            let expected_alpha = 1. - f32::from(effect) / 100.;
-            assert!((fill.a - expected_alpha).abs() < 0.01, "effect={effect} fill={fill:?}");
-            assert!((palette.background_fill().a - 0.3).abs() < 0.001);
-        }
-        let solid = Palette::for_mode(&ThemeSettings::default(), mode());
-        assert_eq!(solid.window_fill().a, 1.0);
-    }
-
-    #[test]
-    fn material_preview_applies_without_mutating_saved_preferences() {
-        let mut theme = ThemeSettings::default();
-        theme.material = WindowMaterial::Mica;
-        theme.material_opacity = Some(40);
-        theme.material_effect = Some(80);
-        MaterialPreview::set(None);
-        let base = Palette::for_mode(&theme, mode());
-        assert!((base.interface_alpha() - 0.4).abs() < 0.001);
-
-        MaterialPreview::set(Some(MaterialPreview { opacity: Some(15), effect: Some(95) }));
-        let previewed = Palette::for_mode(&theme, mode()).with_preview(MaterialPreview::read());
-        assert!((previewed.interface_alpha() - 0.15).abs() < 0.001);
-        assert!((previewed.window_fill().a - 0.05).abs() < 0.01);
-
-        MaterialPreview::set(None);
-        let restored = Palette::for_mode(&theme, mode()).with_preview(MaterialPreview::read());
-        assert!((restored.interface_alpha() - 0.4).abs() < 0.001);
-        assert_eq!(theme.material_opacity, Some(40));
-        assert_eq!(theme.material_effect, Some(80));
     }
 }

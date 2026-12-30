@@ -16,7 +16,6 @@ use ui_core::{
     accounts::AccountChanges, incognito::Incognito, playback::CdnSample,
     preferences::changes::DataRestored,
 };
-use ui_kit::ui::theme::MaterialPreview;
 use ui_kit::ui::{Palette, wallpaper::PreparedWallpaper};
 
 use crate::{
@@ -195,15 +194,13 @@ pub struct SettingsView {
     width: f32,
     pub(crate) settings: Settings,
     pub(crate) toolbar_height: Entity<gpui_kit::base::slider::SliderState>,
-    pub(crate) material_opacity: Entity<gpui_kit::base::slider::SliderState>,
-    pub(crate) material_effect: Entity<gpui_kit::base::slider::SliderState>,
-    pub(crate) danmaku_scroll_speed: Entity<gpui_kit::base::slider::SliderState>,
     pub(crate) settings_error: Option<String>,
     pub(crate) persistence: SettingsPersistence,
     pub(crate) account_view: Entity<AccountView>,
     pub(crate) cloud_privacy: Entity<crate::privacy::CloudPrivacy>,
     pub(crate) message_settings: Entity<MessageSettings>,
     pub(crate) custom_density: bool,
+    pub(super) subpages_open: bool,
     pub(crate) wallpaper: crate::appearance::WallpaperEditor,
     pub(crate) theme_editor: Option<crate::appearance::ThemeEditor>,
     pub(crate) shortcut_editor: ShortcutEditor,
@@ -241,7 +238,6 @@ impl Render for SettingsView {
         };
         let palette = Palette::current(window, cx);
         self.wallpaper.sync_opacity_slider(palette, window, cx);
-        self.sync_material_sliders(window, cx);
         ui_kit::ui::page::scaled_content(
             self.content_scale(),
             self.settings_page(active, self.width, palette, cx),
@@ -271,58 +267,7 @@ impl SettingsView {
                 .step(1.)
                 .default_value(f32::from(settings.window.toolbar_height))
         });
-        let scroll_setting = crate::preferences::danmaku::Numeric::ScrollDuration.setting();
-        let danmaku_scroll_speed = cx.new(|_| {
-            SliderState::new()
-                .min(f32::from(scroll_setting.minimum))
-                .max(f32::from(scroll_setting.maximum))
-                .step(f32::from(scroll_setting.step))
-                .default_value(f32::from(
-                    crate::preferences::danmaku::Prefs::scroll_speed_slider_position(
-                        settings.danmaku.scroll_duration,
-                    ),
-                ))
-        });
-        let effective_material = settings.theme.material.effective();
-        let window_dark =
-            settings.theme.effective_mode(window.appearance()) == gpui_kit::component::ThemeMode::Dark;
-        let material_opacity_value = settings
-            .theme
-            .material_opacity
-            .unwrap_or_else(|| effective_material.default_opacity(window_dark))
-            .min(100);
-        let material_effect_value = settings
-            .theme
-            .material_effect
-            .unwrap_or_else(|| effective_material.default_effect(window_dark))
-            .min(100);
-        let material_opacity = cx.new(|_| {
-            SliderState::new()
-                .min(0.)
-                .max(100.)
-                .step(1.)
-                .default_value(f32::from(material_opacity_value))
-        });
-        let material_effect = cx.new(|_| {
-            SliderState::new()
-                .min(0.)
-                .max(100.)
-                .step(1.)
-                .default_value(f32::from(material_effect_value))
-        });
         let subscriptions = vec![
-            cx.subscribe_in(&material_opacity, window, |view, _, event, window, cx| match event {
-                SliderEvent::Change(_) => view.preview_material_sliders(window, cx),
-                SliderEvent::Release(value) => {
-                    view.persist_material_sliders(Some(value.end()), None, window, cx);
-                }
-            }),
-            cx.subscribe_in(&material_effect, window, |view, _, event, window, cx| match event {
-                SliderEvent::Change(_) => view.preview_material_sliders(window, cx),
-                SliderEvent::Release(value) => {
-                    view.persist_material_sliders(None, Some(value.end()), window, cx);
-                }
-            }),
             cx.subscribe_in(&toolbar_height, window, |view, _, event, window, cx| match event {
                 SliderEvent::Change(value) => {
                     cx.emit(SettingsEvent::PreviewToolbarHeight(Some(value.end().round() as u8)));
@@ -331,15 +276,6 @@ impl SettingsView {
                 SliderEvent::Release(value) => {
                     view.set_toolbar_height(value.end().round() as u8, window, cx);
                     cx.emit(SettingsEvent::PreviewToolbarHeight(None));
-                }
-            }),
-            cx.subscribe_in(&danmaku_scroll_speed, window, |view, _, event, window, cx| match event {
-                SliderEvent::Change(_) => cx.notify(),
-                SliderEvent::Release(value) => {
-                    let duration = crate::preferences::danmaku::Prefs::scroll_speed_slider_position(
-                        value.end().round() as u16,
-                    );
-                    view.set_danmaku_scroll_duration(duration, window, cx);
                 }
             }),
             cx.observe(&ui_core::watch_sync::global(cx).clone(), |_, _, cx| cx.notify()),
@@ -373,10 +309,8 @@ impl SettingsView {
             account_view,
             message_settings,
             custom_density: false,
+            subpages_open: false,
             toolbar_height,
-            material_opacity,
-            material_effect,
-            danmaku_scroll_speed,
             wallpaper: crate::appearance::WallpaperEditor::new(
                 settings.wallpaper.clone(),
                 wallpaper,
@@ -425,8 +359,8 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(windows)]
         crate::desktop_shortcut::refresh_on_entry(section, cx);
+        crate::cli_default::refresh_on_entry(section, cx);
         if visit.section.replace(section) != section {
             self.theme_editor = None;
             visit.reset_search(window, cx);
@@ -472,7 +406,6 @@ impl SettingsView {
     }
 
     pub fn deactivate(&mut self) {
-        MaterialPreview::set(None);
         self.active = None;
         self.theme_editor = None;
         self.shortcut_editor.cancel_capture();
@@ -539,104 +472,11 @@ impl SettingsView {
         self.sync_toolbar_height(window, cx);
     }
 
-    fn preview_material_sliders(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let opacity = self.material_opacity.read(cx).value().end().round().clamp(0., 100.) as u8;
-        let effect = self.material_effect.read(cx).value().end().round().clamp(0., 100.) as u8;
-        if MaterialPreview::set(Some(MaterialPreview { opacity: Some(opacity), effect: Some(effect) })) {
-            window.refresh();
-        }
-        cx.notify();
-    }
-
-    fn persist_material_sliders(
-        &mut self,
-        opacity: Option<f32>,
-        effect: Option<f32>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        MaterialPreview::set(None);
-        let opacity = opacity.map(|value| value.round().clamp(0., 100.) as u8);
-        let effect = effect.map(|value| value.round().clamp(0., 100.) as u8);
-        let changed = opacity.is_some_and(|next| self.settings.theme.material_opacity != Some(next))
-            || effect.is_some_and(|next| self.settings.theme.material_effect != Some(next));
-        if changed {
-            self.edit_settings(window, cx, |settings| {
-                if let Some(opacity) = opacity {
-                    settings.theme.material_opacity = Some(opacity);
-                }
-                if let Some(effect) = effect {
-                    settings.theme.material_effect = Some(effect);
-                }
-            });
-        } else {
-            cx.refresh_windows();
-            cx.notify();
-        }
-        self.sync_material_sliders(window, cx);
-    }
-
-    fn sync_material_sliders(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if MaterialPreview::read().is_some() {
-            return;
-        }
-        let material = self.settings.theme.material.effective();
-        if material.is_solid() {
-            return;
-        }
-        let dark = self.settings.theme.effective_mode(window.appearance())
-            == gpui_kit::component::ThemeMode::Dark;
-        let opacity = f32::from(
-            self.settings
-                .theme
-                .material_opacity
-                .unwrap_or_else(|| material.default_opacity(dark))
-                .min(100),
-        );
-        let effect = f32::from(
-            self.settings
-                .theme
-                .material_effect
-                .unwrap_or_else(|| material.default_effect(dark))
-                .min(100),
-        );
-        if (self.material_opacity.read(cx).value().end() - opacity).abs() > f32::EPSILON {
-            self.material_opacity
-                .update(cx, |slider, cx| slider.set_value(opacity, window, cx));
-        }
-        if (self.material_effect.read(cx).value().end() - effect).abs() > f32::EPSILON {
-            self.material_effect
-                .update(cx, |slider, cx| slider.set_value(effect, window, cx));
-        }
-    }
-
     fn sync_toolbar_height(&self, window: &mut Window, cx: &mut Context<Self>) {
         let height = f32::from(self.settings.window.toolbar_height);
         if self.toolbar_height.read(cx).value().end() != height {
             self.toolbar_height
                 .update(cx, |slider, cx| slider.set_value(height, window, cx));
-        }
-    }
-
-    pub(crate) fn set_danmaku_scroll_duration(
-        &mut self,
-        duration: u16,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.settings.danmaku.scroll_duration != duration {
-            self.edit_settings(window, cx, |settings| settings.danmaku.scroll_duration = duration);
-        }
-        self.sync_danmaku_scroll_speed(window, cx);
-    }
-
-    fn sync_danmaku_scroll_speed(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let position = f32::from(crate::preferences::danmaku::Prefs::scroll_speed_slider_position(
-            self.settings.danmaku.scroll_duration,
-        ));
-        if self.danmaku_scroll_speed.read(cx).value().end() != position {
-            self.danmaku_scroll_speed
-                .update(cx, |slider, cx| slider.set_value(position, window, cx));
         }
     }
 
@@ -647,15 +487,11 @@ impl SettingsView {
         }
         self.danmaku_rule_editor.discard_stale(&settings.danmaku.rules);
         let height_changed = self.settings.window.toolbar_height != settings.window.toolbar_height;
-        let scroll_changed = self.settings.danmaku.scroll_duration != settings.danmaku.scroll_duration;
         let screenshot_changed = self.settings.media.screenshot != settings.media.screenshot;
         self.settings = settings.clone();
         self.sync_rule_lists(window, cx);
         if height_changed {
             self.sync_toolbar_height(window, cx);
-        }
-        if scroll_changed {
-            self.sync_danmaku_scroll_speed(window, cx);
         }
         if screenshot_changed {
             self.screenshot_settings
@@ -664,7 +500,6 @@ impl SettingsView {
         if self.wallpaper_changed() {
             self.sync_wallpaper(window, cx);
         }
-        self.sync_material_sliders(window, cx);
         cx.notify();
     }
 
@@ -674,7 +509,6 @@ impl SettingsView {
             self.theme_editor = None;
             self.settings = cx.global::<CurrentSettings>().0.clone();
             self.sync_toolbar_height(window, cx);
-            self.sync_danmaku_scroll_speed(window, cx);
             self.settings_error = None;
             self.danmaku_rule_editor = RuleEditor::default();
             self.sync_rule_lists(window, cx);

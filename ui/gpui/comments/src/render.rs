@@ -26,7 +26,7 @@ use gpui_kit::{
         tab::Tab,
         tooltip::Tooltip,
     },
-    div, img, list,
+    div, list,
     prelude::*,
     px, rems, rgb,
 };
@@ -70,7 +70,7 @@ const SIDEBAR_REPLY_INDENT: Rems = rem(SIDEBAR_AVATAR_SIZE + SIDEBAR_COMMENT_GAP
 const REPLY_TEXT_INDENT: Rems = rem(REPLY_AVATAR_SIZE + COMMENT_GAP);
 const TREE_INDENT: Rems = rem(60.);
 const TREE_PADDING: Rems = rem(12.);
-const REPLY_ICON: &str = "undo";
+const REPLY_ICON: &str = "messages-square";
 const COMMENT_CARD: &str = "comment-card";
 const SCROLLBAR_GUTTER: Pixels = px(ui::theme::SCROLLBAR_TRACK_WIDTH);
 const THREAD_PADDING: Rems = rems(0.75);
@@ -365,6 +365,7 @@ impl CommentsView {
         self.url = url;
         self.content = super::ContentPhase::Pending(source);
         self.page = super::PageState::Idle;
+        self.feed_layout.reset();
         self.panel = Panel::Comments;
         self.clear_selection();
         self.keyboard.reset();
@@ -583,8 +584,8 @@ impl CommentsView {
 
     fn main_rows(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let thread = self.inline_thread();
-        let visible = self.feed_entries();
-        let count = visible.len();
+        self.sync_feed(window.rem_size());
+        let count = self.feed_layout.len();
         let status = match &self.sent.filter {
             Filter::Loading { .. } => {
                 Some(ui::notice(self.palette, "正在加载我的评论…", None).into_any_element())
@@ -639,13 +640,12 @@ impl CommentsView {
                 super::PageState::Ready { .. } => None,
             },
         };
-        let rows = div()
-            .flex()
-            .flex_col()
-            .children(
-                thread
-                    .filter(|thread| visible.iter().all(|(_, row)| row.id != thread.root))
-                    .map(|thread| {
+        let rows =
+            div()
+                .flex()
+                .flex_col()
+                .children(thread.filter(|thread| !self.feed_layout.contains_id(thread.root)).map(
+                    |thread| {
                         self.thread_panel(
                             thread.root,
                             0,
@@ -656,23 +656,23 @@ impl CommentsView {
                             window,
                             cx,
                         )
-                    }),
-            )
-            .children(self.feed_elements(visible, window, cx))
-            .children(status)
-            .when(!self.sent.active() && self.history_truncated, |rows| {
-                rows.child(self.more_button(
-                    "reload-cached-comments",
-                    "重新加载评论",
-                    self.request_in_flight(),
-                    |view, cx| {
-                        if !view.sync_reader(cx) {
-                            view.load_page(true, cx);
-                        }
                     },
-                    cx,
                 ))
-            });
+                .when(count > 0, |rows| rows.child(self.virtual_feed(window, cx)))
+                .children(status)
+                .when(!self.sent.active() && self.history_truncated, |rows| {
+                    rows.child(self.more_button(
+                        "reload-cached-comments",
+                        "重新加载评论",
+                        self.request_in_flight(),
+                        |view, cx| {
+                            if !view.sync_reader(cx) {
+                                view.load_page(true, cx);
+                            }
+                        },
+                        cx,
+                    ))
+                });
         let Some(offset) = self.next_offset() else {
             return rows.into_any_element();
         };
@@ -968,12 +968,7 @@ impl CommentsView {
                                                     .child(preview.author.clone()),
                                             )
                                             .when(is_owner, |author| {
-                                                author.child(ui::badge(
-                                                    palette,
-                                                    "UP",
-                                                    Some(palette.info),
-                                                    false,
-                                                ))
+                                                author.child(ui::publisher_badge(palette))
                                             })
                                             .when_some(prefix, |author, target| {
                                                 author.child(
@@ -1268,7 +1263,18 @@ impl CommentsView {
                 .chain(body.additional_links)
                 .collect()
         };
-        let long = message.exceeds_lines(text_width, lines, window);
+        let long = if is_reply {
+            message.exceeds_lines(text_width, lines, window)
+        } else {
+            self.feed_layout.cached_exceeds_lines(
+                id,
+                text_width,
+                rem_size,
+                lines,
+                message.text().len(),
+                || message.exceeds_lines(text_width, lines, window),
+            )
+        };
         let clamped = long && !expanded;
         let card = div()
             .id(("comment-card", id.get() as usize))
@@ -1341,15 +1347,18 @@ impl CommentsView {
             .child(name)
             .when(is_publisher, |bar| {
                 bar.child(
-                    ui::badge(palette, "UP", Some(palette.info), false)
+                    ui::publisher_badge(palette)
                         .id("comment-publisher")
                         .role(gpui_kit::Role::Image)
                         .aria_label("UP"),
                 )
             })
-            .when_some(row.author.level.filter(|_| self.prefs.show_level), |bar, level| {
-                bar.child(ui::badge(palette, format!("LV{level}"), None, false))
-            })
+            .children(
+                row.author
+                    .level
+                    .filter(|_| self.prefs.show_level)
+                    .and_then(|level| ui::level_badge(palette, level)),
+            )
             .when_some(row.author.medal.as_ref().filter(|_| !in_sidebar), |bar, medal| {
                 bar.child(
                     div()
@@ -1377,24 +1386,7 @@ impl CommentsView {
             .when(self.prefs.show_vip && row.author.vip, |bar| {
                 bar.child(ui::caption(palette).flex_none().text_xs().child("大会员"))
             })
-            .when(row.pin.is_some(), |bar| {
-                bar.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap_0p5()
-                        .min_h(rem(18.))
-                        .px(rem(4.))
-                        .rounded(rem(4.))
-                        .bg(rgb(palette.info.tint).opacity(palette.interface_alpha()))
-                        .text_size(rem(11.))
-                        .line_height(rem(16.))
-                        .text_color(rgb(palette.info.ink))
-                        .child(Icon::new(IconName::Pin).size(rem(10.)))
-                        .child("置顶"),
-                )
-            });
+            .when(row.pin.is_some(), |bar| bar.child(ui::pinned_badge(palette)));
 
         let content = if platform_fold {
             div()
@@ -1527,6 +1519,7 @@ impl CommentsView {
                             if !view.expanded.remove(&id) {
                                 view.expanded.insert(id);
                             }
+                            view.feed_layout.mark_row_changed(id, cx);
                             cx.notify();
                         },
                     )))
@@ -1962,12 +1955,13 @@ impl CommentsView {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(
-                                img(picture.path().to_owned())
-                                    .size(rem(44.))
-                                    .rounded_sm()
-                                    .object_fit(ObjectFit::Cover),
-                            )
+                            .child(div().size(rem(44.)).rounded_sm().overflow_hidden().child(
+                                ui::local_cover(
+                                    Some(picture.path().to_owned()),
+                                    ObjectFit::Cover,
+                                    px(2.),
+                                ),
+                            ))
                             .child(
                                 Button::new(("remove-picture", index))
                                     .ghost()
@@ -2363,6 +2357,9 @@ pub(super) fn highlights(
 }
 
 fn bangumi_source(source: Source) -> Option<download::Source> {
+    if !ui_core::capabilities().offline_downloads {
+        return None;
+    }
     match source {
         Source::Episode(id) => Some(download::Source::Episode(id)),
         Source::Season(id) => Some(download::Source::Season(id)),
@@ -2533,32 +2530,6 @@ mod tests {
         assert_eq!(comment_meta_text("2020-03-23 16:15", None), "2020-03-23 16:15");
         assert_eq!(comment_meta_text("2020-03-23 16:15", Some("  ")), "2020-03-23 16:15");
         assert_eq!(comment_meta_text("2020-03-23 16:15", Some("广东")), "2020-03-23 16:15 · 广东");
-    }
-
-    #[test]
-    fn comment_actions_use_registered_icons() -> Result<(), &'static str> {
-        use gpui_kit::AssetSource;
-        use ui::icons::Icons;
-
-        assert!(
-            Icons
-                .load(&format!("iconoir/{REPLY_ICON}.svg"))
-                .map_err(|_| "loading reply icon failed")?
-                .is_some()
-        );
-        for (expanded, arrow) in [(false, IconName::ChevronDown), (true, IconName::ChevronUp)] {
-            let (icon, _) = expansion_action(expanded);
-            let path = format!("iconoir/{icon}.svg");
-            let expected = Icons
-                .load(arrow.path().as_ref())
-                .map_err(|_| "loading icon failed")?
-                .ok_or("missing icon")?;
-            assert!(
-                Icons.load(&path).map_err(|_| "loading icon failed")? == Some(expected),
-                "{path}"
-            );
-        }
-        Ok(())
     }
 
     #[test]

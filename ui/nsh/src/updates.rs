@@ -1,17 +1,14 @@
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 
 use app_core::updates::{
     Check, DownloadProgress, Package, PackageKind, Release, UpdateChannel, UpdatePlatform,
 };
 use chrono::{DateTime, Local};
-use mobile_client::updates::{CancelHandle, StagedPackage};
-use nsh_core::prelude::*;
+use nsh_client::updates::{CancelHandle, StagedPackage};
+use nsh_core::{platform::Lifecycle, prelude::*, time::now};
 use serde_json::{Value, json};
 
-use crate::{Shell, Task, policy::DeviceKind};
+use crate::{Shell, Task, host, policy::DeviceKind};
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
@@ -481,14 +478,23 @@ impl Updates {
         }
     }
 
-    fn record_failure(self, operation: &str, detail: String, retry: Retry) {
-        mobile_client::maintenance::record_error(operation, &detail);
+    fn record_failure(
+        self,
+        client: &nsh_client::Client,
+        operation: &str,
+        detail: String,
+        retry: Retry,
+    ) {
+        client.diagnostics().record_error(operation, &detail);
         self.set_state(State::Failed { detail, retry });
     }
 }
 
 impl Shell {
     pub(super) fn observe_updates(self) {
+        if !self.caps.update_check {
+            return;
+        }
         let initial_channel = self.preferences.with_untracked(|p| p.update_channel);
         let observed = stored(initial_channel);
         effect(move || {
@@ -506,12 +512,55 @@ impl Shell {
                 }
             }
         });
-        if self.auto_update_check && self.preferences.with_untracked(|p| p.auto_check_updates) {
-            self.start_update_check();
+        if self.caps.auto_update_check && self.preferences.with_untracked(|p| p.auto_check_updates)
+        {
+            self.schedule_startup_update_check();
         }
     }
 
+    fn schedule_startup_update_check(self) {
+        let updates = self.updates;
+        updates.task.start(async move {
+            timer(Duration::from_secs(6)).await;
+            let channel = self.preferences.with_untracked(|p| p.update_channel);
+            let (platform, _) =
+                update_target(self.ui_ctx.get_untracked().device, self.caps.app_update);
+            let enabled = move || {
+                lifecycle() != Lifecycle::Background
+                    && self
+                        .preferences
+                        .with_untracked(|p| p.auto_check_updates && p.update_channel == channel)
+                    && updates.state.with(|state| matches!(state, State::Idle))
+            };
+            if !enabled() {
+                return;
+            }
+            let recent = self
+                .client
+                .get()
+                .read_local(move |app| {
+                    Ok(app_core::snapshots::update_check()
+                        .read(app.snapshots())
+                        .into_value()
+                        .is_some_and(|(version, target, selected)| {
+                            version == VERSION && target == platform && selected == channel
+                        }))
+                })
+                .await
+                .unwrap_or(false);
+            if recent || !enabled() {
+                return;
+            }
+            let generation = updates.bump_generation();
+            updates.set_state(State::Checking);
+            self.finish_update_check(generation).await;
+        });
+    }
+
     pub(crate) fn start_update_check(self) {
+        if !self.caps.update_check {
+            return;
+        }
         let allowed = self.updates.state.with(|state| {
             matches!(
                 state,
@@ -523,30 +572,34 @@ impl Shell {
         }
         let generation = self.updates.bump_generation();
         self.updates.set_state(State::Checking);
-        let client = self.client.get();
-        let channel = self.preferences.with_untracked(|p| p.update_channel);
-        let device = self.ui_ctx.get_untracked().device;
-        let (platform, package) = update_target(device, self.app_update);
-        let updates = self.updates;
-        updates.task.start(async move {
-            let result = client
-                .check_update(VERSION.to_owned(), platform, channel, package)
-                .await;
-            if !updates.is_generation(generation) {
-                return;
-            }
-            match result {
-                Ok(check) => updates.set_state(State::Checked {
-                    result: CheckOutcome::from_check(check),
-                    at: Local::now(),
-                }),
-                Err(detail) => updates.record_failure("检查更新失败", detail, Retry::Check),
-            }
+        self.updates.task.start(async move {
+            self.finish_update_check(generation).await;
         });
     }
 
+    async fn finish_update_check(self, generation: u64) {
+        let client = self.client.get();
+        let channel = self.preferences.with_untracked(|p| p.update_channel);
+        let device = self.ui_ctx.get_untracked().device;
+        let (platform, package) = update_target(device, self.caps.app_update);
+        let updates = self.updates;
+        let result = client
+            .check_update(VERSION.to_owned(), platform, channel, package)
+            .await;
+        if !updates.is_generation(generation) {
+            return;
+        }
+        match result {
+            Ok(check) => updates.set_state(State::Checked {
+                result: CheckOutcome::from_check(check),
+                at: Local::now(),
+            }),
+            Err(detail) => updates.record_failure(&client, "检查更新失败", detail, Retry::Check),
+        }
+    }
+
     pub(crate) fn start_update_download(self) {
-        if !self.app_update {
+        if !self.caps.app_update {
             return;
         }
         let Some(release) = self.updates.take_download_release() else {
@@ -560,11 +613,16 @@ impl Shell {
             return;
         };
         let total = package.size;
-        let transfer = match self.client.get().download_update(package) {
+        let client = self.client.get();
+        let transfer = match client.download_update(package) {
             Ok(transfer) => transfer,
             Err(detail) => {
-                self.updates
-                    .record_failure("下载更新失败", detail, Retry::Download(release));
+                self.updates.record_failure(
+                    &client,
+                    "下载更新失败",
+                    detail,
+                    Retry::Download(release),
+                );
                 return;
             }
         };
@@ -578,7 +636,7 @@ impl Shell {
         let progress = transfer.progress;
         let result = transfer.result;
         updates.task.start(async move {
-            let mut last_sample = Instant::now();
+            let mut last_sample = now();
             let mut last_received = 0u64;
             while let Ok(next) = progress.recv().await {
                 if !updates.is_generation(generation) {
@@ -586,7 +644,7 @@ impl Shell {
                 }
                 let next_transfer = match next {
                     DownloadProgress::Starting { received } => {
-                        last_sample = Instant::now();
+                        last_sample = now();
                         last_received = received;
                         Some(Transfer::Downloading {
                             received,
@@ -595,7 +653,7 @@ impl Shell {
                         })
                     }
                     DownloadProgress::Downloading { received } => {
-                        let now = Instant::now();
+                        let now = now();
                         let elapsed = now.duration_since(last_sample);
                         if elapsed < PROGRESS_INTERVAL {
                             None
@@ -635,15 +693,18 @@ impl Shell {
                     notice: None,
                 }),
                 Ok(None) => updates.set_state(State::Cancelled(Retry::Download(release))),
-                Err(detail) => {
-                    updates.record_failure("下载更新失败", detail, Retry::Download(release))
-                }
+                Err(detail) => updates.record_failure(
+                    &client,
+                    "下载更新失败",
+                    detail,
+                    Retry::Download(release),
+                ),
             }
         });
     }
 
     pub(crate) fn install_update(self) {
-        if !self.app_update {
+        if !self.caps.app_update {
             return;
         }
         let ready = match self.updates.state.replace(State::Idle) {
@@ -665,8 +726,9 @@ impl Shell {
             _staged: staged.clone(),
         });
         let updates = self.updates;
+        let client = self.client.get();
         updates.task.start(async move {
-            let reply = host_call("giligili.installUpdate", json!({ "path": path })).await;
+            let reply = host::call(host::INSTALL_UPDATE, json!({ "path": path })).await;
             if !updates.is_generation(generation) {
                 return;
             }
@@ -682,11 +744,15 @@ impl Shell {
                         staged,
                         notice,
                     }),
-                    InstallReply::Failed(detail) => {
-                        updates.record_failure("安装更新失败", detail, Retry::Download(release))
-                    }
+                    InstallReply::Failed(detail) => updates.record_failure(
+                        &client,
+                        "安装更新失败",
+                        detail,
+                        Retry::Download(release),
+                    ),
                 },
                 Err(_) => updates.record_failure(
+                    &client,
                     "安装更新失败",
                     "无法调用系统安装程序。".to_owned(),
                     Retry::Download(release),
@@ -708,7 +774,9 @@ impl Shell {
     }
 
     pub(crate) fn run_update_primary_action(self) {
-        let snapshot = self.updates.snapshot_untracked(self.app_update, !self.tv);
+        let snapshot = self
+            .updates
+            .snapshot_untracked(self.caps.app_update, !self.tv);
         match snapshot.action {
             Some(PrimaryAction::Check) => self.start_update_check(),
             Some(PrimaryAction::Download) => self.start_update_download(),

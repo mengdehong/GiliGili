@@ -1,5 +1,5 @@
 use super::*;
-use mobile_client::overlay::Style;
+use nsh_client::overlay::Style;
 use settings::{Positioning, Sample};
 
 impl Editor {
@@ -16,7 +16,7 @@ impl Editor {
             let weight = if subtitles { c.weight } else { style.weight };
             let size = f32::from(scale) * (if full { 0.19 } else { 0.16 });
             let stroke = if subtitles {
-                f32::from(c.outline)
+                f32::from(c.outline) * 0.65
             } else {
                 f32::from(style.outline) / 15.
             };

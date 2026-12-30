@@ -1,16 +1,14 @@
+pub use nsh_client::updates::*;
+
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
     thread,
 };
 
 use app_core::{
     Application,
-    updates::{DownloadOutcome, DownloadProgress, Package},
+    updates::{DownloadOutcome, Package},
 };
 use futures_channel::oneshot;
 use tempfile::{Builder, NamedTempFile};
@@ -18,43 +16,26 @@ use tempfile::{Builder, NamedTempFile};
 const PACKAGE_PREFIX: &str = "giligili-update-";
 const PACKAGE_SUFFIX: &str = ".apk";
 
-pub struct StagedPackage {
+struct NativeStagedFile {
     file: NamedTempFile,
 }
 
-impl StagedPackage {
-    pub fn path(&self) -> &Path {
+impl StagedFile for NativeStagedFile {
+    fn path(&self) -> &Path {
         self.file.path()
     }
 }
 
-#[derive(Clone)]
-pub struct CancelHandle(Arc<AtomicBool>);
+pub struct NativeUpdateInstaller;
 
-impl CancelHandle {
-    pub fn new() -> Self {
-        Self(Arc::new(AtomicBool::new(false)))
+impl UpdateInstaller for NativeUpdateInstaller {
+    fn start_download(
+        &self,
+        app: Application,
+        package: Package,
+    ) -> Result<DownloadTransfer, String> {
+        start_download(app, package)
     }
-
-    pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-}
-
-impl Default for CancelHandle {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-pub struct DownloadTransfer {
-    pub cancel: CancelHandle,
-    pub progress: async_channel::Receiver<DownloadProgress>,
-    pub result: oneshot::Receiver<Result<Option<StagedPackage>, String>>,
 }
 
 pub fn update_dir() -> Result<PathBuf, String> {
@@ -115,7 +96,7 @@ pub(crate) fn start_download(
                         file.as_file()
                             .sync_all()
                             .map_err(|error| format!("无法保存安装包。{error}"))?;
-                        Ok(Some(StagedPackage { file }))
+                        Ok(Some(StagedPackage::new(NativeStagedFile { file })))
                     }
                     DownloadOutcome::Cancelled => Ok(None),
                 }
@@ -155,9 +136,9 @@ mod tests {
     #[test]
     fn staged_package_is_removed_when_dropped() {
         let dir = tempfile::tempdir().unwrap();
-        let staged = StagedPackage {
+        let staged = StagedPackage::new(NativeStagedFile {
             file: stage_in(dir.path()).unwrap(),
-        };
+        });
         let path = staged.path().to_path_buf();
         assert!(path.is_file());
         assert!(

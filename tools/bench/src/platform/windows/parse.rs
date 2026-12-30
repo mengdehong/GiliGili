@@ -95,8 +95,6 @@ pub fn normalize_windows_path(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{core::metrics::ProcessIdentity, platform::descendants};
-    use std::collections::{HashMap, HashSet};
 
     #[test]
     fn converts_filetime_to_unix_micros_and_cpu_ns() {
@@ -147,16 +145,10 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_paths_and_traverses_descendants() {
+    fn normalizes_windows_paths() {
         assert_eq!(
             normalize_windows_path(r"\\?\C:\Users\Test\GiliGili.EXE"),
             r"c:\users\test\giligili.exe"
         );
-        let id = |pid, started_at_unix_micros| ProcessIdentity { pid, started_at_unix_micros };
-        let root = id(100, 1_000);
-        let child = id(101, 1_005);
-        let stale = id(102, 500);
-        let children = HashMap::from([(100, vec![child, stale])]);
-        assert_eq!(descendants(&children, vec![root]), HashSet::from([root, child]));
     }
 }

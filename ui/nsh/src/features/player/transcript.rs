@@ -1,7 +1,7 @@
 //! Virtual transcript in the detail pane. The playback clock changes only
 //! the highlighted row and the follow scroll. Text search never uses the
 //! online search service or appends to the keyword history.
-use mobile_client::captions::Transcript;
+use nsh_client::captions::Transcript;
 
 use super::*;
 
@@ -263,9 +263,7 @@ impl Player {
             if !submit {
                 timer(Duration::from_millis(125)).await;
             }
-            let result = client
-                .read(Priority::Interactive, move |_| Ok(doc.search(&term)))
-                .await;
+            let result = client.read_local(move |_| Ok(doc.search(&term))).await;
             reader.pending.set(false);
             let Ok(rows) = result else {
                 reader.results.set(Some(Arc::from([])));
@@ -307,7 +305,7 @@ impl Player {
     }
 
     fn can_link_line(self) -> bool {
-        self.shell.clipboard
+        self.shell.caps.clipboard
             && self.shell.policy_untracked().is_tablet()
             && self.public_address(Some(0)).is_some()
     }
@@ -469,7 +467,7 @@ impl Player {
                             .on_change(move |term: &str| self.filter_text(term, false))
                             .on_submit(move |term: &str| self.filter_text(term, true)),
                     )
-                    .child(self.shell.clipboard.then(|| {
+                    .child(self.shell.caps.clipboard.then(|| {
                         crate::kit::controls::sized_icon_button(
                             ctx,
                             COPY,
@@ -597,7 +595,7 @@ impl Player {
                                 self.shell.note_touch_input();
                                 self.jump_to_line(at.index());
                             })
-                            .when(self.shell.clipboard, |v| {
+                            .when(self.shell.caps.clipboard, |v| {
                                 v.on_long_press(move || {
                                     if let Some(line) = value() {
                                         self.copy_text(line, false, "已复制本行字幕");
@@ -741,7 +739,7 @@ impl Player {
                             .on_change(move |term: &str| self.filter_text(term, false))
                             .on_submit(move |term: &str| self.filter_text(term, true)),
                     )
-                    .child((self.shell.clipboard && !tv).then(|| {
+                    .child((self.shell.caps.clipboard && !tv).then(|| {
                         crate::kit::controls::sized_icon_button(
                             ctx,
                             COPY,
@@ -823,7 +821,7 @@ impl Player {
                                 self.jump_to_line(at.index());
                             },
                         )
-                        .when(self.shell.clipboard && !tv, |v| {
+                        .when(self.shell.caps.clipboard && !tv, |v| {
                             v.on_long_press(move || {
                                 if let Some(line) = value() {
                                     self.copy_text(line, false, "已复制本行字幕");

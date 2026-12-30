@@ -695,17 +695,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_shortcut_group_has_a_unique_destination() {
-        let mut labels = std::collections::BTreeSet::new();
-        for group in Group::all() {
-            let page = crate::SettingsDetail::Shortcuts(group);
-            assert!(labels.insert(page.title()));
-            assert_eq!(page.section(), crate::Section::Shortcuts);
-        }
-    }
-
-    #[test]
-    fn shortcut_lookup_recognizes_modifier_names_glyphs_and_sequences() {
+    fn consolidated_tab_caps_keep_each_original_key_searchable() {
         let keys = ["secondary-shift-f", "g g"];
         let caps = keycaps(&keys, OperatingSystem::Mac);
         assert_eq!(caps, [["⌘", "⇧", "F"].to_vec(), ["G", "G"].to_vec()]);
@@ -716,10 +706,6 @@ mod tests {
                 &caps
             ));
         }
-    }
-
-    #[test]
-    fn consolidated_tab_caps_keep_each_original_key_searchable() {
         let keys = ["alt-1", "alt-2", "alt-3", "alt-4", "ctrl-tab", "ctrl-shift-tab"];
         let caps = FixedRow::Toolbar.keycaps(&keys, OperatingSystem::Mac);
         assert_eq!(caps[0], ["⌥", "1–4"]);

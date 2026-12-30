@@ -4,7 +4,7 @@ use crate::{
     picker::{Choice, Picker},
 };
 use app_core::danmaku::{BlockRule, RuleChange};
-use mobile_client::comments::{Rule, cloud::CloudRules};
+use nsh_client::comments::{Rule, cloud::CloudRules};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -164,7 +164,9 @@ impl Editor {
                 self.close_overlay();
                 self.message.set(reason.into());
             }
-            Some(Action::Change(_)) if panel.confirm.get_untracked() != Some(index) => {
+            Some(Action::Change(RuleChange::Remove(_)))
+                if panel.confirm.get_untracked() != Some(index) =>
+            {
                 panel.yes.set(false);
                 panel.confirm.set(Some(index));
             }
@@ -228,20 +230,13 @@ impl Editor {
                             true,
                         )
                     }
-                    Some(Action::Change(
-                        RuleChange::AddKeyword(text) | RuleChange::AddRegex(text),
-                    )) => (
-                        "复制到哔哩哔哩主账号？",
-                        format!("将上传这条规则，供同一账号的设备使用。\n{text}"),
-                        false,
-                    ),
                     _ => ("规则已变化", "请返回后重新选择。".into(), false),
                 });
             confirmation_dialog(
                 self.shell,
                 title,
                 Some(value.into()),
-                if destructive { "删除" } else { "复制" },
+                if destructive { "删除" } else { "关闭" },
                 destructive,
                 panel.yes,
                 move || !self.shell.cloud.busy(),

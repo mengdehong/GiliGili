@@ -9,6 +9,24 @@ pub(super) struct Runtime {
     pub hardware: DecodeMode,
 }
 
+pub(super) fn platform() -> MobilePlatform {
+    MobilePlatform::AppleMetal
+}
+
+pub(super) fn gpu_enabled(runtime: &Runtime) -> bool {
+    !runtime.audio_only
+}
+
+pub(super) fn default_decode(runtime: &Runtime) -> MobileDecodePath {
+    match runtime.hardware {
+        DecodeMode::Software => MobileDecodePath::Software,
+        DecodeMode::Compatible => MobileDecodePath::CopyBack,
+        DecodeMode::Auto => MobileDecodePath::ZeroCopy,
+    }
+}
+
+pub(super) fn log_info(_: &str) {}
+
 impl Target {
     pub(super) fn runtime(&self, request: &Request) -> Runtime {
         Runtime {
@@ -30,6 +48,9 @@ impl Target {
         init.set_option("gpu-api", "vulkan")?;
         init.set_option("gpu-context", "moltenvk")?;
         init.set_option("keepaspect", false)?;
+        set_optional(init, "hdr-compute-peak", "no")?;
+        set_optional(init, "allow-delayed-peak-detect", "yes")?;
+        configure_shader_cache(init, request.shader_dir.as_deref())?;
         match request.hardware {
             DecodeMode::Software => {
                 init.set_option("hwdec", "no")?;

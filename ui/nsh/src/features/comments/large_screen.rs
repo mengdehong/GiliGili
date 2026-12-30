@@ -1,6 +1,6 @@
 use super::*;
 use app_core::comments::Vote;
-use mobile_client::replies::Edit;
+use nsh_client::replies::Edit;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::features) enum Interaction {
@@ -65,13 +65,16 @@ impl Discussion {
     ) -> View {
         view()
             .flex_1()
+            .min_h_0()
             .child(self.status())
             .child(
-                attach(self.discussion_list(panel, render))
-                    .flex_1()
-                    .content_padding(px(tokens::space::SM))
-                    .row_gap(px(tokens::space::XS))
-                    .estimated_item_size(px(116.)),
+                self.wrap_pull_refresh(
+                    attach(self.discussion_list(panel, render))
+                        .flex_1()
+                        .content_padding(px(tokens::space::SM))
+                        .row_gap(px(tokens::space::XS))
+                        .estimated_item_size(px(116.)),
+                ),
             )
             .child(self.continuation(focused))
             .child(self.reply_editor(panel))
@@ -148,7 +151,7 @@ impl Discussion {
         }
         let desktop = ctx.get_untracked().is_tablet();
         if login.is_some() {
-            card = Self::actions(card, &row, true);
+            card = self.actions(card, &row, true);
         } else {
             card.meta.push_str(&format!(" · {} 赞", number(row.likes)));
             if !self.shell.tv && self.has_thread(&row) {
@@ -230,7 +233,8 @@ impl Discussion {
                 login,
             ),
             Interaction::Reply => {
-                self.reply(None, row.id, row.author.name.clone(), login);
+                self.reply(None, &row, login);
+                self.reset_scroll();
                 self.phone.panel.get().scroll_to_offset(px(0.), false);
             }
         }
@@ -265,7 +269,7 @@ impl Discussion {
 mod tests {
     use super::*;
     use crate::features::comments::phone::tests::{item, video};
-    use mobile_client::replies::Change;
+    use nsh_client::replies::Change;
     use nsh_core::platform::Os;
     use nsh_engine::EngineConfig;
     use nsh_testing::{Headless, windowed_root};
@@ -340,8 +344,7 @@ mod tests {
     #[test]
     fn tablet_top_level_comment_renders_dislike_action_and_updates_vote_state() -> Result<(), String>
     {
-        let private = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let dir = private.path();
+        let private = crate::fixture_root();
         let root = windowed_root::<WorkspaceFixture>().capabilities_json(
             r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs","giligili.testVote","giligili.testFocusAction","giligili.testReadOnly"]}"#,
         );
@@ -351,8 +354,8 @@ mod tests {
             width: px(820.),
             height: px(660.),
         };
-        cfg.support_dir = Some(dir.join("runtime"));
-        cfg.data_dir = Some(dir.join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         cfg.host
             .send(
                 "giligili.environment",
@@ -360,8 +363,9 @@ mod tests {
                     "tv": false,
                     "smallest_width_dp": 820,
                     "secure_storage": false,
-                    "files": crate::fixture_storage().join("files"),
-                    "cache": crate::fixture_storage().join("cache")
+                    "offline_replay": true,
+                    "files": private.files(),
+                    "cache": private.cache()
                 }),
             )
             .map_err(|_| "launch")?;
@@ -450,6 +454,142 @@ mod tests {
         ui.send_host_event("giligili.testReadOnly", json!(true))?;
         assert!(ui.screen().id("id:comment-dislike-0").is_err());
         assert!(ui.screen().id("id:comment-like-0").is_err());
+        Ok(())
+    }
+
+    #[component]
+    fn PullRefreshLargeScreenFixture() -> impl IntoElement {
+        with_shell(|shell| {
+            let video = video();
+            let topic = Topic::phone_video(&video).unwrap();
+            let d = Discussion::new(shell, Some(topic), Links::new(shell, true, || {}));
+            let panel = element_ref();
+            let mut row = item();
+            row.id = NonZeroU64::new(51).unwrap();
+            row.message = "平板初始评论".into();
+            row.previews.clear();
+
+            shell.load(
+                Task::new(),
+                Priority::Interactive,
+                move |app| topic.bind(app, None),
+                move |result| {
+                    d.bound.set(Some(result.unwrap()));
+                    d.rows.set(vec![Arc::new(row.clone())]);
+                    d.load.set(DiscussionLoad::Ready(TailState::Exhausted));
+                },
+            );
+
+            effect(move || {
+                if d.is_refreshing() {
+                    d.request.cancel();
+                }
+            });
+            on_host_event("giligili.finishRefreshOk", move |_| {
+                d.request.cancel();
+                let bound = d.bound.get_untracked().unwrap();
+                let mut fresh = item();
+                fresh.id = NonZeroU64::new(52).unwrap();
+                fresh.message = "平板刷新评论".into();
+                fresh.previews.clear();
+                let epoch = d.epoch.current();
+                d.finish_load(
+                    LoadMode::Refresh,
+                    epoch,
+                    Ok((
+                        bound,
+                        nsh_client::replies::DiscussionPage {
+                            items: vec![fresh],
+                            next: None,
+                            total: Some(1),
+                            located: None,
+                            sent: Vec::new(),
+                            unavailable: false,
+                        },
+                    )),
+                );
+            });
+
+            view()
+                .size_full()
+                .child(text(move || format!("refreshing:{}", d.is_refreshing())))
+                .child(if shell.tv {
+                    d.view(panel, |list| list, |_| false, |_| {})
+                } else {
+                    d.workspace_conversation(
+                        panel,
+                        |list| list,
+                        |_| false,
+                        |_| {},
+                        |_, _| false,
+                        || {},
+                    )
+                })
+        })
+    }
+
+    #[test]
+    fn tablet_pull_to_refresh_works_and_tv_disables_pull_refresh() -> Result<(), String> {
+        let storage = crate::fixture_root();
+        let start = |tv: bool, width: f32| -> Result<(tempfile::TempDir, Headless), String> {
+            let private = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let dir = private.path();
+            let root = windowed_root::<PullRefreshLargeScreenFixture>().capabilities_json(
+                r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs","giligili.finishRefreshOk"]}"#,
+            );
+            let mut cfg = EngineConfig::new(root);
+            cfg.environment.os = Os::Android;
+            cfg.viewport = Size {
+                width: px(width),
+                height: px(660.),
+            };
+            cfg.support_dir = Some(dir.join("runtime"));
+            cfg.data_dir = Some(dir.join("state"));
+            cfg.host
+                .send(
+                    "giligili.environment",
+                    json!({
+                        "tv": tv,
+                        "smallest_width_dp": width as u16,
+                        "secure_storage": false,
+                        "offline_replay": true,
+                        "files": storage.files(),
+                        "cache": storage.cache()
+                    }),
+                )
+                .map_err(|_| "launch")?;
+            cfg.host
+                .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
+            let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+            ui.first_render()?;
+            ui.wait_for_within("id:comment-0", Duration::from_secs(5))?;
+            Ok((private, ui))
+        };
+
+        {
+            let (_tablet_dir, mut tablet) = start(false, 820.)?;
+            assert!(tablet.screen().id("id:pull-refresh-indicator").is_ok());
+            assert!(tablet.shows("refreshing:false"));
+            tablet.drag(
+                "id:comment-0",
+                point(px(0.), px(160.)),
+                nsh_testing::DragOptions::default(),
+            )?;
+            assert!(tablet.shows("refreshing:true"));
+            assert!(tablet.shows("平板初始评论"));
+            tablet.send_host_event("giligili.finishRefreshOk", json!(true))?;
+            assert!(tablet.shows("refreshing:false"));
+            assert!(tablet.shows("平板刷新评论"));
+        }
+
+        let (_tv_dir, mut tv) = start(true, 1280.)?;
+        assert!(tv.screen().id("id:pull-refresh-indicator").is_err());
+        tv.drag(
+            "id:comment-0",
+            point(px(0.), px(160.)),
+            nsh_testing::DragOptions::default(),
+        )?;
+        assert!(tv.shows("refreshing:false"));
         Ok(())
     }
 }

@@ -17,18 +17,19 @@ struct MediaTests {
         precondition(source.systemMedia && source.title == "GiliGili" && !source.hasPrevious && !source.hasNext && !source.seekTrackKeys)
         let labeled = try GiliGiliVideoSource([
             "id": 2, "positionMs": 1234, "muted": true, "speed": 1.5,
-            "title": "  测试标题\u{0007}  ", "systemMedia": true,
+            "title": "  测试标题\u{0007}  ", "artist": "测试作者", "systemMedia": true,
             "hasPrevious": true, "hasNext": true, "seekTrackKeys": true,
             "video": ["https://video.bilivideo.com/a", "https://another.bilivideo.com/a"],
             "audio": ["https://audio.bilivideo.com/b", "https://another.bilivideo.com/b"]
         ])
         precondition(source.sameMedia(labeled) && labeled.title == "测试标题" && labeled.hasPrevious && labeled.hasNext && labeled.seekTrackKeys)
         let privateSource = try GiliGiliVideoSource([
-            "id": 2, "title": "不应显示", "systemMedia": false,
+            "id": 2, "title": "不应显示", "artist": "不应显示", "systemMedia": false,
             "video": ["https://video.bilivideo.com/a", "https://another.bilivideo.com/a"],
             "audio": ["https://audio.bilivideo.com/b", "https://another.bilivideo.com/b"]
         ])
         precondition(source.sameMedia(privateSource) && !privateSource.systemMedia && privateSource.title == "GiliGili")
+        precondition(labeled.artist == "测试作者" && privateSource.artist == nil)
         precondition(source.indexable && source.acceptsDuration(0.1) && !source.acceptsDuration(.nan))
         let params: [String: Any] = ["id": 5, "expectedMs": 294000,
                                      "video": ["https://media.invalid/a"], "audio": ["https://media.invalid/b"]]
@@ -330,6 +331,21 @@ struct MediaTests {
 
         let openShare = URL(string: "giligili://open?url=https%3A%2F%2Fb23.tv%2Fabc123")!
         precondition(IncomingLink.resolve(openShare) == "https://b23.tv/abc123")
+        precondition(IncomingLink.extractSupportedURL(from: "https://b23.tv/abc123 分享给你") == "https://b23.tv/abc123")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let shares = ShareInbox(directory: directory)
+        try shares.store("https://b23.tv/a1")
+        try shares.store("https://b23.tv/b2")
+        precondition(shares.take()?.absoluteString == "https://b23.tv/b2")
+        precondition(shares.take() == nil)
+        try shares.store("https://b23.tv/c3")
+        precondition(shares.take(now: Date().addingTimeInterval(601)) == nil)
+        try shares.store("https://b23.tv/d4")
+        precondition(shares.take(after: Date()) == nil)
+        precondition(shares.take() == nil)
+        precondition((try? shares.store("https://example.org/test")) == nil)
 
         var shareComponents = URLComponents(string: "giligili://share")!
         shareComponents.queryItems = [URLQueryItem(name: "text", value: "【好视频】 https://b23.tv/xyz99 快来观看")]

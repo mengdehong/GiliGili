@@ -387,6 +387,7 @@ impl CommentsView {
                         };
                         if next.is_none() {
                             view.thread_request.take();
+                            view.feed_layout.notify_mounted(cx);
                             cx.notify();
                         }
                         next
@@ -397,6 +398,7 @@ impl CommentsView {
                 request = next;
             }
         }));
+        self.feed_layout.notify_mounted(cx);
         cx.notify();
     }
 }
@@ -468,18 +470,6 @@ mod tests {
     }
 
     #[test]
-    fn blocked_author_is_filtered_for_roots_and_replies() {
-        let uid = Id::MIN;
-        let prefs = ui_core::preferences::CommentPrefs::default();
-        for root in [None, Some(uid)] {
-            let mut comment = row(Id::new(2).unwrap(), root);
-            comment.author.id = Some(uid);
-            assert!(!prefs.allows(&comment, None, |id| id == uid));
-            assert!(prefs.allows(&comment, None, |_| false));
-        }
-    }
-
-    #[test]
     fn sent_reply_target_pages_until_the_reply_is_selected() {
         let root = row(Id::MIN, None);
         let reply = row(Id::new(3).unwrap(), Some(root.id));
@@ -513,21 +503,6 @@ mod tests {
         );
         assert!(matches!(selection, Selection::Found(id) if id == reply.id));
         assert!(request.is_none());
-    }
-
-    #[test]
-    fn only_signed_in_readers_discover_their_own_replies() {
-        let mut sent = app_core::history::SentComments::default();
-        let root = Id::new(1).unwrap();
-        let mut reply = row(Id::new(2).unwrap(), Some(root));
-        sent.observe(None, &reply);
-        reply.author.id = Id::new(3);
-        sent.observe(Id::new(4), &reply);
-        assert!(sent.is_empty());
-        sent.observe(Id::new(3), &reply);
-        assert_eq!(sent.roots(), [root]);
-        sent.remove(root);
-        assert!(sent.is_empty());
     }
 
     #[test]

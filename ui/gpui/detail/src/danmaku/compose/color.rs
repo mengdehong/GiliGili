@@ -10,13 +10,12 @@ use gpui_kit::{
         ActiveTheme, Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
         input::Input,
-        slider::Slider,
     },
     div, hsla, linear_color_stop, linear_gradient,
     prelude::*,
     px, rgb,
 };
-use ui_kit::ui::{self, player};
+use ui_kit::ui::{self, numeric, player};
 use super::{Composer, DetailView};
 
 const SWATCHES: [[u32; 8]; 4] = [
@@ -131,7 +130,7 @@ impl ColorEditor {
             .update(cx, |input, cx| input.set_value(format!("#{value:06X}"), window, cx));
     }
 
-    fn hsl(&self, cx: &App) -> Div {
+    fn hsl(&self, palette: ui::Palette, cx: &App) -> Div {
         let [h, s, l] = self.values(cx);
         let hue = h / 360.;
         let saturation = s / 100.;
@@ -151,42 +150,38 @@ impl ColorEditor {
             .enumerate()
             .map(|(i, (label, display))| {
                 let segments = [6, 1, 2][i];
+                let gradient = div().size_full().flex().rounded_full().overflow_hidden().children(
+                    (0..segments).map(|j| {
+                        let stop = |k| track(i, k as f32 / segments as f32);
+                        div().flex_1().h_full().bg(linear_gradient(
+                            90.,
+                            linear_color_stop(stop(j), 0.),
+                            linear_color_stop(stop(j + 1), 1.),
+                        ))
+                    }),
+                );
+                let channel = self.sliders[i].clone();
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().w(ui_kit::ui::rem(48.)).child(label))
+                    .child(div().w(ui::rem(48.)).child(label))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .relative()
                             .flex_1()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .absolute()
-                                    .w_full()
-                                    .flex()
-                                    .h(px(8.))
-                                    .rounded_full()
-                                    .overflow_hidden()
-                                    .children((0..segments).map(|j| {
-                                        let stop = |k| track(i, k as f32 / segments as f32);
-                                        div().flex_1().h_full().bg(linear_gradient(
-                                            90.,
-                                            linear_color_stop(stop(j), 0.),
-                                            linear_color_stop(stop(j + 1), 1.),
-                                        ))
-                                    })),
-                            )
-                            .child(
-                                Slider::new(&self.sliders[i])
-                                    .accessibility_label(label)
-                                    .bg(cx.theme().transparent),
-                            ),
+                            .px(ui::rem(6.))
+                            .child(numeric::slider(&channel, label, palette).gradient(gradient)),
                     )
-                    .child(div().w(ui_kit::ui::rem(48.)).text_right().child(display))
+                    .child(numeric::readout(
+                        ("danmaku-color-channel", i),
+                        label,
+                        display,
+                        palette,
+                        move |value, window, cx| {
+                            numeric::adjust_slider(&channel, value as f32, window, cx)
+                        },
+                    ))
             }),
         )
     }
@@ -345,7 +340,7 @@ impl DetailView {
             .child(header)
             .child(div().h(px(1.)).bg(rgb(palette.border)))
             .child(match editor.tab {
-                Tab::Hsl => editor.hsl(cx),
+                Tab::Hsl => editor.hsl(palette, cx),
                 Tab::Palette => self.color_swatches(editor.height, value, cx),
             })
             .child(footer)

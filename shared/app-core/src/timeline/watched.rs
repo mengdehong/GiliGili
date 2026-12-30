@@ -1,4 +1,4 @@
-const MAX_SAMPLE_GAP_SECONDS: f64 = 0.5;
+const MAX_SAMPLE_GAP_SECONDS: f64 = 0.75;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TimeRange {
@@ -140,6 +140,18 @@ mod tests {
 
     fn range(start: f64, end: f64) -> TimeRange {
         TimeRange { start, end }
+    }
+
+    #[test]
+    fn half_second_updates_with_jitter_keep_playback_continuous() {
+        for rate in [0.5, 1., 2.] {
+            let mut watched = WatchedRanges::default();
+            for elapsed_ms in [0, 500, 1001, 1504, 2020, 2520, 3100] {
+                let position = f64::from(elapsed_ms) / 1000. * rate;
+                watched.observe(PlaybackSample { rate, ..sample(position, 0) });
+            }
+            assert_eq!(watched.ranges(), &[range(0., 3.1 * rate)]);
+        }
     }
 
     #[test]

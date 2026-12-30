@@ -52,7 +52,14 @@ impl Discussion {
     }
 
     pub(in crate::features) fn activate(self, tool: Tool, panel: ElementRef) -> bool {
-        if self.phone.busy.get_untracked() || tool == untracked(|| self.selected()) {
+        if self.phone.busy.get_untracked() {
+            return false;
+        }
+        if tool == untracked(|| self.selected()) {
+            if tool == Tool::Sort(Sort::New) && !self.shell.tv {
+                panel.scroll_to_offset(px(0.), false);
+                return self.pull_refresh();
+            }
             return false;
         }
         match tool {
@@ -65,7 +72,7 @@ impl Discussion {
             Tool::Refresh => {}
         }
         panel.scroll_to_offset(px(0.), false);
-        self.load(false);
+        self.load(LoadMode::Reset);
         true
     }
 

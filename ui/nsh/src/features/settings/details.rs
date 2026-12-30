@@ -1,13 +1,18 @@
 use super::*;
 use crate::{
+    host,
     picker::{Prompt, filter_dialog},
     sidebar::Sidebar,
 };
 use app_core::feed::preferences::FilterField;
-use mobile_client::preferences::feed::{Change, MAX_INPUT, TextField};
+use nsh_client::preferences::feed::{Change, MAX_INPUT, TextField};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Detail {
+    Player,
+    Danmaku,
+    Captions,
+    Skipping,
     Video,
     Discussion,
     Blacklist,
@@ -34,6 +39,10 @@ pub(super) enum Detail {
 impl Detail {
     pub(super) fn info(self) -> (&'static str, &'static str) {
         match self {
+            Self::Player => ("settings-player", "播放器高级设置"),
+            Self::Danmaku => ("settings-danmaku-options", "弹幕样式与过滤"),
+            Self::Captions => ("settings-caption-style", "字幕样式与位置"),
+            Self::Skipping => ("settings-skipping", "自动跳过"),
             Self::Discussion => ("settings-discussion", "评论显示与阅读"),
             Self::Comments => ("settings-comment-filter", "评论屏蔽"),
             Self::Posts => ("settings-post-filter", "动态屏蔽"),
@@ -65,7 +74,14 @@ impl Detail {
             }
             Self::Navigation => Category::Appearance,
             Self::Typeface | Self::Cloud | Self::Motion => Category::Danmaku,
-            Self::Sponsor | Self::Engine | Self::Decoding | Self::Interaction => Category::Playback,
+            Self::Player
+            | Self::Danmaku
+            | Self::Captions
+            | Self::Skipping
+            | Self::Sponsor
+            | Self::Engine
+            | Self::Decoding
+            | Self::Interaction => Category::Playback,
             Self::Badges | Self::Inbox | Self::Keywords => Category::Accounts,
             Self::Cache | Self::Records | Self::Backup | Self::WebDav | Self::Diagnostics => {
                 Category::System
@@ -75,7 +91,74 @@ impl Detail {
 
     pub(super) fn groups(self) -> &'static [Group] {
         use Setting::*;
+        const DECODING: Group = ("编码与解码", &[PreferredCodec, HardwareDecode]);
+        const BUFFERING: Group = (
+            "网络缓冲",
+            &[VodSize, VodDuration, LiveSize, LiveDuration, ResetBuffers],
+        );
+        const AUDIO: Group = ("音量与同步", &[VolumeBalance, AudioDelay]);
+        const SPEED: Group = (
+            "速度与时长",
+            &[
+                Comment(Control::Duration),
+                Comment(Control::FixedDuration),
+                Comment(Control::FixedSpeed),
+            ],
+        );
+        const TRACKS: Group = (
+            "滚动与轨道",
+            &[Comment(Control::Convert), Comment(Control::Massive)],
+        );
+        const SIZES: Group = (
+            "弹幕字号",
+            &[
+                Comment(Control::WindowSize),
+                Comment(Control::FullscreenSize),
+            ],
+        );
+        const FONT: Group = (
+            "字体与间距",
+            &[
+                Comment(Control::FontWeight),
+                Comment(Control::Outline),
+                Comment(Control::LineHeight),
+            ],
+        );
         match self {
+            Self::Player => &[
+                ("默认画质", &[Quality, CellularQuality, LiveQualityChoice]),
+                AUDIO,
+                (
+                    "系统媒体控制",
+                    &[SystemControls, PrivateTitle, TrackButtons],
+                ),
+                DECODING,
+                BUFFERING,
+            ],
+            Self::Danmaku => &[
+                (
+                    "显示效果",
+                    &[
+                        Comment(Control::Style),
+                        Comment(Control::Opacity),
+                        Comment(Control::Area),
+                    ],
+                ),
+                FILTERS,
+                TYPES,
+                SIZES,
+                FONT,
+                SPEED,
+                TRACKS,
+            ],
+            Self::Captions => &[("位置", &[CaptionPosition, DragCaptions]), CAPTION_STYLE],
+            Self::Skipping => &[
+                (
+                    "番剧与影视",
+                    &[Credits(PgcKind::Opening), Credits(PgcKind::Ending)],
+                ),
+                ("社区片段", &[More(Detail::Sponsor)]),
+            ],
             Self::Blacklist => blocks::GROUPS,
             Self::Badges => {
                 use app_core::messages::NoticeKind::*;
@@ -98,13 +181,7 @@ impl Detail {
                 ("管理规则", &[CloudCopy, CloudUpload, CloudRemove]),
             ],
             Self::Sponsor => sponsor::GROUPS,
-            Self::Engine | Self::Decoding => &[
-                ("编码与解码", &[PreferredCodec, HardwareDecode]),
-                (
-                    "网络缓冲",
-                    &[VodSize, VodDuration, LiveSize, LiveDuration, ResetBuffers],
-                ),
-            ],
+            Self::Engine | Self::Decoding => &[DECODING, BUFFERING],
             Self::Diagnostics => &[
                 ("运行日志", &[ErrorLog, ClearErrorLog]),
                 ("反馈问题", &[CopyInfo]),
@@ -115,22 +192,9 @@ impl Detail {
                     "全屏与控件",
                     &[EnterFullscreen, ExitFullscreen, ProgressStyle],
                 ),
-                ("音量与同步", &[VolumeBalance, AudioDelay]),
+                AUDIO,
             ],
-            Self::Motion => &[
-                (
-                    "速度与时长",
-                    &[
-                        Comment(Control::Duration),
-                        Comment(Control::FixedDuration),
-                        Comment(Control::FixedSpeed),
-                    ],
-                ),
-                (
-                    "滚动与轨道",
-                    &[Comment(Control::Convert), Comment(Control::Massive)],
-                ),
-            ],
+            Self::Motion => &[SPEED, TRACKS],
             Self::Backup => &[("本地文件", &[Export, Import])],
             Self::WebDav => &[(
                 "WebDAV",
@@ -145,23 +209,7 @@ impl Detail {
             )],
             Self::Cache => &[("缓存占用", &[CacheUsage, ClearCache])],
             Self::Records => &[("本机记录", &[LocalHistory, ClearSearch])],
-            Self::Typeface => &[
-                (
-                    "弹幕字号",
-                    &[
-                        Comment(Control::WindowSize),
-                        Comment(Control::FullscreenSize),
-                    ],
-                ),
-                (
-                    "字体与间距",
-                    &[
-                        Comment(Control::FontWeight),
-                        Comment(Control::Outline),
-                        Comment(Control::LineHeight),
-                    ],
-                ),
-            ],
+            Self::Typeface => &[SIZES, FONT],
             Self::Discussion => &[
                 ("显示评论区", &[VideoComments, SeriesComments]),
                 ("评论信息", &[Location, Vip, Level, AuthorLiked]),
@@ -245,6 +293,17 @@ impl Detail {
 
     pub(super) fn summary(self, p: &Preferences) -> String {
         match self {
+            Self::Player => "画质、音频与解码".into(),
+            Self::Danmaku => Control::Style.value(&p.danmaku),
+            Self::Captions => format!("{} · {}%", p.caption_position.label(), p.caption_scale),
+            Self::Skipping => if p.sponsor.enabled() {
+                "空降助手已开启"
+            } else if p.opening == p.ending {
+                p.opening.label()
+            } else {
+                "自定义"
+            }
+            .into(),
             Self::Discussion => match (p.comments.show_video, p.comments.show_bangumi) {
                 (true, true) => "视频与番剧",
                 (true, false) => "仅视频",
@@ -273,7 +332,7 @@ impl Detail {
             Self::Engine | Self::Decoding => format!(
                 "{} · {}",
                 p.preferred_codec.map_or("自动", |codec| codec.label()),
-                mobile_client::preferences::hardware_decode_label(p.hardware_decode)
+                nsh_client::preferences::hardware_decode_label(p.hardware_decode)
             ),
             Self::Badges => {
                 use ui_model::messages::badge::BadgeSource;
@@ -372,13 +431,17 @@ impl Editor {
         let ctx = self.shell.ui_ctx;
         view()
             .test_id(match page {
+                Detail::Player => "player-settings",
+                Detail::Danmaku | Detail::Typeface => "danmaku-settings",
+                Detail::Captions => "caption-settings",
+                Detail::Skipping => "skipping-settings",
                 Detail::Blacklist => "blacklist-settings",
                 Detail::Discussion => "discussion-settings",
                 Detail::Comments => "comment-filters",
                 Detail::Posts => "post-filters",
                 Detail::Video => "feed-settings",
                 Detail::Navigation => "navigation-settings",
-                Detail::Typeface => "danmaku-settings",
+
                 Detail::Cloud => "cloud-settings",
                 Detail::Badges => "badge-settings",
                 Detail::Inbox => "inbox-settings",
@@ -420,15 +483,34 @@ impl Editor {
             )
     }
 
+    fn parent(self, page: Detail) -> Category {
+        match page {
+            Detail::Cloud if self.shell.family == UiFamily::Phone => {
+                Category::Detail(Detail::Danmaku)
+            }
+            Detail::Sponsor if self.shell.family == UiFamily::Phone => {
+                Category::Detail(Detail::Skipping)
+            }
+            _ => page.parent(),
+        }
+    }
+
+    pub(super) fn open_detail(self, page: Detail) {
+        self.origins
+            .with(|stack| stack.push((self.category.get_untracked(), self.offset.get())));
+        self.show(Category::Detail(page));
+    }
+
     pub(super) fn leave_detail(self, page: Detail) {
         if self.busy.get_untracked() {
             return;
         }
+        let parent = self.parent(page);
         let offset = self
-            .origin
-            .get()
-            .filter(|(parent, _)| *parent == page.parent());
-        self.select(page.parent());
+            .origins
+            .with(|stack| stack.pop())
+            .filter(|(cat, _)| *cat == parent);
+        self.show(parent);
         let row = Setting::More(page);
         self.focus_item(row);
         self.restore.start(async move {
@@ -592,7 +674,7 @@ impl Editor {
         }
         match key {
             "back" => self.close_text(),
-            "ok" if self.shell.fullscreen_input => self.text.input.focus(),
+            "ok" if self.shell.caps.fullscreen_input => self.text.input.focus(),
             "ok" | "down" => self.submit(setting, &self.text.draft.get_untracked()),
             _ => {}
         }
@@ -661,8 +743,8 @@ impl Editor {
         };
         let prompt = match setting {
             Setting::WebPassword => {
-                host_post("giligili.secure", Value::Bool(true));
-                cleanup(|| host_post("giligili.secure", Value::Bool(false)));
+                host::post(host::SECURE, Value::Bool(true));
+                cleanup(|| host::post(host::SECURE, Value::Bool(false)));
                 Prompt::Credential(setting.title(), limit, self.text.input, true)
             }
             Setting::CdnVideo

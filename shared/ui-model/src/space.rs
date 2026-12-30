@@ -1,4 +1,16 @@
-use app_core::space::content::ContentKind;
+mod follow;
+pub mod levels;
+
+pub use follow::{FOLLOW_LABEL, follow_label};
+
+use app_core::space::{UserLevel, content::ContentKind};
+
+pub fn level_badge(level: UserLevel) -> Option<levels::Badge> {
+    match level {
+        UserLevel::Senior => Some(levels::SENIOR),
+        UserLevel::Regular(number) => levels::REGULAR.get(usize::from(number)).copied(),
+    }
+}
 
 pub fn has_uploads(sections: &[ContentKind]) -> bool {
     sections
@@ -21,4 +33,19 @@ pub fn upload_sections(sections: &[ContentKind]) -> Vec<ContentKind> {
         });
     }
     sections
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_filters_require_multiple_sections() {
+        use ContentKind::*;
+        assert!(upload_sections(&[]).is_empty());
+        assert!(upload_sections(&[Articles]).is_empty());
+        assert!(upload_sections(&[Videos]).is_empty());
+        assert_eq!(upload_sections(&[Articles, Videos]), [AllUploads, Videos, Articles]);
+        assert_eq!(upload_sections(&[Videos, Collections]), [AllUploads, Videos, Collections]);
+    }
 }

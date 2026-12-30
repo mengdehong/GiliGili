@@ -4,8 +4,10 @@ pub use overscroll::Overscroll;
 use std::{
     cell::{Cell, OnceCell, RefCell},
     rc::Rc,
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+use ui_core::time::FrameInstant as Instant;
 
 use gpui_kit::{
     App, Bounds, DispatchPhase, Div, ElementId, HitboxBehavior, HitboxId, List, ListState,

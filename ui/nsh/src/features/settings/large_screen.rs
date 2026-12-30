@@ -1,4 +1,5 @@
 use super::*;
+use crate::kit::tabs::{Swipe, phone_swipe_tabs};
 pub(super) use ui_model::settings::SettingsCategory as Section;
 use ui_model::settings::SettingsSection as Page;
 
@@ -55,18 +56,15 @@ impl Editor {
         if self.busy.get_untracked() {
             return;
         }
+        self.origins.with(Vec::clear);
+        self.show(cat);
+    }
+
+    pub(super) fn show(self, cat: Category) {
         self.restore.cancel();
         self.highlight.set(None);
-        if let Category::Detail(page) = cat {
-            self.origin.replace(
-                (self.category.get_untracked() == page.parent())
-                    .then(|| (page.parent(), self.offset.get())),
-            );
-        } else {
-            self.origin.replace(None);
-        }
         let page = cat.page();
-        if page.category() == Section::Viewing {
+        if self.shell.family != UiFamily::Phone && page.category() == Section::Viewing {
             self.viewing.replace(page);
         }
         if cat != Category::Detail(Detail::WebDav) {
@@ -97,7 +95,7 @@ impl Editor {
     fn sections(self) -> impl Iterator<Item = Section> {
         Section::ALL
             .into_iter()
-            .filter(move |section| *section != Section::Accounts || self.shell.secure_storage)
+            .filter(move |section| *section != Section::Accounts || self.shell.caps.secure_storage)
     }
 
     pub(super) fn categories(self, rail: bool) -> View {
@@ -128,7 +126,7 @@ impl Editor {
     }
 
     pub(super) fn section_tabs(self, section: Section) -> &'static [Page] {
-        if section == Section::System {
+        if section == Section::System || self.shell.family == UiFamily::Phone {
             &[]
         } else {
             section.tabs()
@@ -152,6 +150,17 @@ impl Editor {
         )
     }
 
+    fn section_container(self) -> View {
+        phone_swipe_tabs(self.shell, move |direction| {
+            let section = self.category.get_untracked().page().category();
+            if self.overlay.get_untracked().is_none()
+                && let Some(next) = direction.neighbor(self.sections(), section)
+            {
+                self.open_section(next);
+            }
+        })
+    }
+
     pub(super) fn settings_body(self) -> View {
         let ctx = self.shell.ui_ctx;
         let tabs = computed(move || {
@@ -160,7 +169,7 @@ impl Editor {
             (!matches!(category, Category::Detail(_)) && !self.section_tabs(section).is_empty())
                 .then_some(section)
         });
-        view()
+        self.section_container()
             .map(crate::kit::transition::changes(
                 ctx,
                 move || self.category.get(),
@@ -202,7 +211,7 @@ impl Editor {
     pub(super) fn large_key(self, key: &str, mut focus: FocusArea) -> bool {
         if let FocusArea::Item(item) = focus
             && matches!(key, "left" | "right" | "up" | "down")
-            && let Some((items, at)) = self.switch_row(item)
+            && let Some((items, at)) = self.grouped_row(item)
         {
             let last = items.len() - 1;
             match key {
@@ -248,14 +257,12 @@ impl Editor {
             (FocusArea::Search, "ok" | "down") => self.open_search(),
             (FocusArea::Search, "left") => self.focus.set(FocusArea::Category(Section::System)),
             (FocusArea::Category(section), "left" | "right") => {
-                let mut rows = self.sections();
-                let next = if key == "left" {
-                    rows.take_while(|s| *s != section).last()
+                let direction = if key == "left" {
+                    Swipe::Previous
                 } else {
-                    rows.find(|s| *s == section);
-                    rows.next()
+                    Swipe::Next
                 };
-                if let Some(next) = next {
+                if let Some(next) = direction.neighbor(self.sections(), section) {
                     self.open_section(next);
                     self.focus.set(FocusArea::Category(next));
                 } else if key == "left" {

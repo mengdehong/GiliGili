@@ -158,6 +158,9 @@ impl MainView {
     }
 
     pub(crate) fn duplicate_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !platform::capabilities().multi_window {
+            return;
+        }
         use crate::navigation::{ArchivedRoute, InactiveRoute};
         self.remember_current_subpage(cx);
         let subpage = self.history.subpage();
@@ -249,23 +252,31 @@ impl MainView {
     }
 
     pub(crate) fn open_video_window(
-        &self,
+        &mut self,
         link: VideoLink,
         open: VideoOpen,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !platform::capabilities().multi_window {
+            self.open_detail(link, open, window, cx);
+            return;
+        }
         self.launch_window(WindowMode::Browser, window, cx, move |view, window, cx| {
             view.open_detail(link, open, window, cx);
         });
     }
 
     pub(crate) fn open_link_in_new_window(
-        &self,
+        &mut self,
         target: LinkTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !platform::capabilities().multi_window {
+            self.open_link_target(&target, window, cx);
+            return;
+        }
         self.launch_window(WindowMode::Browser, window, cx, move |view, window, cx| {
             view.open_link_target(&target, window, cx);
         });

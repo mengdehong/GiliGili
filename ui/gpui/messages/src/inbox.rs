@@ -216,7 +216,7 @@ struct Chat {
     peer: Peer,
     messages: Paged<Message, HistoryCursor>,
     receipt: Option<ReadReceipt>,
-    history_emotes: BTreeMap<String, String>,
+    history_emotes: BTreeMap<String, Emote>,
     deleted_messages: HashSet<NonZeroU64>,
     expanded: HashSet<NonZeroU64>,
     pane: ChatPane,
@@ -606,7 +606,7 @@ impl MessagesView {
             _task: Self::fetch(
                 cx,
                 client,
-                |client| client.emotes(),
+                |client| client.emotes(app_core::messages::EmoteSource::Panel),
                 |view, result, cx| {
                     if let Some(chat) = &mut view.inbox.chat {
                         chat.emotes = result.into();

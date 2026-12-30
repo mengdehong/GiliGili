@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>GiliGili GPUI Desktop Web</title>
+  <style>
+    html, body, #gpui-app {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0b0d11;
+      color: #f4f4f6;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    }
+  </style>
+</head>
+<body>
+  <div id="gpui-app"></div>
+  <script type="module">
+    import { checkGpuiCapability, mountGpuiApp } from './giligili-gpui-host.js';
+
+    const params = new URLSearchParams(window.location.search);
+    const mediaBaseUrl = params.get('mediaBaseUrl') || '/demo-media';
+    const theme = params.get('theme') === 'light' ? 'light' : 'dark';
+    const backend = params.get('backend') || 'auto';
+
+    const root = document.getElementById('gpui-app');
+    const bootStartedAt = performance.now();
+    window.__gpuiBootMetrics = { startedAt: bootStartedAt, ready: false, error: null };
+
+    (async () => {
+      try {
+        const capabilities = await checkGpuiCapability();
+        const handle = await mountGpuiApp(root, { mediaBaseUrl, theme, backend });
+        const elapsedMs = performance.now() - bootStartedAt;
+        window.__gpuiHandle = handle;
+        window.__gpuiBootMetrics = {
+          startedAt: bootStartedAt,
+          readyAt: performance.now(),
+          elapsedMs,
+          ready: true,
+          capabilities,
+          error: null,
+        };
+      } catch (err) {
+        window.__gpuiBootMetrics = {
+          startedAt: bootStartedAt,
+          ready: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+        console.error(err);
+      }
+    })();
+  </script>
+</body>
+</html>

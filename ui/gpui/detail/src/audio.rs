@@ -6,10 +6,13 @@ use super::DetailView;
 
 impl DetailView {
     pub fn audio_meter(&self) -> Option<OutputGate> {
-        self.playback
-            .active()
-            .filter(|active| self.media.audio_only && active.status.phase == Phase::Playing)
-            .map(|active| active.player.output_gate())
+        let active = self.playback.active()?;
+        let gate = active.player.output_gate();
+        (self.media.audio_only
+            && active.status.phase == Phase::Playing
+            && self.player_volume().level > 0
+            && !gate.muted())
+        .then_some(gate)
     }
 
     pub fn audio_cover(&self) -> Option<Div> {

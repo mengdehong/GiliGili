@@ -1,6 +1,6 @@
 mod sections;
 mod weekly;
-use mobile_client::live::Browse as LiveSection;
+use nsh_client::live::Browse as LiveSection;
 pub(super) use sections::Sections;
 use std::sync::Arc;
 use ui_model::navigation::{FilmTab, LiveTab, PgcMode};
@@ -10,7 +10,7 @@ use app_core::{
     pgc::FollowStatus,
     pgc_browse::{FilmCategory, IndexCategory, IndexFilters},
 };
-use mobile_client::{
+use nsh_client::{
     catalog::channels::{self as directory, Year},
     series,
 };
@@ -18,34 +18,8 @@ use mobile_client::{
 use super::*;
 use crate::picker::{Choice, Picker};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Directory {
-    Ranks,
-    Weeks,
-}
-
 pub(super) fn rank_queue(route: &Browse) -> bool {
     route.tab() == Some(Home::Ranking) && !route.portrait()
-}
-
-pub(super) fn controls(route: &Browse) -> Option<(usize, usize)> {
-    match route.tab()? {
-        Home::Ranking | Home::Weekly => Some((0, usize::from(!route.portrait()))),
-        Home::Anime | Home::Film => match route {
-            Browse::Channel(Channel::Following(_)) => None,
-            Browse::Channel(Channel::Index(..)) => Some((1, 1)),
-            _ => Some((0, 1)),
-        },
-        _ => None,
-    }
-}
-
-pub(super) fn has_picker(route: &Browse) -> bool {
-    matches!(
-        route,
-        Browse::Home(Home::Ranking | Home::Weekly)
-            | Browse::Channel(Channel::Rank(_) | Channel::Weekly(_))
-    )
 }
 
 pub(super) fn focus_range(b: Browser, route: &Browse) -> Option<(usize, usize)> {
@@ -54,11 +28,15 @@ pub(super) fn focus_range(b: Browser, route: &Browse) -> Option<(usize, usize)> 
             .then(|| Some((section.tab().tab_index()?, LiveTab::TABS.len() - 1)))
             .flatten();
     }
-    let (active, last) = controls(route)?;
-    match (b.shell.family, route.tab()) {
-        (UiFamily::LargeScreen, Some(Home::Ranking | Home::Weekly)) => None,
-        (UiFamily::Phone, Some(Home::Anime | Home::Film)) => None,
-        _ => Some((active, last)),
+    match (b.shell.family, route.tab()?) {
+        (UiFamily::Phone, Home::Ranking) => ranking::range(b, route),
+        (UiFamily::Phone, Home::Weekly) => Some((0, 0)),
+        (UiFamily::LargeScreen, Home::Anime | Home::Film) => match route {
+            Browse::Channel(Channel::Following(_)) => None,
+            Browse::Channel(Channel::Index(..)) => Some((1, 1)),
+            _ => Some((0, 1)),
+        },
+        _ => None,
     }
 }
 
@@ -83,7 +61,18 @@ pub(super) fn activate(b: Browser, tab: Home, index: usize) {
         }
         return b.go(channel_route(tab, index));
     }
-    select(b, tab, index)
+    match (tab, index) {
+        (Home::Ranking, _) => ranking::select(b, index),
+        (Home::Weekly, _) => b.sheet.set(Some(Sheet::Weeks)),
+        (Home::Anime | Home::Film, 0) => {
+            let target = Browse::Home(tab);
+            if b.route.get_untracked() != target {
+                b.go(target);
+            }
+        }
+        (Home::Anime | Home::Film, _) => open_index(b, Tab::Feed(tab)),
+        _ => {}
+    }
 }
 
 fn channel_route(tab: Home, index: usize) -> Browse {
@@ -97,7 +86,7 @@ fn channel_route(tab: Home, index: usize) -> Browse {
 
 pub(super) fn start(
     tab: Home,
-    nav: &mobile_client::preferences::navigation::Navigation,
+    nav: &nsh_client::preferences::navigation::Navigation,
 ) -> Option<Browse> {
     let index = match tab {
         Home::Anime => PgcMode::ANIME_TABS
@@ -109,24 +98,6 @@ pub(super) fn start(
         _ => None,
     }?;
     Some(channel_route(tab, index))
-}
-
-fn select(b: Browser, tab: Home, index: usize) {
-    let panel = match (tab, index) {
-        (Home::Ranking | Home::Weekly, 1) => return b.offer_queue(None),
-        (Home::Ranking, _) => Directory::Ranks,
-        (Home::Weekly, _) => Directory::Weeks,
-        (Home::Anime | Home::Film, 0) => {
-            let target = Browse::Home(tab);
-            if b.route.get_untracked() != target {
-                b.go(target);
-            }
-            return;
-        }
-        (Home::Anime | Home::Film, _) => return open_index(b, Tab::Feed(tab)),
-        _ => return,
-    };
-    b.sheet.set(Some(Sheet::Channels(panel)));
 }
 
 pub(super) fn open_index(b: Browser, tab: Tab) {
@@ -143,25 +114,42 @@ pub(super) fn open_index(b: Browser, tab: Tab) {
         .set(Some(Sheet::Index(index::Page::Series(category))));
 }
 
-pub(super) fn open(b: Browser) {
-    let route = b.route.get_untracked();
-    if let Some((active, _)) = controls(&route)
-        && let Some(tab) = route.tab()
-    {
-        select(
-            b,
-            tab,
-            if matches!(tab, Home::Anime | Home::Film) {
-                active.max(2)
-            } else {
-                active
-            },
-        );
+pub(super) fn swipe_following(
+    b: Browser,
+    query: nsh_client::catalog::channels::FollowQuery,
+    swipe: Swipe,
+) {
+    if let Some(index) = swipe.index(&sections::FOLLOW_STATUSES, query.status) {
+        let status = sections::FOLLOW_STATUSES[index];
+        b.go(Browse::Channel(Channel::Following(
+            nsh_client::catalog::channels::FollowQuery { status, ..query },
+        )));
     }
+}
+
+pub(super) fn follow_slide(
+    old: &nsh_client::catalog::channels::FollowQuery,
+    new: &nsh_client::catalog::channels::FollowQuery,
+) -> Option<f32> {
+    if old.kind != new.kind || old.status == new.status {
+        return None;
+    }
+    let old_index = sections::FOLLOW_STATUSES
+        .iter()
+        .position(|status| *status == old.status)?;
+    let new_index = sections::FOLLOW_STATUSES
+        .iter()
+        .position(|status| *status == new.status)?;
+    let delta = crate::kit::transition::ordered(&old_index, &new_index);
+    (delta != 0.).then_some(delta)
 }
 
 pub(super) fn large_swipe(b: Browser, swipe: Swipe) -> bool {
     let route = b.route.get_untracked();
+    if let Browse::Channel(Channel::Following(query)) = route {
+        swipe_following(b, query, swipe);
+        return true;
+    }
     if !matches!(route.tab(), Some(Home::Anime | Home::Film)) && !matches!(route, Browse::Live(..))
     {
         return false;
@@ -253,7 +241,6 @@ type Entry = (Choice, Action);
 struct Panel {
     browser: Browser,
     picker: Picker,
-    directory: Stored<Directory>,
     request: Task,
     error: Signal<Option<String>>,
     ready: Signal<bool>,
@@ -262,11 +249,10 @@ struct Panel {
     years: Stored<Vec<Year>>,
 }
 
-pub(super) fn page(b: Browser, directory: Directory) -> View {
+pub(super) fn weeks(b: Browser) -> View {
     let p = Panel {
         browser: b,
         picker: Picker::for_shell(b.shell),
-        directory: stored(directory),
         request: Task::new(),
         error: signal(None),
         ready: signal(false),
@@ -274,7 +260,7 @@ pub(super) fn page(b: Browser, directory: Directory) -> View {
         entries: stored(vec![]),
         years: stored(vec![]),
     };
-    p.fetch(directory);
+    p.fetch();
     let back = move || p.back();
     let choose = move |i| p.choose(i);
     on_back_press(move || {
@@ -287,7 +273,7 @@ pub(super) fn page(b: Browser, directory: Directory) -> View {
         } else if matches!(key, "back" | "left") {
             back();
         } else if key == "ok" && p.error.get_untracked().is_some() {
-            p.fetch(p.directory.get());
+            p.fetch();
         }
     });
     view().absolute().inset_0().child(
@@ -298,34 +284,29 @@ pub(super) fn page(b: Browser, directory: Directory) -> View {
                 "正在加载选项…",
                 move || p.error.get(),
                 back,
-                ("重试", move || p.fetch(p.directory.get())),
+                ("重试", move || p.fetch()),
             )
         }),
     )
 }
 
 impl Panel {
-    fn fetch(self, directory: Directory) {
-        self.directory.replace(directory);
+    fn fetch(self) {
         self.ready.set(false);
         self.error.set(None);
-        let shell = self.browser.shell;
-        match directory {
-            Directory::Ranks => self.root(None),
-            Directory::Weeks => shell.load(
-                self.request,
-                Priority::Interactive,
-                directory::years,
-                move |result| match result {
-                    Ok(years) if !years.is_empty() => {
-                        self.years.replace(years);
-                        self.root(None);
-                    }
-                    Ok(_) => self.error.set(Some("暂无往期节目".into())),
-                    Err(e) => self.error.set(Some(describe(&e))),
-                },
-            ),
-        }
+        self.browser.shell.load(
+            self.request,
+            Priority::Interactive,
+            directory::years,
+            move |result| match result {
+                Ok(years) if !years.is_empty() => {
+                    self.years.replace(years);
+                    self.root(None);
+                }
+                Ok(_) => self.error.set(Some("暂无往期节目".into())),
+                Err(e) => self.error.set(Some(describe(&e))),
+            },
+        )
     }
 
     fn show(
@@ -344,55 +325,25 @@ impl Panel {
 
     fn root(self, focus: Option<usize>) {
         let route = self.browser.route.get_untracked();
-        match self.directory.get() {
-            Directory::Ranks => {
-                let active = if let Browse::Channel(Channel::Rank(c)) = route {
-                    c
-                } else {
-                    RankCategory::All
-                };
-                let rows = RankCategory::ALL
-                    .into_iter()
-                    .map(|c| {
-                        let route = if c == RankCategory::All {
-                            Browse::Home(Home::Ranking)
-                        } else {
-                            Browse::Channel(Channel::Rank(c))
-                        };
-                        (
-                            Choice::new(c.label(), "", active == c),
-                            Action::Visit(route),
-                        )
-                    })
-                    .collect();
-                self.show("排行榜分区", rows, None, focus);
-            }
-            Directory::Weeks => {
-                let active = if let Browse::Channel(Channel::Weekly(issue)) = route {
-                    Some(issue.number)
-                } else {
-                    None
-                };
-                let mut rows = vec![(
-                    Choice::new("最新一期", "", active.is_none()),
-                    Action::Visit(Browse::Home(Home::Weekly)),
-                )];
-                self.years.with(|years| {
-                    rows.extend(years.iter().enumerate().map(|(i, y)| {
-                        let selected = y.issues.iter().any(|issue| Some(issue.number) == active);
-                        (
-                            Choice::new(
-                                y.label.clone(),
-                                format!("{} 期", y.issues.len()),
-                                selected,
-                            ),
-                            Action::Year(i),
-                        )
-                    }))
-                });
-                self.show("每周必看", rows, None, focus);
-            }
-        }
+        let active = if let Browse::Channel(Channel::Weekly(issue)) = route {
+            Some(issue.number)
+        } else {
+            None
+        };
+        let mut rows = vec![(
+            Choice::new("最新一期", "", active.is_none()),
+            Action::Visit(Browse::Home(Home::Weekly)),
+        )];
+        self.years.with(|years| {
+            rows.extend(years.iter().enumerate().map(|(i, y)| {
+                let selected = y.issues.iter().any(|issue| Some(issue.number) == active);
+                (
+                    Choice::new(y.label.clone(), format!("{} 期", y.issues.len()), selected),
+                    Action::Year(i),
+                )
+            }))
+        });
+        self.show("每周必看", rows, None, focus);
     }
 
     fn back(self) {

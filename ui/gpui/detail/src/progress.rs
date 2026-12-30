@@ -734,7 +734,12 @@ mod tests {
             position: Some(Duration::from_secs(29)),
             paused: true,
         };
-        let restart = RestartPlayback { start, selection: None, private: false };
+        let restart = RestartPlayback {
+            start,
+            selection: None,
+            private: false,
+            controls: None,
+        };
         let duration = || Some(Duration::from_secs(212));
         let mut time = TimeLabel::default();
         for playback in [

@@ -42,22 +42,23 @@ pub(super) fn rows<V: EventEmitter<SettingsEvent> + 'static>(
     let cdn = SettingsDetail::Cdn;
     [
         visible(&[log.title(), OPEN, CLEAR, "查看日志"]).then(|| entry(log, log_usage(size()).0)),
-        visible(&[
-            cdn.title(),
-            "网络诊断",
-            "视频链接",
-            "BV 号",
-            "测试 CDN",
-            "线路测速",
-            "测速结果",
-            crate::cdn::SUMMARY,
-        ])
+        (platform::capabilities().network_proxy
+            && visible(&[
+                cdn.title(),
+                "网络诊断",
+                "视频链接",
+                "BV 号",
+                "测试 CDN",
+                "线路测速",
+                "测速结果",
+                crate::cdn::SUMMARY,
+            ]))
         .then(|| entry(cdn, cdn_summary())),
         visible(&[ENVIRONMENT, "复制环境信息", "复制信息"]).then(|| {
             let copy = ui::feedback::copy_button(
                 "copy-environment",
                 "复制信息",
-                platform::diagnostic_environment().to_owned(),
+                platform::diagnostic_environment(env!("CARGO_PKG_VERSION")).to_owned(),
                 |button| ui::action_style(button).secondary().outline(),
             );
             (
@@ -72,16 +73,23 @@ impl SettingsView {
     pub(super) fn log_detail(&self, cx: &Context<Self>) -> Div {
         let opts = &self.error_log;
         let (label, can_clear) = log_usage(local_data(cx).error_log_size().ok());
-        let actions = choices([
-            crate::controls::secondary_button("open-error-log-directory")
-                .label(OPEN)
-                .on_click(cx.listener(|view, _, _, cx| match local_data(cx).error_log_directory() {
-                    Ok(path) => cx.open_with_system(&path),
-                    Err(error) => {
-                        view.error_log.error = Some(format!("无法打开日志目录。{error}"));
-                        cx.notify();
-                    }
-                })),
+        let mut buttons = Vec::new();
+        if platform::capabilities().local_filesystem {
+            buttons.push(
+                crate::controls::secondary_button("open-error-log-directory")
+                    .label(OPEN)
+                    .on_click(cx.listener(
+                        |view, _, _, cx| match local_data(cx).error_log_directory() {
+                            Ok(path) => cx.open_with_system(&path),
+                            Err(error) => {
+                                view.error_log.error = Some(format!("无法打开日志目录。{error}"));
+                                cx.notify();
+                            }
+                        },
+                    )),
+            );
+        }
+        buttons.push(
             crate::controls::action_button("clear-error-log")
                 .when(can_clear, |button| button.danger())
                 .when(!can_clear, |button| button.secondary())
@@ -95,7 +103,8 @@ impl SettingsView {
                         cx.notify();
                     }
                 })),
-        ]);
+        );
+        let actions = choices(buttons);
         let contents = row_inset()
             .pt_0()
             .flex()

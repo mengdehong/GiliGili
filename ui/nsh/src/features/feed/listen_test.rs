@@ -1,7 +1,7 @@
 //! An actual guest queue with a known interactive entry between two
 //! ordinary uploads. Only the player status and key events are injected.
 use super::*;
-use mobile_client::playlist::{Entries, Start};
+use nsh_client::playlist::{Entries, Start};
 use nsh_core::platform::Os;
 use nsh_engine::EngineConfig;
 use nsh_testing::{Headless, Screen, windowed_root};

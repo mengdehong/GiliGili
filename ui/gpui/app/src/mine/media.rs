@@ -19,7 +19,7 @@ pub(crate) struct MediaPage {
     pub(super) history: Entity<LibraryView>,
     pub(super) later: Entity<LibraryView>,
     offline: Rc<OfflinePreview>,
-    _events: [Subscription; 3],
+    _events: Vec<Subscription>,
 }
 
 impl PageContent {
@@ -38,16 +38,18 @@ impl MediaPage {
         let later = cx.new(|cx| LibraryView::preview(LibraryList::WatchLater, window, cx));
         let offline = Rc::new(OfflinePreview::default());
         let preview = offline.clone();
-        let events = [
+        let mut events = vec![
             MainView::subscribe_library(&history, true, window, cx),
             MainView::subscribe_library(&later, false, window, cx),
-            cx.observe(&downloads::global(cx), move |view, _, cx| {
+        ];
+        if ui_core::capabilities().offline_downloads {
+            events.push(cx.observe(&downloads::global(cx), move |view, _, cx| {
                 preview.invalidate();
                 if view.history.current().mine_tab() == Some(MineTab::Media) {
                     cx.notify();
                 }
-            }),
-        ];
+            }));
+        }
         Self {
             account: RefCell::default(),
             history,
@@ -58,7 +60,7 @@ impl MediaPage {
     }
 
     pub(super) fn activate(&self, entering: bool, cx: &mut Context<MainView>) {
-        if entering {
+        if entering && ui_core::capabilities().offline_downloads {
             downloads::global(cx).update(cx, |queue, cx| queue.check_media(cx));
         }
         for list in [&self.history, &self.later] {
@@ -67,7 +69,9 @@ impl MediaPage {
     }
 
     pub(super) fn refresh(&self, cx: &mut Context<MainView>) {
-        downloads::global(cx).update(cx, |queue, cx| queue.check_media(cx));
+        if ui_core::capabilities().offline_downloads {
+            downloads::global(cx).update(cx, |queue, cx| queue.check_media(cx));
+        }
         for list in [&self.history, &self.later] {
             list.update(cx, |view, cx| {
                 if view.can_refresh() {
@@ -151,12 +155,12 @@ impl MainView {
                 .restrict_scroll_to_axis()
                 .px(px(inset))
                 .py_4()
-                .child(body.children(activity).child(self.offline_preview(
-                    &media.offline,
-                    body_width,
-                    palette,
-                    cx,
-                ))),
+                .child(
+                    body.children(activity)
+                        .when(ui_core::capabilities().offline_downloads, |el| {
+                            el.child(self.offline_preview(&media.offline, body_width, palette, cx))
+                        }),
+                ),
         )
         .into_any_element()
     }

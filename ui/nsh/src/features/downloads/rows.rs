@@ -14,7 +14,7 @@ pub(super) fn phase(state: &State) -> Phase {
     }
 }
 
-fn transfer(row: &Row, remember: bool, waiting_for_wifi: bool) -> Transfer {
+pub(super) fn transfer(row: &Row, remember: bool, waiting_for_wifi: bool) -> Transfer {
     Transfer {
         phase: phase(&row.state),
         bytes: row.progress.bytes,
@@ -41,7 +41,7 @@ impl Manager {
         let notice = move || {
             if self.waiting_for_wifi.get() {
                 Some("仅 Wi-Fi 下载已开启，等待 Wi-Fi 连接")
-            } else if running() && self.shell.background_download {
+            } else if running() && self.shell.caps.background_download {
                 Some("支持后台继续下载")
             } else if running() {
                 Some("离开应用会暂停下载")
@@ -94,7 +94,7 @@ impl Manager {
     pub(super) fn queue_action(self, action: QueueAction) {
         let confirmation = match action {
             QueueAction::Pause => return self.operate(Operation::SetPaused(true)),
-            QueueAction::Resume => Confirmation::Resume,
+            QueueAction::Resume => return self.operate(Operation::SetPaused(false)),
             QueueAction::ClearCompleted => {
                 let keys: Vec<_> = self.rows.with_untracked(|rows| {
                     rows.iter()

@@ -194,6 +194,16 @@ final class MpvPlayback {
             }
         }
         if let hdrValue = source.hdr.jsonValue { request["hdr"] = hdrValue }
+        if source.hdrContent { request["hdrContent"] = true }
+        if let sourceHeight = source.sourceHeight { request["sourceHeight"] = sourceHeight }
+        if let sourceFps = source.sourceFps { request["sourceFps"] = sourceFps }
+        if !source.audioOnly {
+            let width = Int(layer.drawableSize.width.rounded())
+            let height = Int(layer.drawableSize.height.rounded())
+            if width > 0 && height > 0 {
+                request["surfaceSize"] = [width, height]
+            }
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: request) else { return false }
         let layerHandle: Int64
         if source.audioOnly {
@@ -288,6 +298,12 @@ final class MpvPlayback {
         audioDelayMs = clamped
         guard case .running(let handle, _, _, _, _) = lifecycle else { return }
         giligili_mpv_control(handle, 5, Int64(clamped))
+    }
+
+    func resize(width: Int, height: Int) {
+        guard width > 0, height > 0, case .running(let handle, _, _, _, _) = lifecycle else { return }
+        let packed = (Int64(width) << 32) | (Int64(height) & 0xffff_ffff)
+        giligili_mpv_control(handle, 6, packed)
     }
 
     #if os(iOS)

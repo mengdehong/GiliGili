@@ -250,7 +250,9 @@ final class GiliGiliVideoSurface: UIView {
     private weak var pipHostController: GiliGiliController?
     private var pendingPipHandoff: ((Bool) -> Void)?
     private var pipHandoffTimeout: ManagedTask?
-    private lazy var windowLight = WindowLight { [weak self] _ in self?.emitStatus() }
+    private lazy var windowLight = WindowLight { [weak self] level, external in
+        self?.handleSystemBrightness(level: level, external: external)
+    }
     private var requestedLight: Int = 0
 
     private var allowsPlayback: Bool {
@@ -469,15 +471,19 @@ final class GiliGiliVideoSurface: UIView {
             metal.contentsScale = scale
             let drawable = CGSize(width: max(1, (metal.bounds.width * scale).rounded()),
                                   height: max(1, (metal.bounds.height * scale).rounded()))
-            if metal.drawableSize != drawable { metal.drawableSize = drawable }
+            if metal.drawableSize != drawable {
+                metal.drawableSize = drawable
+                session.mpv.resize(width: Int(drawable.width), height: Int(drawable.height))
+            }
         }
         let visible = bounds.intersection(rect)
         if visible.isEmpty || visible.isNull {
             overlay.frame = .zero
         } else {
-            overlay.frame = visible
-            overlay.setViewport(CGRect(x: (visible.minX - rect.minX) / width, y: (visible.minY - rect.minY) / height,
-                                       width: visible.width / width, height: visible.height / height),
+            overlay.frame = bounds
+            overlay.setViewport(visible.offsetBy(dx: -bounds.minX, dy: -bounds.minY),
+                                crop: CGRect(x: (visible.minX - rect.minX) / width, y: (visible.minY - rect.minY) / height,
+                                             width: visible.width / width, height: visible.height / height),
                                 transform: activeTransform)
         }
         CATransaction.commit()
@@ -486,6 +492,17 @@ final class GiliGiliVideoSurface: UIView {
 
     private func updateOverlay() {
         overlay.setActive(foreground && window != nil && !isHidden && hasPlayer && !pip.isActive && source?.audioOnly != true)
+    }
+
+    private func handleSystemBrightness(level: Int, external: Bool) {
+        if external && requestedLight > 0 {
+            requestedLight = 0
+            windowLight.restore()
+            var payload: [String: Any] = [:]
+            if level > 0 { payload["level"] = level }
+            emitEvent("systemBrightness", payload)
+        }
+        emitStatus()
     }
 
     private func applyWindowBrightness() {
@@ -552,6 +569,9 @@ final class GiliGiliVideoSurface: UIView {
         default: return
         }
         guard let value, !(value is NSNull) else {
+            #if os(iOS)
+            systemPlayback?.clearArtwork()
+            #endif
             pausedLive = false
             cancelPendingPiPHandoff()
             stopPictureInPicture()
@@ -584,6 +604,9 @@ final class GiliGiliVideoSurface: UIView {
             backgroundPauseTimer = nil
             audioReady = false
             transition(to: .idle)
+            #if os(iOS)
+            systemPlayback?.clearArtwork()
+            #endif
             source = next
             overlay.setSessionID(next.id)
             retry.resetForNewSource()
@@ -619,6 +642,16 @@ final class GiliGiliVideoSurface: UIView {
         guard !isDisposed, let source else { return }
         if source.live && ["seek", "forward", "rewind", "rate", "hold"].contains(name) { return }
         switch name {
+        #if os(iOS)
+        case "mediaArtwork":
+            guard source.systemMedia, let payload = value as? [String: Any],
+                  (payload["id"] as? NSNumber)?.int64Value == source.id,
+                  let jpeg = payload["jpeg"] as? String else { return }
+            ensureSystemPlayback()
+            systemPlayback?.setArtwork(jpeg, id: source.id) { [weak self] in
+                self?.updateSystemPlayback(force: true)
+            }
+        #endif
         case "backgroundAudio":
             guard let id = GiliGiliVideoSource.number(value), Int64(id) == source.id else { return }
             toggleBackgroundAudio(for: source)
@@ -836,6 +869,7 @@ final class GiliGiliVideoSurface: UIView {
             return
         }
         if backgroundAudioActive {
+            guard source.live else { return }
             backgroundAudioActive = false
             backgroundPauseTimer = nil
             updateAudio()
@@ -1291,27 +1325,25 @@ final class GiliGiliVideoSurface: UIView {
                 return (false, "保存截图失败")
             }
         }
-        PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
+        let finish: @Sendable (Bool) -> Void = { [weak self] savedToAlbum in
+            Task { @MainActor [weak self] in
+                guard self?.isDisposed == false else { return }
+                let result = savedToAlbum
+                    ? (true, "截图已保存到相册")
+                    : await Task.detached(priority: .utility, operation: saveFallback).value
+                guard let self, !self.isDisposed else { return }
+                self.emitEvent("screenshot", ["id": sessionId, "ok": result.0, "message": result.1])
+            }
+        }
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
             if status == .authorized || status == .limited {
                 PHPhotoLibrary.shared().performChanges({
                     PHAssetChangeRequest.creationRequestForAsset(from: image)
                 }) { success, _ in
-                    Task { @MainActor [weak self] in
-                        guard let self, !self.isDisposed else { return }
-                        if success {
-                            self.emitEvent("screenshot", ["id": sessionId, "ok": true, "message": "截图已保存到相册"])
-                        } else {
-                            let (ok, message) = saveFallback()
-                            self.emitEvent("screenshot", ["id": sessionId, "ok": ok, "message": message])
-                        }
-                    }
+                    finish(success)
                 }
             } else {
-                let (ok, message) = saveFallback()
-                Task { @MainActor [weak self] in
-                    guard let self, !self.isDisposed else { return }
-                    self.emitEvent("screenshot", ["id": sessionId, "ok": ok, "message": message])
-                }
+                finish(false)
             }
         }
     }
@@ -1586,6 +1618,7 @@ final class GiliGiliVideoSurface: UIView {
                 session.runState = .running(heldSpeed: nil, stallWatchdog: nil)
             }
             session.mpv.seek(target)
+            overlay.clockChanged()
             emitStatus()
         case .active(.avPlayer(let session)):
             if case .ended = session.runState {
@@ -1760,6 +1793,8 @@ final class GiliGiliVideoSurface: UIView {
         systemPlayback.update(
             SystemPlayback.Snapshot(
                 title: source.title,
+                artist: source.artist,
+                id: source.id,
                 durationMs: source.live ? 0 : known,
                 positionMs: source.live ? 0 : currentPosition(),
                 playing: isCurrentlyPlaying,

@@ -1,27 +1,44 @@
-use crate::preferences::Network;
+pub use nsh_client::maintenance::*;
+
 use std::{fs, path::Path};
 
-use app_core::{Application, RequestError, accounts::Identity};
+use app_core::{Application, RequestError};
+use nsh_client::Diagnostics;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CacheUsage {
-    pub http: u64,
-    pub pages: u64,
-}
+pub struct NativeDiagnostics;
 
-pub fn usage(app: &Application) -> Result<CacheUsage, RequestError> {
-    let http = app.catalog().cache_stats();
-    Ok(CacheUsage {
-        http: http.image_bytes.saturating_add(http.network_bytes),
-        pages: app.snapshots().stats().bytes,
-    })
-}
+impl Diagnostics for NativeDiagnostics {
+    fn residual_offline_bytes(&self) -> Option<u64> {
+        residual_offline_bytes()
+    }
 
-pub fn clear_cache(app: &Application) -> Result<CacheUsage, RequestError> {
-    crate::snapshots::invalidate();
-    app.catalog().clear_cache();
-    app.snapshots().clear();
-    usage(app)
+    fn clear_residual_offline(&self) -> Result<(), RequestError> {
+        clear_residual_offline_files()
+    }
+
+    fn error_log_size(&self) -> Result<u64, RequestError> {
+        error_log_size()
+    }
+
+    fn read_error_log(&self) -> Result<String, RequestError> {
+        read_error_log()
+    }
+
+    fn clear_error_log(&self) -> Result<(), RequestError> {
+        clear_error_log()
+    }
+
+    fn schedule_reset(&self) -> Result<(), RequestError> {
+        schedule_reset()
+    }
+
+    fn record_error(&self, event: &str, detail: &str) {
+        record_error(event, detail);
+    }
+
+    fn warn(&self, target: &str, detail: &str) {
+        warn(target, detail);
+    }
 }
 
 fn dir_bytes(root: &Path) -> (u64, bool) {
@@ -97,10 +114,14 @@ pub fn residual_offline_bytes() -> Option<u64> {
     residual_offline_in(&data_root, &media_root)
 }
 
-pub fn clear_residual_offline(_app: &Application) -> Result<(), RequestError> {
+fn clear_residual_offline_files() -> Result<(), RequestError> {
     let (data_root, media_root) = offline_roots()
         .ok_or_else(|| RequestError::Unavailable("无法定位离线缓存目录。".into()))?;
     clear_residual_offline_in(&data_root, &media_root)
+}
+
+pub fn clear_residual_offline(_app: &Application) -> Result<(), RequestError> {
+    clear_residual_offline_files()
 }
 
 pub fn install_diagnostics() {
@@ -174,68 +195,13 @@ pub fn schedule_reset() -> Result<(), RequestError> {
 }
 
 pub fn clear_all_data(app: &Application) -> Result<(), RequestError> {
-    crate::snapshots::invalidate();
-    app.catalog().clear_cache();
-    app.snapshots().clear();
-    let accounts = crate::account::snapshot(app).ok();
-    if let Ok(history) = app.history() {
-        let _ = history.delete_local_history(Identity::Guest, None);
-        if let Some(snapshot) = &accounts {
-            for account in &snapshot.accounts {
-                let _ = history.delete_local_history(Identity::Saved(account.mid), None);
-            }
-        }
-        let _ = history.clear_search_history();
-    }
-    if let Some(snapshot) = accounts {
-        for account in snapshot.accounts {
-            let _ = crate::account::forget_local(app, account.mid);
-        }
-    }
-    crate::history::invalidate();
+    clear_account_and_cache_data(app);
     let _ = storage::error_log::clear_log();
     schedule_reset()
 }
 
 pub fn sanitize_log_detail(raw: &str) -> String {
     storage::error_log::sanitize_detail(raw)
-}
-
-pub(crate) fn apply(app: &Application, previous: &Network, next: &Network) {
-    if previous != next {
-        app.set_network(&next.requests());
-    }
-}
-
-pub struct Node {
-    pub host: String,
-    pub sample: Result<app_core::streams::CdnMeasurement, RequestError>,
-}
-
-impl crate::Client {
-    pub async fn test_cdn(
-        &self,
-        target: app_core::streams::CdnTarget,
-        options: crate::playback::StreamOptions,
-    ) -> Result<Vec<Node>, RequestError> {
-        use app_core::network::Priority;
-        let endpoints = self
-            .read(Priority::Interactive, move |app| {
-                target.endpoints(app, options.video, options.audio, &options.codecs)
-            })
-            .await?;
-        let mut report = Vec::new();
-        for endpoint in endpoints.into_iter().take(4) {
-            let host = endpoint.host.clone();
-            let sample = self
-                .read(Priority::Background, move |app| {
-                    app.streams().probe_cdn(&endpoint)
-                })
-                .await;
-            report.push(Node { host, sample });
-        }
-        Ok(report)
-    }
 }
 
 #[cfg(test)]

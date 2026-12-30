@@ -1,3 +1,6 @@
+#[path = "icon_motion.rs"]
+pub mod motion;
+
 use std::{borrow::Cow, f32::consts::PI, time::Duration};
 
 use gpui_kit::{
@@ -5,13 +8,15 @@ use gpui_kit::{
     SharedString, Styled, Transformation, Window,
     assets::IconName,
     component::{Icon, set_icon_resolver},
-    point, px, radians, size,
+    div, point, ParentElement, px, radians, rgb, size,
 };
 
-const SIDEBAR_PREFIX: &str = "sidebar/";
+use ui_core::motion::brand;
+use ui_core::space::levels;
+
+const BOLD_PREFIX: &str = "bold/";
 pub const RATING_STAR: &str = "rating-star.svg";
 pub const RATING_SPARKLE: &str = "rating-sparkle.svg";
-pub const APP_LOGO: &str = "giligili-logo.svg";
 
 macro_rules! icons {
     ($($name:literal => $asset:literal),+ $(,)?) => {
@@ -158,6 +163,7 @@ icons! {
     "layout-dashboard" => "view-grid",
     "link" => "link",
     "link-2" => "link",
+    "list" => "list",
     "list-video" => "playlist-play",
     "loader" => "refresh",
     "loader-circle" => "refresh",
@@ -259,12 +265,52 @@ icons! {
     "xmark" => "xmark",
 }
 
+#[derive(IntoElement)]
+pub struct BrandBadge;
+
+impl RenderOnce for BrandBadge {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let side = window.rem_size() * 2.;
+        let mark = side * (brand::MARK_SIZE / brand::BADGE_SIZE);
+        let layer =
+            |svg: &str, color| Icon::empty().data(svg.as_bytes()).size(mark).text_color(rgb(color));
+        let edge = layer(brand::EDGE, brand::BLUE).with_animation(
+            "brand-edge",
+            Animation::new(Duration::from_millis(brand::DURATION_MS)),
+            move |icon, phase| {
+                let x = brand::edge_offset(phase, f32::from(mark));
+                icon.transform(Transformation::default().with_translation(point(px(x), px(0.))))
+            },
+        );
+        div()
+            .size(side)
+            .flex_none()
+            .rounded(side * 0.25)
+            .bg(rgb(brand::PLATE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .relative()
+                    .size(mark)
+                    .flex_none()
+                    .child(edge)
+                    .child(layer(brand::MARK, brand::INK).absolute().inset_0()),
+            )
+    }
+}
+
 pub struct Icons;
 
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path.starts_with("levels/") {
+            return Ok(levels::all()
+                .find(|badge| badge.path == path)
+                .map(|badge| Cow::Borrowed(badge.svg.as_bytes())));
+        }
         let asset: Option<&'static [u8]> = match path {
-            APP_LOGO => Some(include_bytes!("../../../../../assets/brand/logo.svg")),
             RATING_STAR => Some(include_bytes!("../../assets/rating-star.svg")),
             RATING_SPARKLE => Some(include_bytes!("../../assets/rating-sparkle.svg")),
             _ => None,
@@ -273,14 +319,14 @@ impl AssetSource for Icons {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
         if let Some(name) = path
-            .strip_prefix(SIDEBAR_PREFIX)
+            .strip_prefix(BOLD_PREFIX)
             .and_then(|path| path.strip_prefix("icons/"))
         {
             let Some(bytes) = icon(name) else {
                 return Ok(None);
             };
             let svg = std::str::from_utf8(bytes)?;
-            return Ok(Some(Cow::Owned(ui_core::design::sidebar_icon(svg).into_bytes())));
+            return Ok(Some(Cow::Owned(ui_core::motion::glyph::bold_svg(svg).into_bytes())));
         }
         if let Some(name) = path.strip_prefix("iconoir/").or_else(|| path.strip_prefix("icons/")) {
             if name == "LICENSE" {
@@ -296,6 +342,12 @@ impl AssetSource for Icons {
     }
 
     fn list(&self, prefix: &str) -> Result<Vec<SharedString>> {
+        if prefix.starts_with("levels") {
+            return Ok(levels::all()
+                .filter(|badge| badge.path.starts_with(prefix))
+                .map(|badge| badge.path.into())
+                .collect());
+        }
         if prefix.starts_with("iconoir") {
             return Ok(ICONS
                 .iter()
@@ -314,8 +366,8 @@ pub fn menu_icon(name: IconName) -> Icon {
     Icon::new(name).size(super::rem(16.)).mr_1()
 }
 
-pub fn sidebar_icon(name: IconName) -> Icon {
-    Icon::default().path(format!("{SIDEBAR_PREFIX}{}", name.path()))
+pub fn bold_icon(name: IconName) -> Icon {
+    Icon::default().path(format!("{BOLD_PREFIX}{}", name.path()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -581,35 +633,6 @@ mod tests {
         for &(name, bytes) in ICONS.iter().chain(CUSTOM_ICONS.iter()) {
             let path = format!("iconoir/{name}.svg");
             assert_eq!(Icons.load(&path).unwrap().as_deref(), Some(bytes), "{path}");
-        }
-    }
-
-    #[test]
-    fn primary_navigation_icons_use_distinct_bold_sidebar_assets() {
-        use ui_core::navigation::Destination;
-
-        for (destination, svg) in [
-            (
-                Destination::Home,
-                include_str!("../../../../../assets/icons/iconoir/home-simple.svg"),
-            ),
-            (
-                Destination::Dynamics,
-                include_str!("../../../../../assets/icons/iconoir/activity.svg"),
-            ),
-            (
-                Destination::Live,
-                include_str!("../../../../../assets/icons/iconoir/antenna-signal.svg"),
-            ),
-            (Destination::Anime, include_str!("../../../../../assets/icons/iconoir/tv.svg")),
-            (
-                Destination::Film,
-                include_str!("../../../../../assets/icons/iconoir/cinema-old.svg"),
-            ),
-        ] {
-            let path = format!("{SIDEBAR_PREFIX}{}", destination.icon().path());
-            let expected = svg.replace(r#"stroke-width="1.5""#, r#"stroke-width="2""#);
-            assert_eq!(Icons.load(&path).unwrap().as_deref(), Some(expected.as_bytes()),);
         }
     }
 

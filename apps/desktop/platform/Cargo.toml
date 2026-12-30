@@ -1,6 +1,6 @@
 [package]
 name = "platform"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
@@ -19,16 +19,18 @@ screenshots = [
 [dependencies]
 app-core.workspace = true
 async-channel.workspace = true
-dirs.workspace = true
 futures-util.workspace = true
 gpui-kit.workspace = true
 media-core.workspace = true
-resvg.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+url.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+dirs.workspace = true
+resvg.workspace = true
 sysinfo = { version = "0.31.4", default-features = false, features = ["system"] }
 tempfile.workspace = true
-url.workspace = true
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 interprocess.workspace = true
@@ -92,13 +94,12 @@ rustix = { workspace = true, features = ["event"] }
 windows = { version = "0.62.2", features = [
     "Foundation", "Management_Deployment", "Media", "Storage_Streams", "Win32_Foundation", "Win32_Media_Audio",
     "Win32_Media_KernelStreaming", "Win32_System_Com", "Win32_System_Com_StructuredStorage",
-    "Win32_System_SystemInformation", "Win32_System_Variant", "Win32_System_WinRT",
-    "Win32_UI_Shell_Common", "Wdk_System_SystemServices",
+    "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell_Common",
 ] }
 raw-window-handle.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_Packaging_Appx",
-    "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_UI_Shell",
-    "Win32_System_Memory", "Win32_Security", "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Shell",
+    "Win32_System_Memory", "Win32_Security",
 ] }
 winreg.workspace = true

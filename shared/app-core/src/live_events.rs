@@ -12,6 +12,7 @@ pub type Events = Result<LiveEvent, RequestError>;
 pub enum LiveEvent {
     Connected,
     Danmaku(Box<LiveDanmaku>),
+    HistoryDanmaku(Box<LiveDanmaku>),
     SuperChat(SuperChat),
 }
 

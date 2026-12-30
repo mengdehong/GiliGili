@@ -2,14 +2,14 @@ mod hold;
 mod motion;
 
 use gpui_kit::component::tooltip::ManagedTooltipExt as _;
-use std::time::Instant;
+use ui_core::time::Instant;
 
 use app_core::{
     RequestError,
     video::{CoinAmount, Relation, Vote},
 };
 use gpui_kit::{
-    AnyElement, Context, Div, FocusHandle, Hsla, Stateful, Task,
+    AnyElement, Context, FocusHandle, Hsla, Stateful, Task,
     base::Button as SurfaceButton,
     canvas,
     component::{
@@ -46,7 +46,6 @@ const RADIUS: f32 = 6.;
 
 struct PreparedReactions {
     palette: ui::Palette,
-    accent: Hsla,
     like: ReactionVisual,
     coin: ReactionVisual,
     favorite: ReactionVisual,
@@ -55,7 +54,6 @@ struct PreparedReactions {
     coins: Option<u64>,
     favorites: Option<u64>,
     notice: Option<(Reaction, String, f32)>,
-    charging_fill: Option<Div>,
     animate: bool,
 }
 
@@ -66,10 +64,6 @@ impl ReactionVisual {
 
     fn foreground(&self, idle: u32, accent: Hsla) -> Hsla {
         Hsla::from(rgb(idle)).blend(accent.opacity(self.tint()))
-    }
-
-    fn sidebar_overlay(&self, accent: Hsla) -> Option<Div> {
-        self.overlay(accent).map(|layer| layer.w_full())
     }
 }
 
@@ -102,14 +96,11 @@ impl Reaction {
         }
     }
 
-    fn icon(self, selected: bool) -> &'static str {
-        match (self, selected) {
-            (Self::Like, false) => "thumbs-up",
-            (Self::Like, true) => "thumbs-up-solid",
-            (Self::Coin, false) => "coin-single",
-            (Self::Coin, true) => "coin-single-solid",
-            (Self::Favorite, false) => "star",
-            (Self::Favorite, true) => "star-fill",
+    fn selected_icon(self) -> &'static str {
+        match self {
+            Self::Like => "thumbs-up-solid",
+            Self::Coin => "coin-single-solid",
+            Self::Favorite => "star-fill",
         }
     }
 
@@ -314,7 +305,6 @@ impl DetailView {
         self.video_target()?;
         let state = &self.tools.actions;
         let palette = site.palette(self);
-        let accent: Hsla = rgb(palette.accent).into();
         let confirmed = self.relation().unwrap_or_default();
         let displayed = Relation {
             vote: self.displayed_vote(confirmed.vote),
@@ -330,7 +320,7 @@ impl DetailView {
             .change_request
             .as_ref()
             .is_some_and(|change| matches!(change.reaction, Some(PendingReaction::Triple)));
-        let charge = state.reactions.hold.frame(pending).filter(|_| !cx.reduce_motion());
+        let charge = state.reactions.hold.frame(pending);
         let effect = state.reactions.effect.map(|(effect, at)| (effect, at.elapsed()));
         let notice = state.reactions.notice.as_ref().filter(|notice| notice.site == site);
         let notice_target = notice.map(|notice| notice.reaction);
@@ -346,30 +336,19 @@ impl DetailView {
                     EffectFrame::sample(reaction, effect, elapsed)
                 })
             };
-            let charging = charge
-                .filter(|_| !selected || site == ActionSite::Sidebar && reaction == Reaction::Like);
             ReactionVisual {
                 reaction,
                 selected: selected && !effect.before_wave,
-                charging,
+                charging: charge.or_else(|| effect.before_wave.then_some(hold::ChargeFrame::full())),
                 effect,
             }
         };
-        let charging_fill = charge.filter(|_| site != ActionSite::Sidebar).map(|frame| {
-            div().absolute().inset_0().rounded(px(RADIUS)).overflow_hidden().child(
-                div()
-                    .w(gpui_kit::relative(frame.progress))
-                    .h_full()
-                    .bg(accent.opacity(0.22 * frame.opacity)),
-            )
-        });
-        let animate = !cx.reduce_motion()
-            && (notice.is_some_and(ReactionNotice::fading)
-                || charge.is_some_and(|frame| frame.ticking)
-                || effect.is_some_and(|(effect, age)| effect.is_running(age)));
+        let animate = charge.is_some_and(|frame| frame.ticking)
+            || (!cx.reduce_motion()
+                && (notice.is_some_and(ReactionNotice::fading)
+                    || effect.is_some_and(|(effect, age)| effect.is_running(age))));
         Some(PreparedReactions {
             palette,
-            accent,
             like: frame(Reaction::Like),
             coin: frame(Reaction::Coin),
             favorite: frame(Reaction::Favorite),
@@ -384,7 +363,6 @@ impl DetailView {
                     if cx.reduce_motion() { 1. } else { notice.opacity() },
                 )
             }),
-            charging_fill,
             animate,
         })
     }
@@ -418,7 +396,7 @@ impl DetailView {
         compact: bool,
         cx: &Context<Self>,
     ) -> Option<Stateful<gpui_kit::Div>> {
-        let mut prepared = self.prepare_reactions(site, cx)?;
+        let prepared = self.prepare_reactions(site, cx)?;
         let buttons = self.action_buttons(site, cx);
         let fullscreen = site == ActionSite::Fullscreen;
         let offset = px(6. + if fullscreen { vod::TIMELINE_HEIGHT } else { 0. });
@@ -446,8 +424,6 @@ impl DetailView {
                         .relative()
                         .left(px(prepared.like.effect.shake))
                         .child(like_button)
-                        .children(prepared.charging_fill.take())
-                        .children(prepared.like.overlay(prepared.accent))
                         .children(prepared.hint(Reaction::Like, offset))
                         .children(self.hold_bounds(site, cx)),
                 )
@@ -470,7 +446,6 @@ impl DetailView {
                                 cx,
                             ),
                         )
-                        .children(prepared.coin.overlay(prepared.accent))
                         .children(prepared.hint(Reaction::Coin, offset)),
                 )
                 .child(
@@ -509,7 +484,7 @@ impl DetailView {
         let buttons = self.action_buttons(site, cx);
         let offset = px(6.);
         let palette = prepared.palette;
-        let accent = prepared.accent;
+        let accent: Hsla = rgb(palette.accent).into();
         let like_button = self.wire_like_button(
             site,
             self.sidebar_reaction_button(
@@ -528,7 +503,6 @@ impl DetailView {
             .relative()
             .left(px(prepared.like.effect.shake))
             .child(like_button)
-            .children(prepared.like.sidebar_overlay(accent))
             .children(prepared.hint(Reaction::Like, offset))
             .children(self.hold_bounds(site, cx))
             .into_any_element();
@@ -547,7 +521,6 @@ impl DetailView {
                 ),
                 cx,
             ))
-            .children(prepared.coin.sidebar_overlay(accent))
             .children(prepared.hint(Reaction::Coin, offset))
             .into_any_element();
         let folders_open = matches!(self.video_panel_at(site), Some(Panel::Folders(_)));
@@ -619,7 +592,6 @@ impl DetailView {
             .child(fav_button)
             .children(folders_trigger)
             .children(self.folders_popover(site, cx))
-            .children(prepared.favorite.sidebar_overlay(accent))
             .children(prepared.hint(Reaction::Favorite, offset))
             .into_any_element();
         Some(([like_tile, coin_tile, fav_tile], prepared.animate))
@@ -663,14 +635,13 @@ impl DetailView {
             Reaction::Coin if coin_at_limit => coin_limit_label(),
             _ => accessible_label.clone(),
         };
-        let tense = visual.charging.map_or(0., |frame| frame.tense);
         let icon = self.shortcut_hints.icon(
             shortcut,
-            video_icon(reaction.icon(visual.selected), ICON_SIZE)
-                .transform(visual.effect.transform(reaction, tense)),
+            visual.artwork(accent, palette.is_dark(), cx.reduce_motion()),
             ICON_SIZE,
             cx,
         );
+        let icon = visual.decorated(icon, accent);
         let style = ButtonCustomVariant::new(cx).foreground(color);
         let style = if site == ActionSite::Sidebar {
             style
@@ -768,7 +739,7 @@ impl DetailView {
     ) -> Stateful<gpui_kit::Div> {
         let buttons = self.action_buttons(site, cx);
         let open = matches!(self.video_panel_at(site), Some(Panel::Folders(_)));
-        let accent: Hsla = rgb(self.palette.accent).into();
+        let accent: Hsla = rgb(site.palette(self).accent).into();
         let hover = cx.theme().tokens.button_hover;
         let pressed = cx.theme().tokens.button_active;
         let favorite = self
@@ -797,8 +768,7 @@ impl DetailView {
                 .relative()
                 .flex_none()
                 .child(favorite)
-                .children(self.folders_popover(site, cx))
-                .children(visual.overlay(accent));
+                .children(self.folders_popover(site, cx));
         }
         let arrow = SurfaceButton::new("choose-folders")
             .h(px(BUTTON_HEIGHT))
@@ -842,38 +812,5 @@ impl DetailView {
             .child(div().h(px(14.)).w(px(1.)).flex_none().bg(self.palette.panel_border()))
             .child(arrow)
             .children(self.folders_popover(site, cx))
-            .children(visual.overlay(accent))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn triple_activation_keeps_icons_and_captions_in_the_same_accent() {
-        let triple = Relation {
-            vote: Vote::Like,
-            coins: 2,
-            favorited: true,
-            ..Default::default()
-        };
-        for reaction in [Reaction::Like, Reaction::Coin, Reaction::Favorite] {
-            for page in [ui::Palette::LIGHT, ui::Palette::DARK] {
-                for palette in [page, page.player()] {
-                    let accent = rgb(palette.accent).into();
-                    let mut visual = ReactionVisual {
-                        reaction,
-                        selected: reaction.selected(triple),
-                        charging: None,
-                        effect: EffectFrame::default(),
-                    };
-                    assert_eq!(visual.foreground(palette.ink, accent), accent);
-                    assert_eq!(visual.foreground(palette.muted, accent), accent);
-                    visual.selected = false;
-                    assert_eq!(visual.foreground(palette.muted, accent), Hsla::from(rgb(palette.muted)));
-                }
-            }
-        }
     }
 }

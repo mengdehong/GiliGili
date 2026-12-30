@@ -271,9 +271,18 @@ impl LiveView {
         let (room, theater) = visit.presentation(prefs.layouts.live);
         let snapshot = snapshot.filter(|snapshot| snapshot.room == room);
         let controls = snapshot.and_then(|snapshot| snapshot.playback.as_ref());
-        if let Some(controls) = controls {
-            volume.restore_mute(controls.muted, prefs.volume, window, cx);
-        }
+        let (start_paused, audio_only) = match visit {
+            LiveVisit::Resume { paused, muted, audio_only, .. } => {
+                volume.restore_mute(muted, prefs.volume, window, cx);
+                (paused, audio_only)
+            }
+            _ => {
+                if let Some(controls) = controls {
+                    volume.restore_mute(controls.muted, prefs.volume, window, cx);
+                }
+                (controls.is_some_and(|controls| controls.paused), false)
+            }
+        };
         let (info, anchor, messages) = if let Some(snapshot) = snapshot {
             let info = &snapshot.info;
             (
@@ -314,11 +323,11 @@ impl LiveView {
             hint: Default::default(),
             volume,
             fit: controls.map_or(PictureFit::Auto, |controls| controls.fit),
-            start_paused: controls.is_some_and(|controls| controls.paused),
+            start_paused,
             streams: None,
             quality: controls.and_then(|controls| controls.quality),
             cdn: controls.map_or(CdnChoice::Preferred, |controls| controls.cdn.clone()),
-            audio_only: false,
+            audio_only,
             shortcut_hints: Default::default(),
             control_menu: ControlMenu::default(),
             chat_panel: ui_kit::ui::player::CachedPanel::new(cx, |view, _, cx| view.chat_panel(cx)),
@@ -598,8 +607,13 @@ impl LiveView {
 
     pub fn audio_meter(&self) -> Option<media_output::OutputGate> {
         let active = self.active()?;
-        (self.audio_only && !active.paused && active.status.phase == Phase::Playing)
-            .then(|| active.player.output_gate())
+        let gate = active.player.output_gate();
+        (self.audio_only
+            && !active.paused
+            && active.status.phase == Phase::Playing
+            && self.player_volume().level > 0
+            && !gate.muted())
+        .then_some(gate)
     }
 
     pub fn background_audio(&self) -> Option<BackgroundAudio> {

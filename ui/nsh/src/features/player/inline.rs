@@ -1,5 +1,8 @@
 use super::*;
-use crate::kit::{controls::switch_indicator, sheet::step_slider};
+use crate::kit::{
+    controls::{joined_segments, switch_indicator},
+    sheet::step_slider,
+};
 use Control::{
     Advanced, Area, Bottom, Colored, Enabled, FullscreenSize, Merge, Opacity, Scroll, Subjects,
     Top, Weight, WindowSize,
@@ -66,26 +69,34 @@ impl Player {
 
     fn adjust(self, c: Control, name: &'static str) -> View {
         let (lo, hi) = c.slider_range();
+        let step = c.slider_step();
         let speed = c == Control::Duration;
-        let current = move || self.danmaku.with(|p| c.slider_value(p).clamp(lo, hi));
+        let id = match c {
+            Opacity => "player-danmaku-opacity",
+            Control::Duration => "player-danmaku-speed",
+            _ => "player-danmaku-size",
+        };
+        let index = move |v: u16| {
+            let raw = v.clamp(lo, hi);
+            let offset = if speed { hi - raw } else { raw - lo };
+            (offset + step / 2) / step
+        };
+        let current = move || self.danmaku.with(|p| c.slider_value(p));
+        let apply = move |v| {
+            self.shell.note_touch_input();
+            self.edit_comment(|p| c.set_slider(p, v))
+        };
         named(name).child(
             step_slider(
                 self.shell.ui_ctx,
+                id,
                 name,
-                hi - lo,
-                move || {
-                    if speed {
-                        hi - current()
-                    } else {
-                        current() - lo
-                    }
-                },
-                move || self.danmaku.with(|p| c.value(p)),
+                (hi - lo) / step,
+                move || index(current()),
+                move || c.slider_label(current()),
                 || false,
-                move |v| {
-                    self.shell.note_touch_input();
-                    self.edit_comment(|p| c.set_slider(p, if speed { hi - v } else { lo + v }))
-                },
+                move |v| index(c.slider_from_display(v)),
+                move |i| apply(if speed { hi - i * step } else { lo + i * step }),
             )
             .flex_1()
             .px(px(0.))
@@ -121,6 +132,7 @@ impl Player {
         if t.saving.get_untracked() {
             return;
         }
+        self.levels.flush_volume();
         let expected = self.shell.preferences.get_untracked();
         let mut next = expected.clone();
         next.danmaku = self.danmaku.get_untracked();
@@ -138,6 +150,71 @@ impl Player {
             timer(std::time::Duration::from_millis(1500)).await;
             feedback.set("");
         });
+    }
+
+    fn comment_types(self) -> View {
+        let types = [
+            (Scroll, "滚动"),
+            (Top, "顶部"),
+            (Bottom, "底部"),
+            (Colored, "彩色"),
+            (Advanced, "高级"),
+        ];
+        let shown =
+            move |(control, _): (Control, &str)| self.danmaku.with(|p| control.selected(p) == 0);
+        let group = joined_segments(&types, shown, |item @ (control, label)| {
+            view()
+                .role(AccessibilityRole::Button)
+                .label(format!("显示{label}弹幕"))
+                .accessibility_state(move || AccessibilityState {
+                    selected: shown(item),
+                    ..Default::default()
+                })
+                .flex_1()
+                .min_w_0()
+                .h(px(28.))
+                .hit_slop(EdgeInsets {
+                    top: px(4.),
+                    bottom: px(4.),
+                    ..Default::default()
+                })
+                .items_center()
+                .justify_center()
+                .bg(move || {
+                    if shown(item) {
+                        tokens::ACCENT.rgba().opacity(0.19)
+                    } else {
+                        tokens::transparent()
+                    }
+                })
+                .hover(|v| v.bg(tokens::HOVER))
+                .active(|v| v.bg(tokens::PRESSED))
+                .focus_visible(|v| v.border_1().border_color(tokens::FOCUS_RING))
+                .on_press(move || {
+                    self.shell.note_touch_input();
+                    self.edit_comment(|p| control.apply(p, 1 - control.selected(p)));
+                })
+                .child(
+                    text(label)
+                        .number_of_lines(1)
+                        .text_size(px(13.))
+                        .text_color(move || {
+                            if shown(item) {
+                                tokens::ACCENT
+                            } else {
+                                tokens::MUTED
+                            }
+                            .rgba()
+                        }),
+                )
+        });
+        named("显示类型").child(
+            group
+                .flex_1()
+                .min_w_0()
+                .rounded(px(tokens::radius::SM))
+                .bg(move || tokens::INK.rgba().opacity(0.05)),
+        )
     }
 
     pub(super) fn inline_comments(self) -> View {
@@ -162,73 +239,31 @@ impl Player {
                 "弹幕字号",
             ))
             .child(self.adjust(Control::Duration, "滚动速度"));
-        let types: &[(Control, &str)] = &[
-            (Scroll, "滚动"),
-            (Top, "顶部"),
-            (Bottom, "底部"),
-            (Colored, "彩色"),
-            (Advanced, "高级"),
-        ];
-        for (name, items) in [
-            (
-                "显示区域",
-                &[(Area, "1/4"), (Area, "半屏"), (Area, "3/4"), (Area, "全屏")][..],
-            ),
-            ("显示类型", types),
-        ] {
-            body =
-                body.child(named(name).children(items.iter().copied().enumerate().map(
-                    move |(i, (c, label))| {
-                        let active = move || {
-                            self.danmaku
-                                .with(|p| c.selected(p) == if c == Area { i } else { 0 })
-                        };
-                        let glyph = match c {
-                            Scroll => Some(DANMAKU_SCROLL),
-                            Top => Some(DANMAKU_TOP),
-                            Bottom => Some(DANMAKU_BOTTOM),
-                            _ => None,
-                        };
-                        let tile = if let Some(glyph) = glyph {
-                            view()
-                                .role(AccessibilityRole::Button)
-                                .label(label)
-                                .on_press(move || {
-                                    self.shell.note_touch_input();
-                                    self.edit_comment(|p| {
-                                        c.apply(p, if c == Area { i } else { 1 - c.selected(p) })
-                                    })
-                                })
-                                .flex_row()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(3.))
-                                .min_w(px(32.))
-                                .rounded(px(6.))
-                                .child(icon(glyph, 14., || tokens::INK.rgba()))
-                                .child(text(label).text_size(px(12.5)).text_color(tokens::INK))
-                        } else {
-                            button(label, move || {
-                                self.shell.note_touch_input();
-                                self.edit_comment(|p| {
-                                    c.apply(p, if c == Area { i } else { 1 - c.selected(p) })
-                                })
-                            })
-                        };
-                        tile.flex_1()
-                            .h(px(28.))
-                            .bg(move || {
-                                if active() {
-                                    tokens::ACCENT.rgba().opacity(0.19)
-                                } else {
-                                    tokens::INK.rgba().opacity(0.05)
-                                }
-                            })
-                            .opacity(move || if active() { 1. } else { 0.48_f32 })
-                    },
-                )))
-                .child(line());
-        }
+        let areas = ["1/4", "半屏", "3/4", "全屏"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| {
+                let active = move || self.danmaku.with(|p| Area.selected(p) == i);
+                button(label, move || {
+                    self.shell.note_touch_input();
+                    self.edit_comment(|p| Area.apply(p, i))
+                })
+                .flex_1()
+                .h(px(28.))
+                .bg(move || {
+                    if active() {
+                        tokens::ACCENT.rgba().opacity(0.19)
+                    } else {
+                        tokens::INK.rgba().opacity(0.05)
+                    }
+                })
+                .opacity(move || if active() { 1. } else { 0.48_f32 })
+            });
+        body = body
+            .child(named("显示区域").children(areas))
+            .child(line())
+            .child(self.comment_types())
+            .child(line());
         let step = move |up| {
             self.shell.note_touch_input();
             self.edit_comment(|p| {
@@ -327,7 +362,7 @@ impl Player {
                 self.levels
                     .light
                     .get()
-                    .or_else(|| self.with_native_untracked(|s| s.and_then(|s| s.system_light)))
+                    .or_else(|| self.with_native(|s| s.and_then(|s| s.system_light)))
                     .unwrap_or(100),
             )
         };
@@ -364,12 +399,10 @@ impl Player {
                                 })),
                         )
                         .child(
-                            step_slider(
+                            kit::sheet::volume_slider(
                                 self.shell.ui_ctx,
-                                "播放器音量",
-                                100,
+                                "player-volume",
                                 level,
-                                move || format!("{}%", level()),
                                 || false,
                                 move |v| {
                                     self.shell.note_touch_input();
@@ -378,8 +411,7 @@ impl Player {
                             )
                             .flex_1()
                             .px(px(0.))
-                            .h(px(36.))
-                            .test_id("player-volume"),
+                            .h(px(36.)),
                         ),
                 )
                 .children(self.light_available().then(|| {
@@ -395,14 +427,16 @@ impl Player {
                             .child(
                                 step_slider(
                                     self.shell.ui_ctx,
+                                    "player-brightness",
                                     "亮度",
-                                    100,
-                                    light,
+                                    95,
+                                    move || light().saturating_sub(5),
                                     move || format!("{}%", light()),
                                     || false,
+                                    |v| ui_model::settings::snap_numeric(v, (5, 100, 1)) - 5,
                                     move |v| {
                                         self.shell.note_touch_input();
-                                        self.levels.light.set(Some(v.max(5) as u8));
+                                        self.levels.light.set(Some((v + 5) as u8));
                                     },
                                 )
                                 .flex_1()

@@ -22,11 +22,12 @@ impl Search {
         let i = usize::from(tab == Tab::Discovery);
         let status = self.words.states[i];
         let owner = self.shell.identity_epoch.get_untracked();
+        let epoch = nsh_client::snapshots::epoch();
         status.set(DirectoryState::Loading);
         self.shell.load(
             self.words.directory[i],
             Priority::Interactive,
-            move |app| mobile_client::search::hints::load(app, source, ""),
+            move |app| nsh_client::search::hints::load(app, source, ""),
             move |result| {
                 if self.shell.identity_epoch.get_untracked() != owner
                     || lifecycle() == Lifecycle::Background
@@ -35,6 +36,9 @@ impl Search {
                 }
                 match result {
                     Ok(rows) => {
+                        self.shell.search_cache.with(|cache| {
+                            cache.directory[i] = Some(Recent::new(owner, epoch, rows.clone()))
+                        });
                         status.set(if rows.is_empty() {
                             DirectoryState::Message("暂无内容".into())
                         } else {
@@ -48,9 +52,25 @@ impl Search {
         );
     }
 
-    pub(super) fn refresh_directory(self) {
-        for tab in [Tab::Hot, Tab::Discovery] {
-            self.load_directory(tab);
+    pub(super) fn refresh_directory(self, refresh: bool) {
+        let owner = self.shell.identity_epoch.get_untracked();
+        for (i, tab) in [Tab::Hot, Tab::Discovery].into_iter().enumerate() {
+            if !self.visible(tab) {
+                continue;
+            }
+            if !refresh
+                && let Some(rows) = self
+                    .shell
+                    .search_cache
+                    .with(|cache| cache.directory[i].as_ref()?.get(owner).cloned())
+            {
+                if rows.is_empty() {
+                    self.words.states[i].set(DirectoryState::Message("暂无内容".into()));
+                }
+                self.rows(tab).set(rows);
+            } else {
+                self.load_directory(tab);
+            }
         }
     }
 
@@ -150,10 +170,7 @@ impl Search {
                     .child(
                         crate::kit::search::search_input(ctx, "搜索关键词、BV 号或链接", 2048)
                             .placeholder(move || self.placeholder("搜索关键词、BV 号或链接"))
-                            .h_full()
                             .px(px(6.))
-                            .rounded(px(0.))
-                            .bg(tokens::transparent())
                             .element_ref(&self.input)
                             .test_id("search-input")
                             .auto_focus(self.auto_focus())

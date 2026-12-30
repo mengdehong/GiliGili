@@ -153,6 +153,14 @@ pub trait LocalData<S>: Send + Sync {
     fn clear_error_log(&self) -> io::Result<()>;
 
     fn uninstall_data_size(&self, data: UninstallData) -> io::Result<u64>;
+
+    fn load_default_launch_mode(&self) -> io::Result<crate::cli::DefaultLaunchMode> {
+        Ok(crate::cli::DefaultLaunchMode::Auto)
+    }
+
+    fn save_default_launch_mode(&self, _mode: crate::cli::DefaultLaunchMode) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]

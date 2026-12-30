@@ -5,16 +5,14 @@ pub(crate) use colors::ThemeEditor;
 pub(crate) use wallpaper::WallpaperEditor;
 
 use gpui_kit::{
-    Context, Div, Entity, IntoElement, Stateful, Window, component::ThemeMode, div, prelude::*, rems,
-    rgb,
+    Context, Div, IntoElement, Stateful, Window, component::ThemeMode, div, prelude::*, rems, rgb,
 };
-
-use platform::desktop::WindowMaterial;
 
 use crate::{
     Card, InterfaceFonts, SettingsView,
     controls::{
-        disclosure_row, edit_button, edit_toggle, inset_panel, segmented, segmented_control, toggle_chip,
+        Adjustment, Unit, disclosure_row, edit_button, edit_toggle, editable_presets, inset_panel,
+        segmented, segmented_control, toggle_chip,
     },
     preferences::{AppearanceMode, CardDensity, DarkTheme, LightTheme, ThemeColors, ThemePreset},
     ui::Palette,
@@ -23,9 +21,7 @@ use crate::{
 use ui_kit::ui::settings::{SettingRow, action_flow, hint, row_inset};
 
 const MODE_LABEL: &str = "外观模式";
-const MATERIAL_LABEL: &str = "窗口材质";
-const MATERIAL_OPACITY_LABEL: &str = "面板不透明度";
-const MATERIAL_EFFECT_LABEL: &str = "背景材质浓度";
+pub(super) const FIELD_WIDTH: gpui_kit::Rems = crate::ui::rem(224.);
 const SOURCE_LABEL: &str = "配色来源";
 const DENSITY_LABEL: &str = "卡片密度";
 const CUSTOM_DENSITY: &str = "自定义卡片密度";
@@ -78,41 +74,6 @@ pub(super) fn matches_display(title: &str, query: &str) -> bool {
         .chain(AppearanceMode::ALL.map(|(_, label)| label))
         .chain(LightTheme::ALL.map(LightTheme::label))
         .chain(DarkTheme::ALL.map(DarkTheme::label))
-        .any(matches),
-        MATERIAL_LABEL => [
-            "窗口材质",
-            "窗口效果",
-            "Windows 材质",
-            "材质效果",
-            "毛玻璃",
-            "透明",
-            "Acrylic Thin",
-            "纯色",
-            "云母",
-            "亚克力",
-            "Mica",
-            "Mica Alt",
-            "Acrylic",
-            "Solid",
-        ]
-        .into_iter()
-        .any(matches),
-        MATERIAL_OPACITY_LABEL | MATERIAL_EFFECT_LABEL => [
-            "面板不透明度",
-            "背景材质浓度",
-            "界面不透明度",
-            "材质效果",
-            "材质不透明度",
-            "材质浓度",
-            "不透明度",
-            "透明度",
-            "浓度",
-            "百分比",
-            "界面透明度",
-            "窗口透明度",
-            "opacity",
-        ]
-        .into_iter()
         .any(matches),
         wallpaper::LABEL => [
             wallpaper::BLUR,
@@ -186,78 +147,17 @@ impl SettingsView {
                 },
                 cx,
             );
-            rows.push((Card::Theme, SettingRow::new(MODE_LABEL, control).render(cx).id(MODE_LABEL)));
-        }
-        if cfg!(windows) && matches(Card::Theme, MATERIAL_LABEL) {
-            let material = self.settings.theme.material;
-            let control = segmented(
-                "window-material",
-                WindowMaterial::ALL,
-                material,
-                |view, material, window, cx| {
-                    view.edit_settings(window, cx, |settings| {
-                        settings.theme.material = material;
-                    });
-                },
-                cx,
-            );
             rows.push((
                 Card::Theme,
-                SettingRow::new(MATERIAL_LABEL, control).render(cx).id(MATERIAL_LABEL),
+                SettingRow::new(MODE_LABEL, control.w(FIELD_WIDTH))
+                    .render(cx)
+                    .id(MODE_LABEL),
             ));
-            if !material.is_solid() {
-                use gpui_kit::base::slider::SliderState;
-                use gpui_kit::component::slider::Slider;
-                let mut push_slider =
-                    |label: &'static str, caption: &'static str, slider: &Entity<SliderState>| {
-                        if !matches(Card::Theme, label) {
-                            return;
-                        }
-                        let control = div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .w(rems(23.))
-                            .max_w_full()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(
-                                        div().flex_1().min_w_0().px_1().child(
-                                            Slider::new(slider)
-                                                .accessibility_label(label)
-                                                .bg(rgb(palette.primary_fill())),
-                                        ),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(rems(3.))
-                                            .text_sm()
-                                            .text_right()
-                                            .child(format!("{:.0}%", slider.read(cx).value().end())),
-                                    ),
-                            )
-                            .child(div().text_xs().text_color(rgb(palette.meta)).child(caption));
-                        rows.push((Card::Theme, SettingRow::new(label, control).render(cx).id(label)));
-                    };
-                push_slider(
-                    MATERIAL_OPACITY_LABEL,
-                    "0% 面板全透明 · 100% 面板不透明",
-                    &self.material_opacity,
-                );
-                push_slider(
-                    MATERIAL_EFFECT_LABEL,
-                    "0% 纯色背景 · 100% 完全透出材质",
-                    &self.material_effect,
-                );
-            }
         }
         if matches(Card::Theme, SOURCE_LABEL) {
             rows.push((Card::Theme, self.source_row(palette, cx).id(SOURCE_LABEL)));
         }
-        if matches(Card::Wallpaper, wallpaper::LABEL) {
+        if platform::capabilities().local_filesystem && matches(Card::Wallpaper, wallpaper::LABEL) {
             let mut row = div().child(self.wallpaper.controls(palette, cx));
             if let Some(effects) = self.wallpaper.adjustment_rows(palette, cx) {
                 row = row.child(inset_panel(palette).children(effects));
@@ -297,27 +197,36 @@ impl SettingsView {
         let width = show_width.then(|| {
             let range = CardDensity::WIDTH_RANGE;
             let limits = (*range.start(), *range.end(), 1);
-            let browse = Self::stepper(
-                "home-width",
-                "浏览卡片最小宽度",
-                |s| &mut s.home_card_width,
-                self.settings.home_card_width,
-                limits,
-                " px",
+            let (browse_default, search_default) = CardDensity::default().widths();
+            let browse = Adjustment {
+                id: "home-width",
+                label: "浏览卡片最小宽度",
+                value: self.settings.home_card_width,
+                range: limits,
+                unit: Unit::Suffix(" px"),
+            }
+            .resettable(
+                browse_default,
+                crate::controls::CONTROL_WIDTH,
+                |view, next, window, cx| view.edit_settings(window, cx, |s| s.home_card_width = next),
                 cx,
             );
-            let search = Self::stepper(
-                "list-width",
-                "搜索卡片最小宽度",
-                |s| &mut s.list_card_width,
-                self.settings.list_card_width,
-                limits,
-                " px",
+            let search = Adjustment {
+                id: "list-width",
+                label: "搜索卡片最小宽度",
+                value: self.settings.list_card_width,
+                range: limits,
+                unit: Unit::Suffix(" px"),
+            }
+            .resettable(
+                search_default,
+                crate::controls::CONTROL_WIDTH,
+                |view, next, window, cx| view.edit_settings(window, cx, |s| s.list_card_width = next),
                 cx,
             );
             let controls = action_flow().gap_4().max_w_full().justify_end().children(
-                [("浏览", browse), ("搜索", search)].map(|(name, stepper)| {
-                    div().flex().items_center().gap_2().text_sm().child(name).child(stepper)
+                [("浏览", browse), ("搜索", search)].map(|(name, slider)| {
+                    div().flex().items_center().gap_2().text_sm().child(name).child(slider)
                 }),
             );
             SettingRow::new(WIDTH_LABEL, controls).render(cx)
@@ -358,7 +267,7 @@ impl SettingsView {
                 view.custom_density = !view.custom_density;
                 cx.notify();
             }));
-        action_flow().max_w_full().justify_end().child(presets).child(custom)
+        editable_presets(presets, Some(custom)).w(FIELD_WIDTH)
     }
 
     fn source_row(&self, palette: Palette, cx: &Context<Self>) -> Div {
@@ -395,13 +304,16 @@ impl SettingsView {
                     cx,
                 )))
             })
-            .child(segmented(
-                "theme-source",
-                Source::ALL,
-                source,
-                move |view, source, window, cx| view.select_source(source, mode, window, cx),
-                cx,
-            ));
+            .child(
+                segmented(
+                    "theme-source",
+                    Source::ALL,
+                    source,
+                    move |view, source, window, cx| view.select_source(source, mode, window, cx),
+                    cx,
+                )
+                .w(FIELD_WIDTH),
+            );
         let row = div().child(SettingRow::new(SOURCE_LABEL, controls).render(cx));
         if let Some(generator) = generator {
             return row.child(inset_panel(palette).child(generator));

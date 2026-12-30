@@ -13,7 +13,6 @@ use url::Url;
 use super::{Api, RequestError, links::Bvid};
 use crate::bilibili::network::{HttpError, ResponseRead};
 
-const CLIENT: &str = concat!("GiliGili/", env!("CARGO_PKG_VERSION"));
 const SKIP_SEGMENTS_ROUTE: &str = "skipSegments";
 const NOT_FOUND_BODY_LIMIT: u64 = 128;
 
@@ -60,7 +59,7 @@ impl Api {
             .timeout(LOOKUP_TIMEOUT)
             .header(header::ACCEPT, "application/json")
             .header("origin", "GiliGili")
-            .header("x-ext-version", env!("CARGO_PKG_VERSION"))
+            .header("x-ext-version", self.version)
             .query("videoID", bvid)
             .query("cid", cid.to_string())
             .query("categories", categories);
@@ -104,7 +103,7 @@ impl Segments for Api {
             .transport
             .post(endpoint(server, "voteOnSponsorTime")?.as_str())
             .header("origin", "GiliGili")
-            .header("x-ext-version", env!("CARGO_PKG_VERSION"))
+            .header("x-ext-version", self.version)
             .query("UUID", uuid)
             .query("userID", user_id);
         let request = match vote {
@@ -162,12 +161,12 @@ impl Segments for Api {
             .transport
             .post(endpoint(server, SKIP_SEGMENTS_ROUTE)?.as_str())
             .header("origin", "GiliGili")
-            .header("x-ext-version", env!("CARGO_PKG_VERSION"))
+            .header("x-ext-version", self.version)
             .send_json(serde_json::json!({
                 "videoID": bvid.as_str(),
                 "cid": cid.to_string(),
                 "userID": user_id,
-                "userAgent": CLIENT,
+                "userAgent": format_args!("GiliGili/{}", self.version),
                 "videoDuration": duration,
                 "segments": segments,
             }))

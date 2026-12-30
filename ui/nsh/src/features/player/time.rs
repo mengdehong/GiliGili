@@ -179,9 +179,9 @@ impl Player {
             return false;
         };
         match (key, action) {
-            ("ok", Action::Seek) if self.shell.fullscreen_input => self.time.field.focus(),
+            ("ok", Action::Seek) if self.shell.caps.fullscreen_input => self.time.field.focus(),
             ("ok", Action::Seek) => self.submit_time(&self.time.input.get_untracked()),
-            ("ok", Action::Share(address, _)) if self.shell.clipboard => {
+            ("ok", Action::Share(address, _)) if self.shell.caps.clipboard => {
                 self.copy_address(address, true);
             }
             ("left" | "ok" | "menu", _) => {
@@ -228,7 +228,7 @@ impl Player {
     }
 
     pub(in crate::features) fn copy_text(self, value: String, panel: bool, success: &'static str) {
-        if !self.shell.clipboard {
+        if !self.shell.caps.clipboard {
             return;
         }
         let answer = kit::status::copy_text(value, success);
@@ -317,7 +317,7 @@ impl Player {
                                             close,
                                         ))
                                         .child(label(title, if tv { 18. } else { 15. }, PRIMARY))
-                                        .child(self.shell.clipboard.then(|| {
+                                        .child(self.shell.caps.clipboard.then(|| {
                                             crate::kit::controls::sized_icon_button(
                                                 self.shell.ui_ctx,
                                                 COPY,

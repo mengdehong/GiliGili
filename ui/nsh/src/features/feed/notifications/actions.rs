@@ -8,7 +8,7 @@ use crate::{
     picker::Choice,
 };
 use app_core::messages::{ConversationId, Message, ReportReason};
-use mobile_client::messages::Receipt;
+use nsh_client::messages::Receipt;
 use nsh_core::{
     element::ImageSrc,
     picker::{FilePickRequest, PickedStatus},
@@ -350,7 +350,7 @@ impl Panel {
             close();
             true
         });
-        on_host_event("giligili.key", move |e| {
+        crate::host::on_event(crate::host::KEY, move |e| {
             if e.as_str() == Some("back") {
                 close();
             }
@@ -519,7 +519,7 @@ impl Panel {
                         view().w_full().flex_row().flex_wrap().gap(px(6.)).children(
                             emotes.iter().enumerate().map(|(index, emote)| {
                                 let token = emote.token.clone();
-                                let url = mobile_client::catalog::image_source(&emote.url);
+                                let url = nsh_client::rich::emote_source(&emote.url);
                                 let label_text = emote.label.clone();
                                 view()
                                     .test_id(&format!("message-emote-{index}"))

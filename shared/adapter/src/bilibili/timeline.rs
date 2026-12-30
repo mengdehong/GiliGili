@@ -40,7 +40,7 @@ impl Timeline for Api {
         cid: NonZeroU64,
         cookie: Option<&HeaderValue>,
     ) -> Result<Vec<Chapter>, RequestError> {
-        let info = self.play_info(bvid, cid, &format!("{SITE}video/{bvid}/"), cookie, None)?;
+        let info = self.cached_play_info(bvid, cid, &format!("{SITE}video/{bvid}/"), cookie, None)?;
         Ok(chapters(&info.view_points))
     }
 
@@ -244,30 +244,23 @@ mod tests {
     }
 
     #[test]
-    fn treats_absent_pbp_modules_and_empty_pbp_samples_as_no_heat() {
-        assert!(
-            read_heat(json!({ "modules": [{ "name": "unrelated" }] }))
-                .unwrap()
-                .is_none()
-        );
-        assert!(read_heat(json!({
-            "modules": [
-                { "name": "pbp", "params": { "data": { "step_sec": 0, "events": { "default": [] } } } }
-            ]
-        }))
-        .unwrap()
-        .is_none());
-    }
-
-    #[test]
-    fn reads_unavailable_pbp_as_no_heat() {
-        let heat = read_heat(json!({
-            "modules": [{
-                "name": "pbp",
-                "params": { "data": { "step_sec": 0, "events": {} } }
-            }]
-        }));
-        assert!(heat.unwrap().is_none());
+    fn treats_absent_empty_and_unavailable_pbp_as_no_heat() {
+        for value in [
+            json!({ "modules": [{ "name": "unrelated" }] }),
+            json!({
+                "modules": [
+                    { "name": "pbp", "params": { "data": { "step_sec": 0, "events": { "default": [] } } } }
+                ]
+            }),
+            json!({
+                "modules": [{
+                    "name": "pbp",
+                    "params": { "data": { "step_sec": 0, "events": {} } }
+                }]
+            }),
+        ] {
+            assert!(read_heat(value).unwrap().is_none());
+        }
     }
 
     #[test]

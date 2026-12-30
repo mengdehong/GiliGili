@@ -52,7 +52,7 @@ case $(uname -s) in
             -Dvaapi-drm=enabled -Dvaapi-x11=enabled -Dalsa=enabled -Dpulse=enabled -Dpipewire=disabled -Djack=disabled)
         library=lib/libmpv.so.2
         ;;
-    MINGW*|CLANGARM64*)
+    MINGW*|UCRT64*|CLANGARM64*)
         prefix=$(pwd -W)/deps
         ffmpeg=(--enable-schannel --enable-d3d11va --enable-dxva2)
         placebo+=(-Dd3d11=enabled -Dshaderc=enabled)

@@ -19,6 +19,9 @@ pub mod dynamics;
 mod dynamics_tests;
 pub mod favorites;
 pub mod focus;
+#[rustfmt::skip]
+#[path = "../../../../shared/ui-model/src/space/follow.rs"]
+mod follow;
 pub mod gallery;
 pub mod icons;
 pub mod library_list;

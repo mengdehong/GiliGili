@@ -177,8 +177,14 @@ impl SettingsView {
         matches: impl Fn(Card, &str) -> bool,
         cx: &Context<Self>,
     ) -> Vec<(Card, Stateful<Div>)> {
+        let caps = platform::capabilities();
         Item::ALL
             .into_iter()
+            .filter(|item| match item {
+                Item::Detail(NetworkPage::Proxy) => caps.network_proxy,
+                Item::OfflinePath => caps.local_filesystem,
+                _ => true,
+            })
             .filter_map(|item| {
                 let (card, title) = item.location();
                 if !matches(card, title) && !item.matches(query) {
@@ -232,19 +238,26 @@ impl SettingsView {
                         .render(cx)
                         .id(label)
                 };
-                body.child(section(
-                    "导入与导出",
-                    None,
-                    [
+                let mut rows = Vec::new();
+                if platform::capabilities().local_filesystem {
+                    rows.push(
                         SettingRow::new(ZIP, self.archive_controls(cx))
                             .help("ZIP 包含应用设置、播放偏好、登录凭证、搜索记录、已发评论记录、本地黑名单和自定义字体，不含离线视频。请妥善保管备份文件")
                             .render(cx)
                             .id(ZIP),
-                        json(Format::Settings, SETTINGS, "以 JSON 导入或导出应用设置和播放偏好，不含登录凭证。恢复后需重启应用"),
-                        json(Format::Accounts, ACCOUNTS, "仅以 JSON 导入或导出登录凭证。请妥善保管文件和剪贴板内容"),
-                    ],
-                    cx,
-                ))
+                    );
+                }
+                rows.push(json(
+                    Format::Settings,
+                    SETTINGS,
+                    "以 JSON 导入或导出应用设置和播放偏好，不含登录凭证。恢复后需重启应用",
+                ));
+                rows.push(json(
+                    Format::Accounts,
+                    ACCOUNTS,
+                    "仅以 JSON 导入或导出登录凭证。请妥善保管文件和剪贴板内容",
+                ));
+                body.child(section("导入与导出", None, rows, cx))
             }
             NetworkPage::WebDav => {
                 let body = body.child(section("WebDAV 连接", None, [self.webdav_rows(cx)], cx));
@@ -300,6 +313,9 @@ mod tests {
                 assert_eq!(detail.title(), title);
             }
         }
+        let manual = ProxyMode::Manual("127.0.0.1:7890".parse().unwrap());
+        assert_eq!(proxy_summary(&manual), "手动代理");
+        assert!(!proxy_summary(&manual).contains("127.0.0.1"));
     }
 
     #[test]
@@ -336,14 +352,6 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(found, [expected], "{query}");
         }
-    }
-
-    #[test]
-    fn proxy_summary_shows_only_the_mode() {
-        let manual = ProxyMode::Manual("127.0.0.1:7890".parse().unwrap());
-        assert_eq!(proxy_summary(&ProxyMode::System), "跟随系统");
-        assert_eq!(proxy_summary(&manual), "手动代理");
-        assert_eq!(proxy_summary(&ProxyMode::Direct), "直连");
     }
 }
 

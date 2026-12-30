@@ -239,6 +239,7 @@ struct MainView {
     browse_resize: content::BrowseResize,
     messages: Entity<MessagesView>,
     settings_panel: navigation::SettingsPanel,
+    settings_playback: Option<navigation::SavedRoute>,
     search_bar: Option<navigation::SearchBar>,
     live_input: Entity<InputState>,
     live_input_invalid: bool,
@@ -320,7 +321,14 @@ impl MainView {
         let settings = cx.global::<CurrentSettings>().0.clone();
         let shared_settings = cx.observe_global_in::<CurrentSettings>(window, |view, window, cx| {
             let settings = &cx.global::<CurrentSettings>().0;
+            let style_changed = view.settings.theme != settings.theme
+                || view.settings.window.toolbar_height != settings.window.toolbar_height
+                || view.settings.scale != settings.scale
+                || view.settings.font_family != settings.font_family;
             view.replace_settings(settings.clone(), window);
+            if style_changed {
+                view.apply_theme(window, cx);
+            }
             if view.settings.wallpaper.path.is_some() {
                 view.settings_view(window, cx);
             }
@@ -370,6 +378,7 @@ impl MainView {
         });
         let account_view_events = cx.observe(&account_view, |_, _, cx| cx.notify());
         let account_events = cx.observe_global_in::<AccountChanges>(window, |view, window, cx| {
+            view.settings_playback = None;
             SuspendedPlayback::release_for_account_change(cx);
             navigation::PageSnapshotCache::clear(cx);
             ui_core::feed::VideoIntent::clear(cx);
@@ -424,11 +433,9 @@ impl MainView {
             }
         });
         let quit = cx.on_app_quit(move |view, cx| {
-            let session = primary.then(|| view.session(cx)).flatten().map(|session| {
-                let api = application(cx);
-                let revision = api.snapshots().revision();
-                (session, api, revision)
-            });
+            let session = primary
+                .then(|| view.save_session_on_quit(ui_settings::restarting_version(cx), cx))
+                .flatten();
             view.stop_card_previews(None, cx);
             SuspendedPlayback::release(cx);
             view.close_gallery(None, cx);
@@ -438,10 +445,16 @@ impl MainView {
                 Route::Live { view, .. } => view.update(cx, |view, cx| view.stop(None, cx)),
                 _ => {}
             }
+            let history_flush = LocalHistory::pending_flush(cx);
+            let flush_downloads = downloads::global(cx).read(cx).flush_handle();
             let backend = playback_backend(cx);
             cx.background_executor().spawn(async move {
-                if let Some((session, api, revision)) = session {
-                    session.save(api, revision);
+                history_flush.await;
+                if let Some(session) = session {
+                    session.await;
+                }
+                if let Some(flush) = flush_downloads {
+                    flush();
                 }
                 backend.wait_for_stopped_players();
             })
@@ -503,6 +516,7 @@ impl MainView {
             pgc_library: pgc_browse::PgcLibrary::default(),
             browse_resize: content::BrowseResize::default(),
             messages,
+            settings_playback: None,
             settings_panel: navigation::SettingsPanel::Deferred {
                 error: settings_error,
                 sample: None,
@@ -524,6 +538,7 @@ impl MainView {
             _follow_snapshot_changes: cx
                 .observe_global::<FollowSnapshotChanged>(Self::follow_snapshot_changed),
             _incognito: cx.observe_global::<Incognito>(|view, cx| {
+                view.settings_playback = None;
                 ui_core::feed::VideoIntent::clear(cx);
                 view.stop_card_previews(None, cx);
                 view.home_privacy_changed(cx);
@@ -545,6 +560,8 @@ impl MainView {
         cx.observe_global::<ReclaimCaches>(|view, cx| view.history.discard_recent(cx))
             .detach();
         cx.observe_global::<ui_core::feed::PlatformBlocksChanged>(Self::reload_platform_blocks)
+            .detach();
+        cx.observe_global::<ui_core::feed::LocalBlocks>(Self::local_blocks_changed)
             .detach();
         view.apply_theme(window, cx);
         if view.settings.wallpaper.path.is_some() {
@@ -573,9 +590,6 @@ impl MainView {
 
     fn apply_theme(&self, window: &Window, cx: &mut Context<Self>) {
         let family = cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned();
-        let dark = self.settings.theme.effective_mode(window.appearance())
-            == gpui_kit::component::ThemeMode::Dark;
-        desktop::Desktop::set_window_material(self.settings.theme.material, dark, cx);
         ui::theme::apply(&self.settings.theme, window, &family, cx);
     }
 
@@ -820,6 +834,11 @@ impl MainView {
         } else {
             departure
         };
+        let playback = if matches!(page, Page::Settings(_)) && self.history.current().is_playback() {
+            self.playback_for_update(cx)
+        } else {
+            None
+        };
         self.push_route(departure, window, cx, |view, window, cx| {
             let route = match cached {
                 Some(state) => Route::List(page, state),
@@ -834,6 +853,9 @@ impl MainView {
             };
             (route, subpage)
         });
+        if playback.is_some() && self.background_playback().is_none() {
+            self.settings_playback = playback;
+        }
     }
 
     fn list_route(
@@ -1074,6 +1096,7 @@ impl MainView {
                 self.open_settings(OpenSettings::Section(SettingsSection::Accounts), window, cx)
             }
             DynamicsEvent::User(uid) => self.open_space(SpaceLink::home(*uid), window, cx),
+            DynamicsEvent::Live(room) => self.open_live(*room, window, cx),
             DynamicsEvent::Search(query) => self.search_text(query, window, cx),
             DynamicsEvent::Link(url) => self.open_content_url(url.as_str(), window, cx),
             DynamicsEvent::Share(card) => self.share_message(card.clone(), window, cx),
@@ -1605,6 +1628,9 @@ impl MainView {
         self.close_search(window, cx);
         self.set_theater_view(None, window, cx);
         self.playback.cancel_settling();
+        if departure != Departure::SameView {
+            self.settings_playback = None;
+        }
         self.remember_current_subpage(cx);
         if let Some(view) = self.settings_panel.view() {
             view.update(cx, |settings, _| settings.deactivate());
@@ -1821,7 +1847,6 @@ impl MainView {
                 if restored.settings {
                     view.reload_restored_settings(window, cx);
                 }
-                view.refresh_local_blocks(cx);
                 cx.notify();
             }),
             cx.observe_window_visibility(window, |view, visibility, window, cx| {
@@ -2083,7 +2108,7 @@ impl MainView {
                     page if page.library() == Some(Library::Offline) => {
                         self.activate_offline(window, cx);
                     }
-                    Page::Mine(MineTab::Blacklist) => self.refresh_local_blocks(cx),
+                    Page::Mine(MineTab::Blacklist) => self.enter_local_blacklist(cx),
                     Page::Mine(MineTab::Media | MineTab::Profile | MineTab::Connections) => {
                         self.refresh_mine_account(true, window, cx);
                     }
@@ -2098,17 +2123,15 @@ impl MainView {
                     }
                     _ => {}
                 }
-                if let Page::Settings(section) = page {
-                    if let Some(PageContent::Settings(visit)) =
+                if let Page::Settings(section) = page
+                    && let Some(PageContent::Settings(visit)) =
                         self.current_page().map(|page| &page.content)
-                    {
-                        let visit = visit.clone();
-                        let detail = self.settings_detail();
-                        self.settings_view(window, cx).update(cx, |settings, cx| {
-                            settings.activate(section, visit, detail, window, cx);
-                        });
-                    }
-                    self.refresh_local_blocks(cx);
+                {
+                    let visit = visit.clone();
+                    let detail = self.settings_detail();
+                    self.settings_view(window, cx).update(cx, |settings, cx| {
+                        settings.activate(section, visit, detail, window, cx);
+                    });
                 }
                 if let Page::Messages(tab) = page
                     && let Some(messages) = self.current_messages()
@@ -2267,11 +2290,7 @@ impl Render for MainView {
         } else {
             None
         };
-        let material_preview = ui::theme::MaterialPreview::read()
-            .filter(|_| matches!(self.history.current(), Route::List(Page::Settings(_), _)));
-        let palette = preview
-            .unwrap_or_else(|| self.palette(window))
-            .with_preview(material_preview);
+        let palette = preview.unwrap_or_else(|| self.palette(window));
         let (palette, background) = if let Some((image, adjustments)) = wallpaper {
             let playback = matches!(self.history.current(), Route::Detail { .. } | Route::Live { .. });
             let (palette, layer) = ui::wallpaper::layer(
@@ -2493,7 +2512,7 @@ impl Render for MainView {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .bg(palette.workspace_fill())
+                .bg(rgb(palette.background))
                 .text_color(rgb(palette.ink))
                 .text_base()
                 .font_family(cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned())
@@ -2703,7 +2722,6 @@ impl Render for MainView {
             .children(self.gallery.clone())
             .children(self.lightbox.clone())
             .children(self.scale_hud(player_fullscreen, window, cx));
-        ui::theme::sync_window_backdrop(palette.window_fill(), window, cx);
         ui::theme::workspace(palette, preview.is_some(), workspace, cx)
     }
 }
@@ -2713,9 +2731,33 @@ pub fn run<B: Backend + 'static>(
     playback_backend: impl FnOnce(Application) -> B + 'static,
     connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + Send + 'static,
 ) {
-    run_with(local, playback_backend, connect, false, |_, _| {});
+    run_with_input(local, playback_backend, connect, StartupInput::FromEnv, false, |_, _| {});
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_with_target<B: Backend + 'static>(
+    local: impl LocalData<Settings> + 'static,
+    playback_backend: impl FnOnce(Application) -> B + 'static,
+    connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + Send + 'static,
+    target: Option<app_core::cli::LaunchTarget>,
+) {
+    run_with_input(
+        local,
+        playback_backend,
+        connect,
+        StartupInput::Resolved(target),
+        false,
+        |_, _| {},
+    );
+}
+
+enum StartupInput {
+    FromEnv,
+    #[cfg(not(target_arch = "wasm32"))]
+    Resolved(Option<app_core::cli::LaunchTarget>),
+}
+
+#[allow(dead_code)]
 fn run_with<B: Backend + 'static>(
     local: impl LocalData<Settings> + 'static,
     playback_backend: impl FnOnce(Application) -> B + 'static,
@@ -2723,11 +2765,24 @@ fn run_with<B: Backend + 'static>(
     background: bool,
     started: impl FnOnce(&mut Window, &mut Context<MainView>) + 'static,
 ) {
+    run_with_input(local, playback_backend, connect, StartupInput::FromEnv, background, started);
+}
+
+fn run_with_input<B: Backend + 'static>(
+    local: impl LocalData<Settings> + 'static,
+    playback_backend: impl FnOnce(Application) -> B + 'static,
+    connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + Send + 'static,
+    startup_input: StartupInput,
+    background: bool,
+    started: impl FnOnce(&mut Window, &mut Context<MainView>) + 'static,
+) {
     let trace_startup = (std::env::var_os("GILIGILI_TRACE_STARTUP").as_deref()
         == Some(std::ffi::OsStr::new("1")))
-    .then(std::time::Instant::now);
+    .then(ui_core::time::Instant::now);
     let perf_worker = std::env::var_os("GILIGILI_PERF_WORKER");
     let passive = !background && perf_worker.as_deref() == Some(std::ffi::OsStr::new("1"));
+    #[cfg(target_arch = "wasm32")]
+    let (activations, restore_session) = (async_channel::unbounded().1, false);
     #[cfg(any(target_os = "linux", windows))]
     let (activations, restore_session) = if background
         || matches!(
@@ -2736,7 +2791,10 @@ fn run_with<B: Backend + 'static>(
         ) {
         (async_channel::unbounded().1, false)
     } else {
-        match platform::desktop::links::start() {
+        match match startup_input {
+            StartupInput::FromEnv => platform::desktop::links::start(),
+            StartupInput::Resolved(target) => platform::desktop::links::start_with_target(target),
+        } {
             Ok(platform::desktop::links::Startup::Primary { activations, restore_session }) => {
                 (activations, restore_session)
             }
@@ -2771,7 +2829,11 @@ fn run_with<B: Backend + 'static>(
         use platform::desktop::links::Activation;
 
         let (sender, receiver) = async_channel::unbounded();
-        match Activation::from_args(std::env::args_os().skip(1)) {
+        let initial = match startup_input {
+            StartupInput::FromEnv => Activation::from_args(std::env::args_os().skip(1)),
+            StartupInput::Resolved(target) => Activation::from_launch_target(target),
+        };
+        match initial {
             Ok(Some(activation)) => {
                 let _ = sender.try_send(activation);
             }
@@ -2803,11 +2865,17 @@ fn run_with<B: Backend + 'static>(
             .install(cx);
         ui::icons::install(cx);
         let (data, startup::WindowResources { fonts, placement }) =
-            startup.finish().unwrap_or_else(|error| {
-                local.record_error("无法初始化网络", &error);
-                eprintln!("无法初始化网络。{error}");
-                std::process::exit(1);
-            });
+            match startup.finish(cx.text_system()) {
+                Ok(ready) => ready,
+                Err(error) => {
+                    local.record_error("无法初始化网络", &error);
+                    eprintln!("无法初始化网络。{error}");
+                    #[cfg(not(target_arch = "wasm32"))]
+                    std::process::exit(1);
+                    #[cfg(target_arch = "wasm32")]
+                    return;
+                }
+            };
         let startup::Data {
             accounts,
             session,
@@ -2816,6 +2884,7 @@ fn run_with<B: Backend + 'static>(
             wallpaper,
             api,
             history,
+            local_blocks,
         } = data;
         if let Err(error) = InterfaceFonts::install(fonts, cx) {
             local.record_error("自定义字体加载失败", &error);
@@ -2832,6 +2901,7 @@ fn run_with<B: Backend + 'static>(
             settings.media.system_media.enabled = false;
         }
         cx.set_global(history);
+        cx.set_global(local_blocks);
         let backend = playback_backend(api.clone());
         Services::install(api, local.clone(), Arc::new(backend), cx);
         AccountChanges::on_publish(watch_sync::reconcile, cx);
@@ -2847,7 +2917,6 @@ fn run_with<B: Backend + 'static>(
         .detach();
         let offline_root = downloads::cache_path(settings.offline_cache_path.as_ref(), cx);
         let window_prefs = settings.window;
-        let window_material = settings.theme.material;
         sponsor::init(&settings.segments, cx);
         cx.set_global(CurrentSettings(settings));
         watch_sync::init(cx);
@@ -2881,13 +2950,8 @@ fn run_with<B: Backend + 'static>(
         let mut startup = MainView::prepare(session, accounts, cx);
         startup.wallpaper = wallpaper;
         let (presented, first_draw) = async_channel::bounded(1);
-        let opening = desktop::Desktop::open(
-            cx,
-            window_prefs,
-            window_material,
-            placement,
-            background,
-            move |window, cx| {
+        let opening =
+            desktop::Desktop::open(cx, window_prefs, placement, background, move |window, cx| {
                 #[cfg(any(target_os = "macos", windows))]
                 if passive {
                     platform::desktop::present_in_background(window, cx);
@@ -2914,26 +2978,21 @@ fn run_with<B: Backend + 'static>(
                     }
                     let _ = presented.try_send(());
                 });
-                let dark = cx
-                    .global::<CurrentSettings>()
-                    .0
-                    .theme
-                    .effective_mode(window.appearance())
-                    == gpui_kit::component::ThemeMode::Dark;
-                desktop::Desktop::apply_window_material(window, window_material, dark);
                 cx.new(|cx| {
                     let mut view = MainView::new(startup, settings_error, true, window, cx);
                     view.opening_external_target = opening_external_target;
                     started(window, cx);
                     view
                 })
-            },
-        );
+            });
         cx.spawn(async move |cx| {
             if let Err(error) = opening.await {
                 local.record_error("无法打开主窗口", &error.to_string());
                 eprintln!("Could not open the {APP_NAME} window: {error:#}");
+                #[cfg(not(target_arch = "wasm32"))]
                 std::process::exit(1);
+                #[cfg(target_arch = "wasm32")]
+                return;
             }
             if background || passive {
                 return;
@@ -2944,7 +3003,9 @@ fn run_with<B: Backend + 'static>(
             });
             let _ = first_draw.recv().await;
             cx.update(|cx| {
-                downloads::start(cx);
+                if ui_core::capabilities().offline_downloads {
+                    downloads::start(cx);
+                }
                 if watch_sync::scope(cx).is_some() {
                     watch_sync::refresh(false, cx);
                 }
@@ -2953,4 +3014,153 @@ fn run_with<B: Backend + 'static>(
         })
         .detach();
     });
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn run_web<B: Backend + 'static>(
+    app: gpui_kit::Application,
+    fonts: Vec<std::borrow::Cow<'static, [u8]>>,
+    initial_dark: Option<bool>,
+    local: impl LocalData<Settings> + 'static,
+    playback_backend: impl FnOnce(Application) -> B + 'static,
+    connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + Send + 'static,
+    on_ready: impl FnOnce(&mut Window, &mut gpui_kit::App) + 'static,
+) -> gpui::ApplicationHandle {
+    let local: Arc<dyn LocalData<Settings>> = Arc::new(local);
+    diagnostics::install_panic_hook(local.clone());
+    let startup = startup::prepare_web(local.clone(), connect, false);
+    let app = app.with_assets(ui::icons::Icons).with_quit_mode(QuitMode::Explicit);
+    app.run_embedded(move |cx| {
+        cx.set_global(gpui::ScrollPhysics::Exponential { decay_per_ms: 0.9975 });
+        gpui_kit::init(cx);
+        gpui_kit::component::set_locale("zh-CN");
+        gpui_kit::component::tooltip::TooltipDefaults::new()
+            .with_move_transition(false)
+            .install(cx);
+        ui::icons::install(cx);
+        if !fonts.is_empty()
+            && let Err(error) = cx.text_system().add_fonts(fonts)
+        {
+            local.record_error("浏览器内置字体加载失败", &error.to_string());
+        }
+        let (data, startup::WindowResources { fonts: interface_fonts, placement }) =
+            match startup.finish(cx.text_system()) {
+                Ok(ready) => ready,
+                Err(error) => {
+                    local.record_error("无法初始化网络", &error);
+                    return;
+                }
+            };
+        let startup::Data {
+            accounts,
+            session,
+            mut settings,
+            mut settings_error,
+            wallpaper,
+            api,
+            history,
+            local_blocks,
+        } = data;
+        if let Some(dark) = initial_dark {
+            settings.theme.set_mode(if dark {
+                AppearanceMode::Dark
+            } else {
+                AppearanceMode::Light
+            });
+        }
+        if let Err(error) = InterfaceFonts::install(interface_fonts, cx) {
+            local.record_error("自定义字体加载失败", &error);
+            settings_error.get_or_insert(error);
+        }
+        cx.set_global(history);
+        cx.set_global(local_blocks);
+        let backend = playback_backend(api.clone());
+        Services::install(api, local.clone(), Arc::new(backend), cx);
+        AccountChanges::on_publish(watch_sync::reconcile, cx);
+        media_session::init(settings.media.system_media, cx);
+        let incognito = Incognito::from_settings(&settings);
+        application(cx).set_browsing_persistence(!incognito.is_enabled());
+        cx.set_global(incognito);
+        SuspendedPlayback::init(ui::release_visit_images, cx);
+        cx.observe_global::<ReclaimCaches>(|cx| {
+            navigation::PageSnapshotCache::clear(cx);
+            ui_core::feed::VideoIntent::clear(cx);
+        })
+        .detach();
+        let offline_root = downloads::cache_path(settings.offline_cache_path.as_ref(), cx);
+        let window_prefs = settings.window;
+        sponsor::init(&settings.segments, cx);
+        cx.set_global(CurrentSettings(settings));
+        watch_sync::init(cx);
+        ui_core::danmaku::RuleSync::init(cx);
+        downloads::init(offline_root, cx);
+        cx.set_global(comments::Integrations {
+            login_button: |id, purpose, cx, resume| {
+                account_view::login_button(id, purpose, cx, resume).into_any_element()
+            },
+            offer_login: |target, window, cx, resume| {
+                account_view::offer_login(target, window, cx, resume);
+            },
+            download_panel: |source, window, cx| {
+                cx.new(|cx| {
+                    downloads::DownloadPanel::new(source, downloads::Origin::Comments, window, cx)
+                })
+                .into()
+            },
+        });
+        ui_settings::init_updates(cx);
+        desktop::shell::init(accounts.as_ref().ok(), cx);
+        bind_application_keys(cx);
+        ui::player::input::bind_fullscreen_tabs(cx);
+        cx.set_global(gallery::VideoFilterMenu(MainView::video_filter_menu));
+        gallery::bind_keys(cx);
+        let mut startup = MainView::prepare(session, accounts, cx);
+        startup.wallpaper = wallpaper;
+        let (presented, first_draw) = async_channel::bounded(1);
+        let opening = desktop::Desktop::open(cx, window_prefs, placement, false, move |window, cx| {
+            ui::after_next_draw(window, move |window, cx| {
+                on_ready(window, cx);
+                let _ = presented.try_send(());
+            });
+            cx.new(|cx| MainView::new(startup, settings_error, true, window, cx))
+        });
+        cx.spawn(async move |cx| {
+            if let Err(error) = opening.await {
+                local.record_error("无法打开主窗口", &error.to_string());
+                return;
+            }
+            cx.update(|cx| cx.activate(true));
+            let _ = first_draw.recv().await;
+            cx.update(|cx| {
+                if ui_core::capabilities().offline_downloads {
+                    downloads::start(cx);
+                }
+                if watch_sync::scope(cx).is_some() {
+                    watch_sync::refresh(false, cx);
+                }
+                ui_settings::check_on_startup(cx);
+            });
+        })
+        .detach();
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn set_web_theme(dark: bool, cx: &mut gpui_kit::App) {
+    if !cx.has_global::<CurrentSettings>() {
+        return;
+    }
+    let mode = if dark {
+        AppearanceMode::Dark
+    } else {
+        AppearanceMode::Light
+    };
+    let mut next = cx.global::<CurrentSettings>().0.clone();
+    if next.theme.mode() == mode {
+        return;
+    }
+    next.theme.set_mode(mode);
+    let _ = local_data(cx).save_settings(&next);
+    MainView::publish_settings(next, cx);
+    cx.refresh_windows();
 }

@@ -178,7 +178,7 @@ impl Reviews {
         d.shell.load(
             self.request,
             Priority::Interactive,
-            move |app| mobile_client::series::reviews(app, media, kind, sort, cursor),
+            move |app| nsh_client::series::reviews(app, media, kind, sort, cursor),
             move |result| {
                 if epoch != d.shell.identity_epoch.get_untracked()
                     || !self.open.get_untracked()
@@ -254,7 +254,7 @@ impl Reviews {
             && let Some(source) = review.article
         {
             self.close();
-            d.text_action(mobile_client::rich::Action::Open(Target::Reading(
+            d.text_action(nsh_client::rich::Action::Open(Target::Reading(
                 source.into(),
             )));
         } else {
@@ -719,7 +719,24 @@ impl Reviews {
             .child(self.header(d))
             .child(self.controls(d))
             .child(
-                view().flex_1().min_h_0().child(
+                crate::kit::tabs::swipe_tabs(d.shell, move |swipe| {
+                    if !self.open.get_untracked() || self.selected.with_untracked(Option::is_some) {
+                        return;
+                    }
+                    const KINDS: [ReviewKind; 2] = [ReviewKind::Long, ReviewKind::Short];
+                    if let Some(index) = swipe.index(&KINDS, self.kind.get_untracked()) {
+                        self.set_kind(d, KINDS[index]);
+                    }
+                })
+                .map(crate::kit::transition::changes(
+                    ctx,
+                    move || self.kind.get() as usize,
+                    crate::kit::transition::ordered,
+                ))
+                .test_id("reviews-content")
+                .flex_1()
+                .min_h_0()
+                .child(
                     when(self.loading, move || {
                         Notice::Loading
                             .panel(ctx, "正在加载评价…", None)

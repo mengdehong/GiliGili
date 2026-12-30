@@ -4,7 +4,7 @@ use app_core::{
     accounts::{Identity, Purpose},
     list::{HistoryKey, HistoryKeys},
 };
-use mobile_client::history::DeleteOutcome;
+use nsh_client::history::DeleteOutcome;
 use std::{collections::BTreeSet, num::NonZeroU64};
 
 impl Browser {
@@ -127,7 +127,7 @@ impl CloudHistory {
 
     pub(in crate::features::feed) fn can_manage(self, b: Browser) -> bool {
         b.revision.get();
-        b.shell.secure_storage
+        b.shell.caps.secure_storage
             && b.load.with(|state| matches!(state, FeedLoad::Idle))
             && b.route.with(cloud_history)
             && b.rows.with(|rows| match rows.history.as_ref() {
@@ -152,14 +152,14 @@ impl CloudHistory {
     }
 
     pub(in crate::features::feed) fn load_status(self, b: Browser) {
-        if !b.shell.secure_storage {
+        if !b.shell.caps.secure_storage {
             return;
         }
         let epoch = b.shell.identity_epoch.get_untracked();
         b.shell.load(
             self.status_task,
             Priority::Background,
-            mobile_client::history::cloud_paused,
+            nsh_client::history::cloud_paused,
             move |result| {
                 if b.shell.identity_epoch.try_get() != Some(epoch) {
                     return;
@@ -180,7 +180,7 @@ impl CloudHistory {
     }
 
     pub(in crate::features::feed) fn toggle_paused(self, b: Browser) {
-        if self.toggling.get_untracked() || !b.shell.secure_storage {
+        if self.toggling.get_untracked() || !b.shell.caps.secure_storage {
             return;
         }
         let next = !self.paused.get_untracked().unwrap_or(false);
@@ -203,7 +203,7 @@ impl CloudHistory {
         b.shell.owner.run(|| {
             spawn(async move {
                 let result = client
-                    .write(move |app| mobile_client::history::set_cloud_paused(app, uid, next))
+                    .write(move |app| nsh_client::history::set_cloud_paused(app, uid, next))
                     .await;
                 if b.shell.identity_epoch.try_get() != Some(epoch) {
                     return;
@@ -403,9 +403,9 @@ impl CloudHistory {
                 spawn(async move {
                     let result = client
                         .write(move |app| match deletion {
-                            Deletion::ClearCloud => mobile_client::history::clear_cloud(app, uid)
+                            Deletion::ClearCloud => nsh_client::history::clear_cloud(app, uid)
                                 .map(|()| DeleteOutcome::Complete),
-                            Deletion::Selected(keys) => mobile_client::history::delete_selected(
+                            Deletion::Selected(keys) => nsh_client::history::delete_selected(
                                 app,
                                 Identity::Saved(uid),
                                 &keys,
@@ -449,7 +449,7 @@ impl CloudHistory {
             respond(false);
             true
         });
-        on_host_event("giligili.key", move |e| {
+        crate::host::on_event(crate::host::KEY, move |e| {
             if let Some(key) = e.as_str() {
                 confirmation_key(key, confirm_action, respond);
             }

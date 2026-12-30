@@ -1,6 +1,6 @@
 use gpui_kit::{
     AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Hsla, IntoElement, Rems, RenderOnce,
-    SharedString, Subscription, Window,
+    SharedString, Stateful, Subscription, Window,
     assets::IconName,
     base::{Tab, Tabs, input::InputState},
     component::{
@@ -26,10 +26,11 @@ pub const SECTION_GAP: Rems = rems(28. / 14.);
 pub const SECTION_PADDING: f32 = 16.;
 pub const LABEL_SIZE: Rems = rems(13. / 14.);
 const HELP_SIZE: Rems = rems(12. / 14.);
-const HELP_LINE_HEIGHT: Rems = rems(17. / 14.);
+pub const HELP_LINE_HEIGHT: Rems = rems(17. / 14.);
 
 pub use super::{CONTROL_HEIGHT, CONTROL_RADIUS_PX};
 pub const CONTROL_RADIUS: Rems = rems(CONTROL_RADIUS_PX / 14.);
+pub const SEGMENT_RADIUS: Rems = super::rem(CONTROL_RADIUS_PX - 1.);
 pub const SELECT_WIDTH: Rems = rems(11.);
 
 pub fn reading_scale(viewport: f32, scale: f32) -> f32 {
@@ -80,19 +81,21 @@ pub fn toggle_chip(
     palette: Palette,
 ) -> Button {
     let label = label.into();
+    let colors = SegmentColors::from_palette(palette);
     super::secondary_button(id)
-        .when(selected, |button| button.px_2().child(Icon::new(IconName::Check).size_3()))
-        .when(!selected, |button| button.px_4())
+        .px_4()
         .when(!label.is_empty(), |button| button.label(label))
         .flex_none()
         .accessibility_label(accessible_label)
         .toggled(selected)
         .selected(selected)
+        .text_color(colors.muted)
         .when(selected, |button| {
             button
-                .bg(palette.soft_fill(0.14))
-                .active(|style| style.bg(palette.soft_fill(0.24)))
-                .text_color(rgb(palette.panel_selection()))
+                .bg(colors.selected())
+                .active(|style| style.bg(colors.pressed()))
+                .text_color(colors.ink)
+                .font_weight(FontWeight::MEDIUM)
                 .border_color(transparent_black())
         })
 }
@@ -124,7 +127,7 @@ pub fn settings_switch(
     cx: &App,
 ) -> Switch {
     let theme = cx.theme();
-    super::switch(id, label, checked).when(!Palette::wallpaper(cx).is_some(), |toggle| {
+    super::switch(id, label, checked).when(!Palette::generated_in_scope(theme.mode, cx), |toggle| {
         toggle.color(theme.background.blend(theme.ring.alpha(0.62)))
     })
 }
@@ -188,7 +191,7 @@ pub fn grouped_controls(fields: impl IntoIterator<Item = (&'static str, AnyEleme
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().min_w(super::rem(52.)).text_size(LABEL_SIZE).child(label))
+                .child(div().w(super::rem(82.)).flex_none().text_size(LABEL_SIZE).child(label))
                 .child(control)
         }))
 }
@@ -473,7 +476,7 @@ pub fn segmented_control(
 ) -> Div {
     let theme = cx.theme();
     let palette = Palette::wallpaper(cx);
-    let thumb = palette.and_then(Palette::segment_fill);
+    let thumb = theme.segmented_thumb;
     let selected_ink = palette.map_or(theme.ring, |p| gpui_kit::rgb(p.panel_accent()).into());
     let (foreground, muted, raised, hover, ring) = (
         theme.foreground,
@@ -532,6 +535,163 @@ pub fn segmented_control(
                 .on_click(move |_, window, cx| change(&index, window, cx))
         }));
     div().flex().max_w_full().child(tabs)
+}
+
+#[derive(Clone, Copy)]
+pub struct SegmentColors {
+    pub ink: Hsla,
+    pub muted: Hsla,
+}
+
+impl SegmentColors {
+    pub fn from_palette(palette: Palette) -> Self {
+        Self {
+            ink: rgb(palette.panel_ink()).into(),
+            muted: rgb(palette.panel_muted()).into(),
+        }
+    }
+
+    pub fn selected(self) -> Hsla {
+        self.ink.opacity(0.09)
+    }
+
+    pub fn hover(self, selected: bool) -> Hsla {
+        self.ink.opacity(if selected { 0.13 } else { 0.045 })
+    }
+
+    pub fn pressed(self) -> Hsla {
+        self.ink.opacity(0.16)
+    }
+}
+
+pub struct ToggleSegment {
+    selected: bool,
+    button: Button,
+    wrapper: Option<Stateful<Div>>,
+}
+
+impl ToggleSegment {
+    pub fn new(button: Button, selected: bool) -> Self {
+        Self { selected, button, wrapper: None }
+    }
+
+    pub fn configure(mut self, configure: impl FnOnce(Button) -> Button) -> Self {
+        self.button = configure(self.button);
+        self
+    }
+
+    pub fn wrap(mut self, wrapper: Stateful<Div>) -> Self {
+        self.wrapper = Some(wrapper);
+        self
+    }
+}
+
+pub fn joined_segments(
+    mut group: Div,
+    buttons: impl IntoIterator<Item = ToggleSegment>,
+    divider: Hsla,
+) -> Div {
+    let mut buttons = buttons.into_iter().peekable();
+    let mut previous = None;
+    while let Some(segment) = buttons.next() {
+        let next = buttons.peek().map(|next| next.selected);
+        let edges = ui_core::navigation::SegmentEdges::for_selection(previous, segment.selected, next);
+        if edges.divider_left {
+            group = group.child(div().w(px(1.)).ml(-px(1.)).h(super::rem(16.)).flex_none().bg(divider));
+        }
+        let button = segment
+            .button
+            .when(!edges.round_left, |button| button.rounded_l(px(0.)))
+            .when(!edges.round_right, |button| button.rounded_r(px(0.)));
+        group = match segment.wrapper {
+            Some(wrapper) => group.child(wrapper.child(button)),
+            None => group.child(button),
+        };
+        previous = Some(segment.selected);
+    }
+    group
+}
+
+pub fn preference_segments(
+    id: impl Into<ElementId>,
+    labels: impl IntoIterator<Item = impl Into<SharedString>>,
+    selected: Option<usize>,
+    disabled: bool,
+    change: impl Fn(&usize, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let tab = preference_tab(selected, disabled, cx);
+    let change = std::rc::Rc::new(change);
+    let mut tabs = Tabs::new(id)
+        .flex()
+        .flex_auto()
+        .flex_wrap()
+        .min_w_0()
+        .min_h(CONTROL_HEIGHT)
+        .border_1()
+        .border_color(cx.theme().input)
+        .rounded(CONTROL_RADIUS)
+        .bg(input_surface(cx));
+    for (index, label) in labels.into_iter().enumerate() {
+        let change = change.clone();
+        tabs = tabs
+            .child(tab(index, label.into()).on_click(move |_, window, cx| change(&index, window, cx)));
+    }
+    div().flex().max_w_full().child(tabs)
+}
+
+fn preference_tab(
+    selected: Option<usize>,
+    disabled: bool,
+    cx: &App,
+) -> impl Fn(usize, SharedString) -> Tab {
+    let theme = cx.theme();
+    let colors = Palette::wallpaper(cx).map_or(
+        SegmentColors {
+            ink: theme.foreground,
+            muted: theme.muted_foreground,
+        },
+        SegmentColors::from_palette,
+    );
+    move |index, label| {
+        let chosen = selected == Some(index);
+        Tab::new(("choice", index))
+            .accessibility_label(label.clone())
+            .selected(chosen)
+            .disabled(disabled)
+            .relative()
+            .flex_1()
+            .min_h(super::rem(24.))
+            .px(super::rem(5.))
+            .whitespace_nowrap()
+            .text_size(HELP_SIZE)
+            .text_color(colors.muted)
+            .border_1()
+            .border_color(transparent_black())
+            .rounded(SEGMENT_RADIUS)
+            .when(chosen, |tab| {
+                tab.bg(colors.selected())
+                    .text_color(colors.ink)
+                    .font_weight(FontWeight::MEDIUM)
+            })
+            .when(disabled, |tab| tab.opacity(0.55))
+            .when(!disabled, |tab| {
+                tab.hover(|tab| tab.bg(colors.hover(chosen)).text_color(colors.ink))
+                    .active(|tab| tab.bg(colors.pressed()).text_color(colors.ink))
+                    .focus_visible(|tab| tab.border_color(theme.ring))
+            })
+            .when(index > 0 && !chosen && selected != Some(index - 1), |tab| {
+                tab.child(
+                    div()
+                        .absolute()
+                        .left(-px(1.))
+                        .w(px(1.))
+                        .h(super::rem(14.))
+                        .bg(theme.input),
+                )
+            })
+            .child(label)
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -672,7 +832,7 @@ where
             && (2..=4).contains(&self.items.len())
         {
             let labels = self.items.iter().map(SearchableListItem::title).collect::<Vec<_>>();
-            return segmented_control(
+            return preference_segments(
                 self.id,
                 labels,
                 index,

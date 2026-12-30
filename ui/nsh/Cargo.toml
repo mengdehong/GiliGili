@@ -16,10 +16,11 @@ screenshots = []
 [dependencies]
 app-core.workspace = true
 chrono.workspace = true
-mobile-client.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 log.workspace = true
 media-core.workspace = true
 nsh-base.workspace = true
+nsh-client.workspace = true
 nsh-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

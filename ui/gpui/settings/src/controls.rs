@@ -1,18 +1,17 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, rc::Rc};
 
 use gpui_kit::{
-    App, Context, Div, Entity, Focusable, IntoElement, PathPromptOptions, SharedString, Subscription,
-    Window,
+    App, Context, Div, Entity, Focusable, FontWeight, IntoElement, PathPromptOptions, SharedString,
+    RenderOnce, Subscription, Window,
     assets::IconName,
     base::{
         input::{InputEvent, InputState},
-        slider::SliderState,
+        slider::{SliderEvent, SliderState},
     },
     component::{
         ActiveTheme, Disableable, Selectable, Sizable,
-        button::{Button, ButtonVariants},
+        button::{Button, ButtonCustomVariant, ButtonVariants},
         input::Input,
-        slider::Slider,
         switch::Switch,
         tooltip::{ManagedTooltipExt as _, Tooltip},
     },
@@ -23,9 +22,12 @@ use gpui_kit::{
 
 use crate::{
     SettingsView,
-    preferences::Settings,
+    preferences::{
+        Settings,
+        danmaku::{Numeric, Prefs},
+    },
     ui::{
-        self, Palette,
+        self, Palette, numeric,
         settings::{
             CONTROL_HEIGHT, CONTROL_RADIUS, SettingRow, RowLayout, action_flow, hint, inset_input,
             settings_switch,
@@ -33,73 +35,191 @@ use crate::{
     },
 };
 
-pub(super) use ui_kit::ui::settings::{SELECT_WIDTH, choice, segmented_control};
+pub(super) use ui_kit::ui::settings::{ToggleSegment, choice, preference_segments as segmented_control};
 
+pub(super) const CONTROL_WIDTH: gpui_kit::Rems = ui::rem(192.);
 pub(super) const LAYOUT_CONTROL_WIDTH: gpui_kit::Rems = rems(20.);
 
-pub(super) struct SliderReset<'a> {
-    pub(super) slider: &'a Entity<SliderState>,
+#[derive(Clone, Copy)]
+pub(super) enum Unit {
+    Suffix(&'static str),
+    Danmaku(Numeric),
+}
+
+impl Unit {
+    fn position(self, value: u16) -> u16 {
+        if matches!(self, Self::Danmaku(Numeric::ScrollDuration)) {
+            Prefs::scroll_speed_slider_position(value)
+        } else {
+            value
+        }
+    }
+
+    fn display(self, value: u16) -> String {
+        match self {
+            Self::Suffix(unit) => format!("{value}{unit}"),
+            Self::Danmaku(Numeric::ScrollDuration) => Prefs::format_scroll_speed(value),
+            Self::Danmaku(kind) => (kind.setting().format)(value),
+        }
+    }
+
+    fn typed(self, value: f64) -> f32 {
+        match self {
+            Self::Suffix(_) => value as f32,
+            Self::Danmaku(kind) => f32::from(self.position(kind.from_display(value))),
+        }
+    }
+}
+
+pub(super) struct Adjustment {
+    pub(super) id: &'static str,
     pub(super) label: &'static str,
-    pub(super) readout: String,
-    pub(super) tooltip: Option<String>,
-    pub(super) reset_id: &'static str,
-    pub(super) reset_label: &'static str,
-    pub(super) is_default: bool,
+    pub(super) value: u16,
+    pub(super) range: (u16, u16, u16),
+    pub(super) unit: Unit,
+}
+
+impl Adjustment {
+    pub(super) fn resettable(
+        self,
+        default: u16,
+        width: gpui_kit::Rems,
+        change: impl Fn(&mut SettingsView, u16, &mut Window, &mut Context<SettingsView>) + Copy + 'static,
+        cx: &Context<SettingsView>,
+    ) -> Div {
+        let reset = (self.value != default).then(|| {
+            numeric::reset(self.id, format!("恢复默认{}", self.label))
+                .on_click(cx.listener(move |view, _, window, cx| change(view, default, window, cx)))
+        });
+        with_reset(self.control(change, cx).w(width), reset)
+    }
+
+    pub(super) fn control(
+        self,
+        change: impl Fn(&mut SettingsView, u16, &mut Window, &mut Context<SettingsView>) + 'static,
+        cx: &Context<SettingsView>,
+    ) -> Div {
+        div().w(CONTROL_WIDTH).max_w_full().child(PreferenceSlider {
+            spec: self,
+            commit: Box::new(
+                cx.listener(move |view, &value: &u16, window, cx| change(view, value, window, cx)),
+            ),
+        })
+    }
+}
+
+type Commit = dyn Fn(&u16, &mut Window, &mut App);
+
+#[derive(IntoElement)]
+struct PreferenceSlider {
+    spec: Adjustment,
+    commit: Box<Commit>,
+}
+
+struct Drag {
+    slider: Entity<SliderState>,
+    adjusting: bool,
+}
+
+impl RenderOnce for PreferenceSlider {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Adjustment { id, label, range: (min, max, step), value, unit } = self.spec;
+        let current = f32::from(unit.position(value));
+        let drag = window.use_keyed_state(
+            (gpui_kit::ElementId::from(id), "preference-slider"),
+            cx,
+            |window, cx: &mut Context<Drag>| {
+                let commit = self.commit;
+                let slider = cx.new(|_| {
+                    SliderState::new()
+                        .min(f32::from(min))
+                        .max(f32::from(max))
+                        .step(f32::from(step))
+                        .default_value(current)
+                });
+                cx.subscribe_in(&slider, window, move |drag, _, event, window, cx| {
+                    drag.adjusting = matches!(event, SliderEvent::Change(_));
+                    if let SliderEvent::Release(value) = event {
+                        commit(&unit.position(value.end().round() as u16), window, cx);
+                    }
+                    cx.notify();
+                })
+                .detach();
+                Drag { slider, adjusting: false }
+            },
+        );
+        let drag = drag.read(cx);
+        let slider = drag.slider.clone();
+        if !drag.adjusting && slider.read(cx).value().end() != current {
+            slider.update(cx, |state, cx| state.set_value(current, window, cx));
+        }
+        let shown = unit.position(slider.read(cx).value().end().round() as u16);
+        slider_row(id, label, &slider, unit.display(shown), unit, Palette::current(window, cx))
+    }
+}
+
+pub(super) fn group_reset(label: &'static str) -> Button {
+    Button::new(label)
+        .ghost()
+        .xsmall()
+        .h(ui::settings::HELP_LINE_HEIGHT)
+        .px_1()
+        .label("恢复默认")
+        .tooltip(label)
+        .accessibility_label(label)
+}
+
+fn with_reset(control: Div, reset: Option<Button>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(ui::rem(7.))
+        .max_w_full()
+        .children(reset)
+        .child(control)
+}
+
+pub(super) fn slider_row(
+    id: &'static str,
+    label: &'static str,
+    slider: &Entity<SliderState>,
+    display: String,
+    unit: Unit,
+    palette: Palette,
+) -> Div {
+    let editor = slider.clone();
+    div()
+        .flex()
+        .items_center()
+        .gap(ui::rem(7.))
+        .w_full()
+        .max_w_full()
+        .child(
+            div()
+                .id((id, 0usize))
+                .flex_1()
+                .min_w_0()
+                .px(ui::rem(6.))
+                .when(matches!(unit, Unit::Danmaku(Numeric::ScrollDuration)), |track| {
+                    let slider = slider.clone();
+                    track.managed_tooltip(move |window, cx| {
+                        let value = unit.position(slider.read(cx).value().end().round() as u16);
+                        Tooltip::new(Prefs::scroll_speed_tooltip(value)).build(window, cx)
+                    })
+                })
+                .child(numeric::slider(slider, label, palette)),
+        )
+        .child(numeric::readout(
+            (id, 1usize),
+            label,
+            display,
+            palette,
+            move |value, window, cx| numeric::adjust_slider(&editor, unit.typed(value), window, cx),
+        ))
 }
 
 impl SettingsView {
-    pub(super) fn slider_with_reset(
-        &self,
-        config: SliderReset<'_>,
-        palette: Palette,
-        reset: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-        cx: &Context<Self>,
-    ) -> Div {
-        let slider = div()
-            .id((config.reset_id, 0usize))
-            .flex_1()
-            .min_w_0()
-            .pr_1()
-            .when_some(config.tooltip.clone(), |el, tip| {
-                el.managed_tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
-            .child(
-                Slider::new(config.slider)
-                    .accessibility_label(config.label)
-                    .bg(rgb(palette.primary_fill())),
-            );
-        let readout = div()
-            .id((config.reset_id, 1usize))
-            .w(rems(3.25))
-            .flex_none()
-            .whitespace_nowrap()
-            .font_features(ui::tabular_numbers())
-            .text_sm()
-            .text_right()
-            .when_some(config.tooltip, |el, tip| {
-                el.managed_tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            })
-            .child(config.readout);
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .w(LAYOUT_CONTROL_WIDTH)
-            .max_w_full()
-            .child(slider)
-            .child(readout)
-            .child(
-                Button::new(config.reset_id)
-                    .small()
-                    .ghost()
-                    .icon(IconName::RefreshCw)
-                    .tooltip(config.reset_label)
-                    .accessibility_label(config.reset_label)
-                    .disabled(config.is_default)
-                    .on_click(cx.listener(move |view, _, window, cx| reset(view, window, cx))),
-            )
-    }
-
     pub(super) fn pick_directory(
         &mut self,
         prompt: &'static str,
@@ -134,20 +254,23 @@ impl SettingsView {
     pub(super) fn toolbar_height_control(&self, palette: Palette, cx: &Context<Self>) -> Div {
         use platform::desktop::WindowPrefs;
         let height = self.toolbar_height.read(cx).value().end().round() as u8;
-        self.slider_with_reset(
-            SliderReset {
-                slider: &self.toolbar_height,
-                label: "顶部栏高度",
-                readout: format!("{height} px"),
-                tooltip: None,
-                reset_id: "reset-toolbar-height",
-                reset_label: "恢复默认高度",
-                is_default: height == WindowPrefs::DEFAULT_TOOLBAR_HEIGHT,
-            },
+        let control = slider_row(
+            "toolbar-height",
+            "顶部栏高度",
+            &self.toolbar_height,
+            format!("{height} px"),
+            Unit::Suffix(" px"),
             palette,
-            |view, window, cx| view.set_toolbar_height(WindowPrefs::DEFAULT_TOOLBAR_HEIGHT, window, cx),
-            cx,
         )
+        .w(super::appearance::FIELD_WIDTH);
+        let reset = (height != WindowPrefs::DEFAULT_TOOLBAR_HEIGHT).then(|| {
+            numeric::reset("reset-toolbar-height", "恢复默认高度").on_click(cx.listener(
+                |view, _, window, cx| {
+                    view.set_toolbar_height(WindowPrefs::DEFAULT_TOOLBAR_HEIGHT, window, cx)
+                },
+            ))
+        });
+        with_reset(control, reset)
     }
 }
 
@@ -212,6 +335,17 @@ pub(super) fn edit_toggle(id: &'static str, label: &'static str, expanded: bool)
         .when(expanded, |button| button.tooltip(format!("收起{label}")))
 }
 
+pub(super) fn editable_presets(presets: Div, edit: Option<Button>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(ui::rem(8.))
+        .w(CONTROL_WIDTH)
+        .max_w_full()
+        .child(presets.flex_1().min_w_0())
+        .children(edit)
+}
+
 pub(super) fn disclosure_button(
     id: &'static str,
     label: impl Into<SharedString>,
@@ -234,6 +368,55 @@ pub(super) fn toggle_group() -> Div {
 
 pub(super) use crate::ui::settings::{removable_chip, toggle_chip};
 
+pub(super) fn toggle_segment(
+    id: impl Into<gpui_kit::ElementId>,
+    label: &'static str,
+    accessible_label: impl Into<SharedString>,
+    selected: bool,
+    palette: Palette,
+    cx: &App,
+) -> ToggleSegment {
+    let colors = ui::settings::SegmentColors::from_palette(palette);
+    let style = ButtonCustomVariant::new(cx)
+        .foreground(if selected { colors.ink } else { colors.muted })
+        .hover_foreground(colors.ink)
+        .hover(colors.hover(selected))
+        .active(colors.pressed());
+    let button = Styled::rounded(Button::new(id), ui::settings::SEGMENT_RADIUS)
+        .small()
+        .custom(style)
+        .toggled(selected)
+        .accessibility_label(accessible_label)
+        .flex_auto()
+        .min_w_0()
+        .h_full()
+        .px(ui::rem(12.))
+        .when(selected, |button| button.bg(colors.selected()))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(ui::rem(12.))
+                .when(selected, |label| label.font_weight(FontWeight::MEDIUM))
+                .child(label),
+        );
+    ToggleSegment::new(button, selected)
+}
+
+pub(super) fn multi_select(buttons: impl IntoIterator<Item = ToggleSegment>, cx: &App) -> Div {
+    let group = div()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .max_w_full()
+        .h(CONTROL_HEIGHT)
+        .border_1()
+        .border_color(cx.theme().input)
+        .rounded(CONTROL_RADIUS)
+        .bg(ui::settings::input_surface(cx));
+    ui::settings::joined_segments(group, buttons, cx.theme().foreground.alpha(0.16))
+}
+
 pub(super) fn numeric_input(state: &Entity<InputState>, unit: &'static str, cx: &App) -> Input {
     inset_input(state, cx).suffix(hint(unit, cx).pr_2())
 }
@@ -245,10 +428,10 @@ fn stepper_frame(
     plus: Button,
     cx: &App,
 ) -> Div {
-    div().flex().child(
+    div().flex().w(rems(9.5)).max_w_full().child(
         div()
             .id(id)
-            .w(rems(9.5))
+            .w_full()
             .h(CONTROL_HEIGHT)
             .flex()
             .items_center()
@@ -466,7 +649,7 @@ pub(super) fn step_control(
     change: impl Fn(&mut SettingsView, u16, &mut Window, &mut Context<SettingsView>) + 'static,
     cx: &Context<SettingsView>,
 ) -> Div {
-    let change = std::rc::Rc::new(change);
+    let change = Rc::new(change);
     let (minimum, maximum, step) = range;
     let adjust = |increase, name, icon| {
         let next = if increase {
@@ -479,16 +662,18 @@ pub(super) fn step_control(
             .disabled(next == value)
             .on_click(cx.listener(move |view, _, window, cx| change(view, next, window, cx)))
     };
+    let typed = change.clone();
+    let owner = cx.weak_entity();
+    let edit = numeric::centered_readout((id, 0usize), label, display, None, move |n, window, cx| {
+        let next = ui_core::settings::snap_numeric(n, range);
+        if next != value {
+            let _ = owner.update(cx, |view, cx| typed(view, next, window, cx));
+        }
+    });
     stepper_frame(
         id,
         adjust(false, "减小", IconName::Minus),
-        div()
-            .text_sm()
-            .text_center()
-            .whitespace_nowrap()
-            .line_height(ui::rem(18.))
-            .font_family(cx.theme().mono_font_family.clone())
-            .child(display),
+        edit,
         adjust(true, "增大", IconName::Plus),
         cx,
     )
@@ -502,11 +687,150 @@ mod tests {
 
     const ENTRY_WIDTH: f32 = 600.;
 
+    #[test]
+    fn numeric_preference_snaps_edits_and_fills_the_row_without_reset_space() {
+        use gpui_kit::test::TestQueryExt;
+        use media_core::playback::SubtitleOptions;
+
+        struct Margin(u16);
+        impl Render for Margin {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(ui::BASE_REM_SIZE);
+                div().w(CONTROL_WIDTH).child(PreferenceSlider {
+                    spec: Adjustment {
+                        id: "margin",
+                        label: "底部边距",
+                        value: self.0,
+                        range: (0, SubtitleOptions::MAX_MARGIN, 5),
+                        unit: Unit::Suffix(" px"),
+                    },
+                    commit: Box::new(cx.listener(|view, &value, _, cx| {
+                        view.0 = value;
+                        cx.notify();
+                    })),
+                })
+            }
+        }
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let view = app.update(|cx| {
+            cx.set_global(Palette::DARK);
+            cx.new(|_| Margin(30))
+        });
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(view.clone(), window, cx));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let value = cx.update(|w, _| w.find_by_label("微调底部边距 · 30 px").bounds().center());
+        cx.simulate_click(value, Modifiers::default());
+        cx.simulate_input("43");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(cx.read(|cx| view.read(cx).0), 45);
+        let readout = cx.update(|w, _| w.find_by_label("微调底部边距 · 45 px").bounds());
+        assert_eq!(readout.center(), value);
+        assert!((readout.right() - CONTROL_WIDTH.to_pixels(ui::BASE_REM_SIZE)).abs() <= px(1.));
+    }
+
     const CASES: [(&str, &str, &str, &str); 3] = [
         ("retry", "retry-unit", "550", "ms"),
         ("zero", "zero-unit", "0", "秒"),
         ("decimal", "decimal-unit", "0.25", "秒"),
     ];
+
+    #[test]
+    fn equal_segments_fill_the_field_and_activate_only_on_confirmation() {
+        use gpui_kit::{KeyUpEvent, Keystroke, base::test_support::find};
+
+        struct Group(usize);
+        impl Render for Group {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(ui::BASE_REM_SIZE);
+                segmented_control(
+                    "area",
+                    ["25%", "50%", "75%", "全部"],
+                    Some(self.0),
+                    false,
+                    cx.listener(|view, &index, _, cx| {
+                        view.0 = index;
+                        cx.notify();
+                    }),
+                    cx,
+                )
+                .w(CONTROL_WIDTH)
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let group = app.update(|cx| cx.new(|_| Group(0)));
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(group.clone(), window, cx));
+        cx.run_until_parked();
+        let bounds = cx.update(|window, _| {
+            [0usize, 1, 2, 3].map(|i| find(window, &[], &("choice", i).into()).unwrap().bounds())
+        });
+        let field = CONTROL_WIDTH.to_pixels(ui::BASE_REM_SIZE) - px(2.);
+        for segment in bounds {
+            assert!((segment.size.width - field / 4.).abs() <= px(1.));
+        }
+        cx.simulate_click(bounds[1].center(), Modifiers::default());
+        cx.simulate_keystrokes("right");
+        assert_eq!(cx.read(|cx| group.read(cx).0), 1);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse("enter").unwrap() });
+        assert_eq!(cx.read(|cx| group.read(cx).0), 2);
+    }
+
+    #[test]
+    fn long_segments_keep_their_text_width_in_natural_and_fixed_groups() {
+        use gpui_kit::base::test_support::find;
+
+        struct Group(&'static [&'static str], Option<gpui_kit::Rems>);
+        impl Render for Group {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(ui::BASE_REM_SIZE);
+                let segments = segmented_control(
+                    "layout",
+                    self.0.iter().copied(),
+                    Some(0),
+                    false,
+                    |_, _, _| {},
+                    cx,
+                );
+                div()
+                    .child(
+                        div()
+                            .flex()
+                            .child(segments.when_some(self.1, |row, width| row.w(width))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .text_size(ui::rem(12.))
+                            .children(self.0.iter().map(|&label| {
+                                div().flex_none().debug_selector(move || label.into()).child(label)
+                            })),
+                    )
+            }
+        }
+
+        for group in [
+            Group(&["左侧栏", "底部导航"], None),
+            Group(&["关闭", "自动", "SDR 转 HDR"], Some(CONTROL_WIDTH)),
+        ] {
+            let labels = group.0;
+            let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+            app.update(gpui_kit::init);
+            let (_, cx) = app.add_window_view(|_, _| group);
+            cx.run_until_parked();
+            let mut top = None;
+            for (index, &label) in labels.iter().enumerate() {
+                let item = cx.update(|window, _| find(window, &[], &("choice", index).into()).unwrap());
+                let text = cx.debug_bounds(label).unwrap();
+                let bounds = item.bounds();
+                assert!(bounds.size.width >= text.size.width + px(10.), "{label}: {bounds:?} {text:?}");
+                assert_eq!(bounds.top(), *top.get_or_insert(bounds.top()));
+            }
+        }
+    }
 
     #[test]
     fn settings_actions_and_chips_keep_their_geometry_when_toggled() {

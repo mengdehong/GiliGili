@@ -21,7 +21,6 @@ use app_core::{
         Action, Comment, CommentAccount, Content, Page, Pin, Sort, Source, Subject, VisibilityCheck,
         Vote,
     },
-    history::BlockedAuthor,
     links::CommentAnchor,
 };
 use gpui_kit::{
@@ -32,8 +31,9 @@ use http::HeaderValue;
 use url::Url;
 
 use ui_core::{
+    feed::LocalBlocks,
     preferences::{CommentPrefs, InteractionPrefs},
-    services::{LocalHistory, application},
+    services::application,
     snapshot::Load,
 };
 use ui_kit::ui::{
@@ -380,6 +380,7 @@ impl Global for Integrations {}
 pub struct CommentsView {
     keyboard_focus: FocusHandle,
     shortcut_hints: ui_kit::ui::keycaps::FixedHints,
+    shortcuts_version: u64,
     keyboard: KeyboardList,
     feed_layout: feed::FeedLayout,
     player_pane: Option<FocusHandle>,
@@ -392,9 +393,9 @@ pub struct CommentsView {
     section_heading: Option<SectionHeading>,
     seek_timestamp: Option<SeekTimestamp>,
     reader: Result<Reader, RequestError>,
-    _platform_events: gpui_kit::Subscription,
+    _block_events: [gpui_kit::Subscription; 2],
     platform: ui_core::feed::PlatformBlocks,
-    blocked: Vec<BlockedAuthor>,
+    blocked: LocalBlocks,
     sort: Sort,
     opening: Option<CommentAnchor>,
     selected: Option<Id>,
@@ -481,10 +482,9 @@ impl CommentsView {
             return None;
         }
         let rows = self.displayed_feed();
-        let anchor = self.history_anchor.or_else(|| {
-            self.feed_layout
-                .history_anchor(&rows, self.scroll.active().target.bounds())
-        });
+        let anchor = self
+            .history_anchor
+            .or_else(|| self.feed_layout.history_anchor(self.scroll.active().target.bounds()));
         let index = anchor.and_then(|(id, _)| rows.iter().position(|row| row.id == id));
         let range = history_comment_range(rows.len(), index);
         let truncated = self.history_truncated || range.start > 0 || range.end < rows.len();
@@ -523,6 +523,7 @@ impl CommentsView {
         let keyboard_focus = cx.focus_handle().tab_stop(true);
         let mut view = Self {
             shortcut_hints: Default::default(),
+            shortcuts_version: 0,
             keyboard: KeyboardList::new(&keyboard_focus, window, cx),
             feed_layout: feed::FeedLayout::default(),
             keyboard_focus,
@@ -536,13 +537,19 @@ impl CommentsView {
             section_heading: None,
             seek_timestamp: None,
             reader: Reader::selected(&application(cx)),
-            _platform_events: cx.observe_global::<ui_core::feed::PlatformBlocks>(|view, cx| {
-                view.platform = ui_core::feed::PlatformBlocks::current(cx);
-                view.invalidate_visibility();
-                cx.notify();
-            }),
+            _block_events: [
+                cx.observe_global::<ui_core::feed::PlatformBlocks>(|view, cx| {
+                    view.platform = ui_core::feed::PlatformBlocks::current(cx);
+                    view.invalidate_visibility();
+                    cx.notify();
+                }),
+                cx.observe_global::<LocalBlocks>(|view, cx| {
+                    view.sync_blocked(cx);
+                    cx.notify();
+                }),
+            ],
             platform: ui_core::feed::PlatformBlocks::current(cx),
-            blocked: Vec::new(),
+            blocked: LocalBlocks::current(cx),
             sort: Sort::Hot,
             opening: anchor,
             selected: None,
@@ -572,7 +579,9 @@ impl CommentsView {
             prefs: CommentPrefs::default(),
             interactions: InteractionPrefs::default(),
         };
-        view.load_blocked(cx);
+        if let Some(error) = view.blocked.error() {
+            view.notice = Some(format!("无法读取本地黑名单。{error}"));
+        }
         if let Some(history) = history {
             if view.uid() == history.reader && view.subject() == Some(history.subject) {
                 view.sort = history.sort;
@@ -618,6 +627,7 @@ impl CommentsView {
             || self.prefs != *prefs
             || self.interactions != interactions
         {
+            let visual_changed = self.width != width || self.palette != palette || self.prefs != *prefs;
             self.width = width;
             self.palette = palette;
             if self.prefs != *prefs {
@@ -625,6 +635,9 @@ impl CommentsView {
                 self.prefs = prefs.clone();
             }
             self.interactions = interactions;
+            if visual_changed {
+                self.feed_layout.notify_mounted(cx);
+            }
             cx.notify();
         }
     }
@@ -646,6 +659,7 @@ impl CommentsView {
             self.scroll.presentation = presentation;
             self.scroll.page_frame = None;
             self.scroll.frame = None;
+            self.feed_layout.notify_mounted(cx);
             cx.notify();
         }
     }
@@ -660,7 +674,7 @@ impl CommentsView {
     }
 
     pub fn activate(&mut self, cx: &mut Context<Self>) {
-        self.load_blocked(cx);
+        self.sync_blocked(cx);
         let pending = std::mem::take(&mut self.history_pending);
         if !self.sync_reader(cx) && pending && self.page.page().is_none() {
             self.start(cx);
@@ -743,6 +757,7 @@ impl CommentsView {
             self.sent = Sent::default();
             self.panel = Panel::Comments;
             self.page = PageState::Idle;
+            self.feed_layout.reset();
             self.history_anchor = None;
             self.history_truncated = false;
             self.clear_selection();
@@ -879,7 +894,7 @@ impl CommentsView {
                     }
                     (Ok(page), _) => {
                         view.history_truncated = false;
-                        view.feed_layout = feed::FeedLayout::default();
+                        view.feed_layout.reset();
                         view.page = PageState::Ready { page, append: AppendState::Automatic };
                         view.keyboard.request_reveal();
                     }
@@ -908,6 +923,7 @@ impl CommentsView {
                                 && !page.items.iter().any(|item| item.id == id)
                             {
                                 page.items.insert(0, row);
+                                view.feed_layout.invalidate_entries();
                             }
                             view.select(id);
                         }
@@ -920,6 +936,7 @@ impl CommentsView {
                 if roots.is_some_and(|previous| previous != view.sent.index.roots()) {
                     view.load_sent(cx);
                 }
+                view.feed_layout.notify_mounted(cx);
                 cx.notify();
             });
         });
@@ -941,6 +958,7 @@ impl CommentsView {
                 };
             }
         }
+        self.feed_layout.notify_mounted(cx);
         cx.notify();
     }
 
@@ -975,7 +993,11 @@ impl CommentsView {
             self.close_panel(window, cx);
             return;
         }
-        self.thread_buttons.opener = Some(root);
+        if let Some(previous) = self.thread_buttons.opener.replace(root)
+            && previous != root
+        {
+            self.feed_layout.mark_row_changed(previous, cx);
+        }
         let offset = self.scroll.active().target.position();
         let target = self.sent.reply_target(root);
         let reveal_panel = target.is_none();
@@ -1103,30 +1125,23 @@ impl CommentsView {
         }
     }
 
-    fn load_blocked(&mut self, cx: &Context<Self>) {
-        match cx
-            .global::<LocalHistory>()
-            .store()
-            .and_then(|store| store.blocked_authors().map_err(|error| error.to_string()))
-        {
-            Ok(blocked) => {
-                self.blocked = blocked;
-                self.invalidate_visibility();
-            }
-            Err(error) => self.notice = Some(format!("无法读取本地黑名单。{error}")),
+    fn sync_blocked(&mut self, cx: &Context<Self>) {
+        let blocked = LocalBlocks::current(cx);
+        if let Some(error) = blocked.error() {
+            self.notice = Some(format!("无法读取本地黑名单。{error}"));
+        } else if self.blocked != blocked {
+            self.blocked = blocked;
+            self.invalidate_visibility();
         }
     }
 
     fn block_user(&mut self, uid: Id, name: &str, cx: &mut Context<Self>) -> bool {
         self.notice = None;
-        let result = cx
-            .global::<LocalHistory>()
-            .store()
-            .and_then(|store| store.block_author(uid, name).map_err(|error| error.to_string()));
+        let result = LocalBlocks::block(uid, name, cx);
         let saved = result.is_ok();
         match result {
             Ok(()) => {
-                self.load_blocked(cx);
+                self.sync_blocked(cx);
                 self.clear_selection();
             }
             Err(error) => self.notice = Some(format!("无法保存屏蔽设置。{error}")),
@@ -1143,9 +1158,8 @@ impl CommentsView {
             .then(|| self.content())
             .flatten()
             .map(|content| content.description.as_str());
-        self.prefs.allows(row, description, |id| {
-            self.platform.contains(id) || self.blocked.iter().any(|blocked| blocked.uid == id)
-        })
+        self.prefs
+            .allows(row, description, |id| self.platform.contains(id) || self.blocked.contains(id))
     }
 
     fn check_visibility(&mut self, anchor: CommentAnchor, automatic: bool, cx: &mut Context<Self>) {
@@ -1157,7 +1171,12 @@ impl CommentsView {
             return;
         };
         let api = self.api.clone();
+        let previous_notice = self.row_notice.as_ref().map(|(target, _)| *target);
         self.row_notice = Some((id, "正在检查评论在游客模式下是否可见…".into()));
+        if let Some(previous) = previous_notice {
+            self.feed_layout.mark_row_changed(previous, cx);
+        }
+        self.feed_layout.mark_row_changed(id, cx);
         let task = cx.spawn(async move |view, cx| {
             let check = if automatic {
                 cx.background_executor().timer(VisibilityCheck::DELAY).await;
@@ -1173,6 +1192,7 @@ impl CommentsView {
                     .await;
             let _ = view.update(cx, |view, cx| {
                 view.checks.retain(|(pending, _)| *pending != id);
+                let previous_notice = view.row_notice.as_ref().map(|(target, _)| *target);
                 view.row_notice = Some((
                     id,
                     match result {
@@ -1183,6 +1203,10 @@ impl CommentsView {
                         Err(error) => format!("无法检查评论 {id}。{error}"),
                     },
                 ));
+                if let Some(previous) = previous_notice {
+                    view.feed_layout.mark_row_changed(previous, cx);
+                }
+                view.feed_layout.mark_row_changed(id, cx);
                 cx.notify();
             });
         });
@@ -1207,7 +1231,10 @@ impl CommentsView {
     fn action(&mut self, id: Id, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let Some(account) = self.writer(cx) else {
             if let Some(message) = self.notice.take() {
-                self.row_notice = Some((id, message));
+                if let Some((previous, _)) = self.row_notice.replace((id, message)) {
+                    self.feed_layout.mark_row_changed(previous, cx);
+                }
+                self.feed_layout.mark_row_changed(id, cx);
             }
             return;
         };
@@ -1215,7 +1242,9 @@ impl CommentsView {
             return;
         };
         let api = self.api.clone();
-        self.row_notice = None;
+        if let Some((previous, _)) = self.row_notice.take() {
+            self.feed_layout.mark_row_changed(previous, cx);
+        }
         let uid = self.uid();
         self.work = Some(cx.spawn_in(window, async move |view, cx| {
             let (action, result) = cx
@@ -1227,17 +1256,24 @@ impl CommentsView {
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.work.take();
+                view.feed_layout.notify_mounted(cx);
                 match result {
                     Ok(()) if view.uid() == uid => view.apply_action(subject, id, action, window, cx),
                     Ok(()) => {}
                     Err(error) if matches!(action, Action::Report { .. }) => {
                         view.notice = Some(error.to_string());
                     }
-                    Err(error) => view.row_notice = Some((id, error.to_string())),
+                    Err(error) => {
+                        if let Some((previous, _)) = view.row_notice.replace((id, error.to_string())) {
+                            view.feed_layout.mark_row_changed(previous, cx);
+                        }
+                        view.feed_layout.mark_row_changed(id, cx);
+                    }
                 }
                 cx.notify();
             });
         }));
+        self.feed_layout.notify_mounted(cx);
         cx.notify();
     }
 
@@ -1251,7 +1287,7 @@ impl CommentsView {
     ) {
         match action {
             Action::Vote { next, .. } => {
-                self.edit_comment(id, |row| {
+                self.edit_comment(id, cx, |row| {
                     row.likes = match (row.vote, next) {
                         (Vote::Like, Vote::Like) => row.likes,
                         (Vote::Like, _) => row.likes.saturating_sub(1),
@@ -1274,6 +1310,8 @@ impl CommentsView {
                     removed = removed.max(rows.remove(index).reply_count.saturating_add(1));
                 }
                 self.sent.remove(id);
+                self.feed_layout.invalidate_entries();
+                self.feed_layout.notify_mounted(cx);
                 let mut parent = None;
                 if let Panel::Thread(thread) = &mut self.panel {
                     if thread.root == id {
@@ -1289,7 +1327,9 @@ impl CommentsView {
                     }
                 }
                 if let Some(root) = parent {
-                    self.edit_comment(root, |row| row.reply_count = row.reply_count.saturating_sub(1));
+                    self.edit_comment(root, cx, |row| {
+                        row.reply_count = row.reply_count.saturating_sub(1)
+                    });
                 }
                 self.change_comment_count(subject, CommentCountChange::Removed(removed), cx);
                 if matches!(self.page, PageState::Idle) && matches!(self.panel, Panel::Comments) {
@@ -1297,18 +1337,22 @@ impl CommentsView {
                 }
             }
             Action::Pin(pin) => {
+                let mut cleared = Vec::new();
                 if let Some(page) = self.page.page_mut() {
-                    clear_owner_pin(&mut page.items, id, pin);
+                    clear_owner_pin(&mut page.items, id, pin, &mut cleared);
                 }
                 if let Filter::Ready(rows) = &mut self.sent.filter {
-                    clear_owner_pin(rows, id, pin);
+                    clear_owner_pin(rows, id, pin, &mut cleared);
                 }
                 if let Panel::Thread(thread) = &mut self.panel
                     && let Load::Ready(data) = &mut thread.data
                 {
-                    clear_owner_pin(std::slice::from_mut(&mut data.replies.root), id, pin);
+                    clear_owner_pin(std::slice::from_mut(&mut data.replies.root), id, pin, &mut cleared);
                 }
-                self.edit_comment(id, |row| {
+                for cleared_id in cleared {
+                    self.feed_layout.mark_row_changed(cleared_id, cx);
+                }
+                self.edit_comment(id, cx, |row| {
                     if pin {
                         row.pin = Some(Pin::Owner);
                     } else if row.pin == Some(Pin::Owner) {
@@ -1322,6 +1366,8 @@ impl CommentsView {
                         None => 2,
                     });
                 }
+                self.feed_layout.invalidate_entries();
+                self.feed_layout.notify_mounted(cx);
             }
             Action::Report { .. } => {
                 self.composers.report = None;
@@ -1346,16 +1392,18 @@ impl CommentsView {
         cx.emit(CommentCountChanged { subject, change });
     }
 
-    fn edit_comment(&mut self, id: Id, mut edit: impl FnMut(&mut Comment)) {
+    fn edit_comment(&mut self, id: Id, cx: &mut Context<Self>, mut edit: impl FnMut(&mut Comment)) {
         if let Some(page) = self.page.page_mut()
             && let Some(row) = page.items.iter_mut().find(|row| row.id == id)
         {
             edit(row);
+            self.feed_layout.mark_row_changed(id, cx);
         }
         if let Filter::Ready(rows) = &mut self.sent.filter
             && let Some(row) = rows.iter_mut().find(|row| row.id == id)
         {
             edit(row);
+            self.feed_layout.mark_row_changed(id, cx);
         }
         if let Panel::Thread(thread) = &mut self.panel
             && let Load::Ready(data) = &mut thread.data
@@ -1374,10 +1422,11 @@ impl CommentsView {
     }
 }
 
-fn clear_owner_pin(rows: &mut [Comment], id: Id, pin: bool) {
+fn clear_owner_pin(rows: &mut [Comment], id: Id, pin: bool, cleared: &mut Vec<Id>) {
     for row in rows {
         if row.pin == Some(Pin::Owner) && (pin || row.id == id) {
             row.pin = None;
+            cleared.push(row.id);
         }
     }
 }
@@ -1451,5 +1500,43 @@ mod tests {
         assert_eq!(scroll.active().target.area().offset(), page_offset);
         scroll.presentation = CommentsPresentation::PlayerSidebar;
         assert_eq!(scroll.active().target.area().offset(), sidebar_offset);
+    }
+
+    #[test]
+    fn clear_owner_pin_reports_every_unpinned_comment() {
+        let make = |n, pin| Comment {
+            id: Id::new(n).unwrap(),
+            root: None,
+            parent: None,
+            author: Default::default(),
+            message: String::new(),
+            posted_at: 0,
+            ip_location: None,
+            likes: 0,
+            vote: Vote::None,
+            reply_count: 0,
+            previews: Vec::new(),
+            pictures: Vec::new(),
+            emotes: Default::default(),
+            mentions: Default::default(),
+            links: Default::default(),
+            folded: false,
+            pin,
+            author_liked: false,
+            author_replied: false,
+            commercial: false,
+        };
+        let mut rows = vec![make(1, Some(Pin::Owner)), make(2, Some(Pin::Platform)), make(3, None)];
+        let mut cleared = Vec::new();
+        clear_owner_pin(&mut rows, Id::new(3).unwrap(), true, &mut cleared);
+        assert_eq!(cleared, [Id::new(1).unwrap()]);
+        assert_eq!(rows[0].pin, None);
+        assert_eq!(rows[1].pin, Some(Pin::Platform));
+
+        rows[2].pin = Some(Pin::Owner);
+        cleared.clear();
+        clear_owner_pin(&mut rows, Id::new(3).unwrap(), false, &mut cleared);
+        assert_eq!(cleared, [Id::new(3).unwrap()]);
+        assert_eq!(rows[2].pin, None);
     }
 }

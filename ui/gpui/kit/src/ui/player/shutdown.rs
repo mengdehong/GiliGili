@@ -1,7 +1,9 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use ui_core::time::Instant;
 
 use gpui_kit::{
-    App, Context, Div, Entity, EventEmitter, FontWeight, Window,
+    App, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, Window,
     base::input::{InputEvent, InputState},
     component::{
         Icon, Sizable,
@@ -29,6 +31,7 @@ pub struct Timer {
     palette: Palette,
     duration: Duration,
     custom: Entity<InputState>,
+    edit_trigger: FocusHandle,
     editing: bool,
     error: Option<&'static str>,
 }
@@ -58,6 +61,7 @@ pub fn init(window: &mut Window, cx: &mut App) -> Entity<Timer> {
             palette: Palette::LIGHT,
             duration: Duration::from_mins(DEFAULT_MINUTES.into()),
             custom,
+            edit_trigger: cx.focus_handle(),
             editing: false,
             error: None,
         }
@@ -136,7 +140,9 @@ impl Timer {
         Some(
             ui::player::text_button("sleep-badge", label, cx)
                 .small()
-                .icon(Icon::empty().path("iconoir/clock.svg").size(ui::rem(14.)))
+                .map(|button| {
+                    ui::icons::motion::sized(button, &ui_core::motion::glyph::SLEEP, 14., false)
+                })
                 .font_features(ui::tabular_numbers())
                 .accessibility_label(description.clone())
                 .tooltip(description)
@@ -219,13 +225,13 @@ impl Timer {
             id: "sleep-minutes".into(),
             stops: MINUTE_STOPS.to_vec(),
             selected,
-            normal: DEFAULT_MINUTES,
             palette: self.palette,
             accessibility_label: format!("倒计时 · {}", duration_label(duration)).into(),
-            tick_caption: Some(|minutes, endpoint| {
+            stop_label: |minutes| format!("{minutes} 分钟"),
+            tick_caption: |minutes, endpoint| {
                 (matches!(minutes, 5 | 15 | 30 | 45 | 60 | 90) || endpoint && minutes >= 120)
                     .then(|| minutes.to_string())
-            }),
+            },
             on_event: Box::new(cx.processor(|timer, event, _, cx| {
                 let TickSliderEvent::Change(minutes) = event;
                 if matches!(timer.state, State::Idle) {
@@ -241,29 +247,39 @@ impl Timer {
     fn setup(&self, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let field = if self.editing {
-            div().w(ui::rem(142.)).min_w_0().child(
-                Input::new(&self.custom)
-                    .small()
-                    .accessibility_id("sleep-duration")
-                    .aria_label("倒计时时长，输入分钟数或时分秒")
-                    .when(self.custom.read(cx).value().parse::<u64>().is_ok(), |input| {
-                        input.suffix(div().text_xs().text_color(rgb(palette.muted)).child("分钟"))
-                    }),
-            )
+            div()
+                .w(ui::rem(142.))
+                .min_w_0()
+                .capture_key_down(cx.listener(|timer, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        timer.editing = false;
+                        timer.error = None;
+                        timer.edit_trigger.focus(window, cx);
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    Input::new(&self.custom)
+                        .small()
+                        .accessibility_id("sleep-duration")
+                        .aria_label("倒计时时长，输入分钟数或时分秒")
+                        .when(self.custom.read(cx).value().parse::<u64>().is_ok(), |input| {
+                            input.suffix(div().text_xs().text_color(rgb(palette.muted)).child("分钟"))
+                        }),
+                )
         } else {
             div().child(
                 Button::new("sleep-edit")
                     .ghost()
                     .small()
+                    .track_focus(&self.edit_trigger)
                     .px_1()
                     .font_features(ui::tabular_numbers())
                     .label(duration_label(self.duration))
-                    .child(
-                        Icon::empty()
-                            .path("iconoir/pencil.svg")
-                            .size(ui::rem(13.))
-                            .text_color(rgb(palette.muted)),
-                    )
+                    .h(ui::rem(26.))
+                    .accessibility_label(format!("倒计时时长 · {}", duration_label(self.duration)))
                     .tooltip("自定义时长，可输入分钟数或时:分:秒")
                     .on_click(cx.listener(|timer, _, window, cx| timer.edit_duration(window, cx))),
             )
@@ -421,18 +437,24 @@ impl Render for Timer {
 
 #[test]
 fn countdown_locks_duration_until_cancelled_or_replaced_by_episode_end() {
-    use gpui_kit::{TestAppContext, TestDispatcher, component::Root};
+    use gpui_kit::{Modifiers, TestAppContext, TestDispatcher, base::test_support::find, component::Root};
 
     let mut app = TestAppContext::build(TestDispatcher::new(0), None);
     app.update(gpui_kit::init);
     let (root, cx) = app.add_window_view(|window, cx| Root::new(init(window, cx), window, cx));
+    cx.run_until_parked();
+    let at = cx.update(|window, _| {
+        let index = MINUTE_STOPS.iter().position(|&minutes| minutes == 15).unwrap();
+        find(window, &[], &("tick", index).into()).unwrap().bounds().center()
+    });
+    cx.simulate_click(at, Modifiers::default());
+    cx.run_until_parked();
     cx.update(|window, cx| {
         let timer = root.read(cx).view().clone().downcast::<Timer>().unwrap();
         let slider = timer.update(cx, |timer, cx| timer.duration_slider(cx));
         let choose = |minutes, window: &mut Window, cx: &mut App| {
             (slider.on_event)(TickSliderEvent::Change(minutes), window, cx);
         };
-        choose(15, window, cx);
         let deadline = timer.update(cx, |timer, cx| {
             assert!(matches!(timer.state, State::Idle));
             assert_eq!(timer.duration, Duration::from_mins(15));

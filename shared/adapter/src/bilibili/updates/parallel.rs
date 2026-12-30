@@ -18,12 +18,25 @@ use super::{DownloadError, DownloadOutcome, DownloadProgress, Package, Source, v
 use crate::media_http::is_identity;
 
 const WORKERS: usize = 8;
-const PART_SIZE: u64 = 2 * 1024 * 1024;
+const PART_SIZE: u64 = if cfg!(test) { 4096 } else { 2 * 1024 * 1024 };
 const ATTEMPTS: usize = 4;
 const PART_TIMEOUT: Duration = Duration::from_secs(20);
-const RACE_AFTER: Duration = Duration::from_secs(1);
-const CANCEL_INTERVAL: Duration = Duration::from_millis(100);
+const RACE_AFTER: Duration = if cfg!(test) {
+    Duration::from_millis(30)
+} else {
+    Duration::from_secs(1)
+};
+const CANCEL_INTERVAL: Duration = if cfg!(test) {
+    Duration::from_millis(10)
+} else {
+    Duration::from_millis(100)
+};
+const RETRY_BASE_MS: u64 = if cfg!(test) { 20 } else { 500 };
 const BUFFER_SIZE: usize = 64 * 1024;
+
+fn retry_wait(delay: Duration) -> Duration {
+    if cfg!(test) { delay / 10 } else { delay }
+}
 
 pub(super) struct Cache {
     dir: PathBuf,
@@ -345,8 +358,9 @@ impl Lane {
                     self.state = LaneState::Failed(format!("{source_name}：下载中断，请稍后重试。"));
                 } else {
                     let shift = u32::try_from(failures.saturating_sub(1)).unwrap_or(u32::MAX).min(16);
-                    let backoff = Duration::from_millis(500u64.saturating_mul(1u64 << shift));
-                    *ready_at = (*ready_at).max(now + backoff.max(delay.unwrap_or_default()));
+                    let backoff = Duration::from_millis(RETRY_BASE_MS.saturating_mul(1u64 << shift));
+                    let delay = delay.map(retry_wait).unwrap_or_default();
+                    *ready_at = (*ready_at).max(now + backoff.max(delay));
                 }
             }
             LaneState::Unsupported | LaneState::Failed(_) => {}

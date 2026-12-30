@@ -7,8 +7,9 @@ use gpui_kit::{
     Subscription, Window,
     base::input::{InputEvent, InputState, TextareaState},
     component::{
-        ActiveTheme, Disableable,
-        button::{Button, ButtonVariants},
+        ActiveTheme, Disableable, WindowExt,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
+        dialog::{DialogEntrance, DialogFooter},
         input::Textarea,
         menu::{DropdownMenu, PopupMenuItem},
     },
@@ -18,7 +19,8 @@ use gpui_kit::{
 
 use ui_core::{accounts::AccountChanges, services::DataWork};
 use crate::{
-    CurrentSettings, InterfaceFonts, LocalHistory, SettingsView, local_data,
+    CurrentSettings, InterfaceFonts, LocalHistory, SettingsDetail, SettingsEvent, SettingsView,
+    local_data,
     preferences::{Settings, WebDavSettings},
     network_data::NetworkPage,
     ui::{
@@ -350,16 +352,7 @@ impl SettingsView {
 
     pub(super) fn reset_rows(&self, cx: &Context<Self>) -> [Div; 2] {
         let preferences = self
-            .data_button("reset-exported-settings", "重置偏好…", cx, |view, window, cx| {
-                view.prompt_import(
-                    Some(NetworkPage::Cleanup),
-                    local_data(cx).prepare_settings_reset(),
-                    "重置偏好设置",
-                    "重置",
-                    window,
-                    cx,
-                );
-            })
+            .data_button("reset-exported-settings", "重置偏好…", cx, Self::confirm_settings_reset)
             .secondary()
             .outline();
         let everything = self
@@ -540,32 +533,42 @@ impl SettingsView {
     }
 
     fn save_backup(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
-        let directory = dirs::download_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(std::env::temp_dir);
-        let prompt = cx.prompt_for_new_path(&directory, Some(format.filename()));
-        let settings = cx.global::<CurrentSettings>().0.clone();
-        let local = local_data(cx);
-        let worker = cx.background_executor().clone();
-        self.data_task(
-            Some(NetworkPage::LocalBackup),
-            window,
-            cx,
-            async move {
-                let Some(path) = selected(prompt.await)? else {
-                    return Ok(None);
-                };
-                worker
-                    .spawn(async move {
-                        local.write_backup(format, &path, &settings)?;
-                        Ok(Some(path))
-                    })
-                    .await
-            },
-            |view, path, _, _| {
-                view.data_settings.notice = Some(format!("备份已导出到 {}", path.display()));
-            },
-        );
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (format, window);
+            self.data_settings.notice =
+                Some("Web 端不支持直接保存本地备份文件，可使用复制 JSON。".into());
+            cx.notify();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let directory = dirs::download_dir()
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(std::env::temp_dir);
+            let prompt = cx.prompt_for_new_path(&directory, Some(format.filename()));
+            let settings = cx.global::<CurrentSettings>().0.clone();
+            let local = local_data(cx);
+            let worker = cx.background_executor().clone();
+            self.data_task(
+                Some(NetworkPage::LocalBackup),
+                window,
+                cx,
+                async move {
+                    let Some(path) = selected(prompt.await)? else {
+                        return Ok(None);
+                    };
+                    worker
+                        .spawn(async move {
+                            local.write_backup(format, &path, &settings)?;
+                            Ok(Some(path))
+                        })
+                        .await
+                },
+                |view, path, _, _| {
+                    view.data_settings.notice = Some(format!("备份已导出到 {}", path.display()));
+                },
+            );
+        }
     }
 
     fn open_backup(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
@@ -625,37 +628,18 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.prompt_import(
-            self.data_settings.notice_page,
-            import,
-            "确认覆盖本地数据",
-            "覆盖",
-            window,
-            cx,
-        );
-    }
-
-    fn prompt_import(
-        &mut self,
-        page: Option<NetworkPage>,
-        import: Box<dyn PreparedImport<Settings>>,
-        title: &'static str,
-        label: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         if DataWork::busy(cx) {
             return;
         }
         let prompt = ui::confirm(
             window,
             cx,
-            title,
+            "确认覆盖本地数据",
             Some(import.confirmation().into()),
-            ui::ConfirmAction::Danger(label),
+            ui::ConfirmAction::Danger("覆盖"),
         );
         self.data_task(
-            page,
+            self.data_settings.notice_page,
             window,
             cx,
             async move { Ok((prompt.recv().await == Ok(true)).then_some(import)) },
@@ -705,6 +689,7 @@ impl SettingsView {
                     }
                 };
                 cx.global::<LocalHistory>().refresh_end_behavior();
+                ui_core::feed::LocalBlocks::reload(cx);
                 cx.set_global(DataRestored {
                     settings: settings_changed,
                     accounts: accounts_changed,
@@ -770,6 +755,23 @@ impl SettingsView {
                 Ok(None::<()>)
             },
             |_, _, _, _| {},
+        );
+    }
+
+    fn confirm_settings_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let import = local_data(cx).prepare_settings_reset();
+        let response = prompt_settings_reset(import.confirmation(), window, cx);
+        self.data_task(
+            Some(NetworkPage::Cleanup),
+            window,
+            cx,
+            async move { Ok(response.recv().await.ok().flatten()) },
+            move |view, action, window, cx| match action {
+                ResetAction::Backup => cx.emit(SettingsEvent::OpenDetail(SettingsDetail::NetworkData(
+                    NetworkPage::LocalBackup,
+                ))),
+                ResetAction::Reset => view.apply_import(import, window, cx),
+            },
         );
     }
 
@@ -868,9 +870,135 @@ pub(crate) fn selected<T, E: Display, C>(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResetAction {
+    Backup,
+    Reset,
+}
+
+fn prompt_settings_reset(
+    detail: String,
+    window: &mut Window,
+    cx: &mut App,
+) -> async_channel::Receiver<Option<ResetAction>> {
+    let (answer, response) = async_channel::bounded(1);
+    window.open_alert_dialog(cx, move |dialog, window, cx| {
+        let button = |id: &'static str, label: &'static str, action: Option<ResetAction>| {
+            let answer = answer.clone();
+            Button::new(id)
+                .label(label)
+                .h(ui::rem(28.))
+                .px(ui::rem(10.))
+                .rounded(ui::rem(5.).to_pixels(window.rem_size()))
+                .on_click(move |_, window, cx| {
+                    let _ = answer.try_send(action);
+                    window.close_dialog(cx);
+                })
+        };
+        let backup = button("reset-backup", "先导出备份", Some(ResetAction::Backup))
+            .link()
+            .px_0()
+            .mr_auto();
+        let cancel = button("confirm-cancel", "取消", None)
+            .secondary()
+            .min_w(BACKUP_BUTTON_WIDTH)
+            .bg(cx.theme().muted)
+            .border_1()
+            .border_color(cx.theme().foreground.opacity(0.1));
+        let danger = cx.theme().danger;
+        let reset = button("confirm-submit", "重置偏好", Some(ResetAction::Reset))
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .foreground(danger)
+                    .color(danger.opacity(0.15))
+                    .hover(danger.opacity(0.2))
+                    .active(danger.opacity(0.24)),
+            )
+            .min_w(BACKUP_BUTTON_WIDTH)
+            .border_1()
+            .bg(danger.opacity(0.12));
+        let dismiss = answer.clone();
+        dialog
+            .centered()
+            .entrance(DialogEntrance::Fade)
+            .width(ui::rem(352.).to_pixels(window.rem_size()))
+            .rounded(ui::rem(9.))
+            .pt(ui::rem(14.))
+            .px(ui::rem(18.))
+            .pb(ui::rem(16.))
+            .gap(ui::rem(18.))
+            .bg(cx.theme().tokens.popover)
+            .close_button(true)
+            .title("确认重置偏好？")
+            .description(detail.clone())
+            .line_height(ui::rem(20.))
+            .on_ok(|_, _, _| false)
+            .on_close(move |_, _, _| {
+                let _ = dismiss.try_send(None);
+            })
+            .footer(
+                DialogFooter::new()
+                    .gap(ui::rem(8.))
+                    .child(backup)
+                    .child(cancel)
+                    .child(reset),
+            )
+    });
+    response
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_prompt_aligns_actions_and_requires_an_explicit_reset() {
+        use gpui_kit::{
+            Modifiers, TestAppContext, TestDispatcher, base::test_support::find, component::Root,
+        };
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full()
+            }
+        }
+        for (target, expected) in [
+            (None, None),
+            (Some(0usize), Some(ResetAction::Backup)),
+            (Some(1), None),
+            (Some(2), Some(ResetAction::Reset)),
+        ] {
+            let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+            app.update(|cx| {
+                gpui_kit::init(cx);
+                cx.set_reduce_motion(true);
+            });
+            let (_, cx) = app.add_window_view(|window, cx| {
+                let host = cx.new(|_| Host);
+                Root::new(host, window, cx)
+            });
+            let answer = cx.update(|window, cx| {
+                prompt_settings_reset("保留登录信息与离线缓存。".into(), window, cx)
+            });
+            cx.run_until_parked();
+            let buttons = cx.update(|window, _| {
+                ["reset-backup", "confirm-cancel", "confirm-submit"]
+                    .map(|id| find(window, &[], &id.into()).unwrap().bounds())
+            });
+            assert_eq!(buttons[0].top(), buttons[1].top());
+            assert_eq!(buttons[1].top(), buttons[2].top());
+            assert_eq!(buttons[1].size, buttons[2].size);
+            assert!(buttons[0].right() < buttons[1].left() && buttons[1].right() < buttons[2].left());
+            assert!(answer.is_empty());
+            if let Some(index) = target {
+                cx.simulate_click(buttons[index].center(), Modifiers::default());
+            } else {
+                cx.simulate_keystrokes("escape");
+            }
+            cx.run_until_parked();
+            assert_eq!(answer.try_recv(), Ok(expected));
+        }
+    }
 
     #[cfg(debug_assertions)]
     #[test]
@@ -920,7 +1048,7 @@ mod tests {
         webdav.prefs.username = "private-user".into();
         webdav.prefs.password = "private-password".into();
         assert_eq!(webdav_status(&webdav, false, None), "已配置 · 未备份");
-        webdav.last_backup_at = Some(Utc::now());
+        webdav.last_backup_at = chrono::DateTime::from_timestamp(1_735_689_600, 0);
         assert_eq!(webdav_status(&webdav, false, None), last_backup(&webdav));
         assert_eq!(webdav_status(&webdav, true, None), "有未保存的更改");
         let failure = WebDavFeedback::Failed("private error details".into());

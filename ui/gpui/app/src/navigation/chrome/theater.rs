@@ -315,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn toolbar_title_is_centered_with_or_without_window_controls() {
+    fn toolbar_title_span_centers_with_room_and_omits_without_room() {
         for (viewport, start, end) in
             [(800., 0., 0.), (800., 80., 0.), (800., 12., 102.), (365., 80., 0.)]
         {
@@ -324,10 +324,6 @@ mod tests {
             assert_eq!(start + x + w / 2., viewport / 2.);
             assert!(w > 0. && x >= 80. && start + x + w <= viewport - end - 80.);
         }
-    }
-
-    #[test]
-    fn title_stays_in_the_page_without_room_to_draw() {
         assert_eq!(title_span(100., 50., 100.), None);
         assert_eq!(title_span(30., 35., 45.), None);
         assert!(title_span(100., 50., 150.).is_some());

@@ -1,31 +1,34 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
-    cell::{Cell, RefCell},
     fs,
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::Path,
+};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+use ui_core::time::FrameInstant as Instant;
 
 use gpui_kit::{
     AnyWindowHandle, App, BackgroundExecutor, Context, Div, Entity, EntityId, ObjectFit, Pixels,
-    RenderImage, Size, Subscription, Task, Window,
-    base::ElementExt,
-    canvas,
-    component::{WindowExt, button::Button, notification::Notification},
-    div, img,
-    prelude::*,
-    px, size,
+    RenderImage, Size, Subscription, Task, Window, base::ElementExt, canvas, div, img, prelude::*, px,
+    size,
 };
 use media_core::playback::{DisplayTiming, PictureFit, StartupStage, StartupTrace, VideoCommand};
-use media_output::{BgraImage, Command, Frame, OutputGate, Player, SharedFrame};
+use media_output::{BgraImage, Command, Frame, FrameRelease, OutputGate, Player, SharedFrame};
 use smallvec::smallvec;
+#[cfg(not(target_arch = "wasm32"))]
+use ui_core::export::{
+    ScreenshotContext, ScreenshotFormat, format_month_folder, render_screenshot_stem,
+    unique_path_candidate,
+};
 use ui_core::{
-    export::{
-        ScreenshotContext, ScreenshotFormat, ScreenshotKind, ScreenshotPrefs, format_month_folder,
-        render_screenshot_stem, unique_path_candidate,
-    },
+    export::{ScreenshotKind, ScreenshotPrefs},
     playback::FrameOutput,
 };
 
@@ -36,17 +39,23 @@ use crate::ui::export;
 pub struct RenderedFrame {
     pub image: Arc<RenderImage>,
     shared: Option<SharedFrame>,
+    _release: Option<FrameRelease>,
 }
 
 impl RenderedFrame {
     fn new(frame: Frame) -> Self {
-        let (image, shared) = match frame {
+        let (image, shared, release) = match frame {
             Frame::Pixels(pixels) => {
-                (RenderImage::new(smallvec![image::Frame::new(pixels.into_bgra())]), None)
+                (RenderImage::new(smallvec![image::Frame::new(pixels.into_bgra())]), None, None)
             }
-            Frame::Shared(frame) => (RenderImage::from_video_frame(frame.clone()), Some(frame)),
+            #[cfg(not(target_arch = "wasm32"))]
+            Frame::Shared(frame, release) => {
+                (RenderImage::from_video_frame(frame.clone()), Some(frame), release)
+            }
+            #[cfg(target_arch = "wasm32")]
+            Frame::Shared(frame, _) => match frame {},
         };
-        Self { image: Arc::new(image), shared }
+        Self { image: Arc::new(image), shared, _release: release }
     }
 
     fn atlas_image(self) -> Option<Arc<RenderImage>> {
@@ -268,8 +277,12 @@ impl VideoFrame {
             forced_visible: forced,
             _observers: [observer, visibility],
         }));
+        #[cfg(not(target_arch = "wasm32"))]
+        let sample = window.frame_time();
+        #[cfg(target_arch = "wasm32")]
+        let sample = ui_core::time::now();
         player.send(Command::Video(VideoCommand::SetDisplay(
-            interval.map(|interval| DisplayTiming { interval, sample: window.frame_time() }),
+            interval.map(|interval| DisplayTiming { interval, sample }),
         )));
     }
 
@@ -527,6 +540,7 @@ pub struct ScreenshotCapture {
     pub kind: ScreenshotKind,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ScreenshotCapture {
     fn as_context(&self) -> ScreenshotContext<'_> {
         ScreenshotContext {
@@ -539,21 +553,8 @@ impl ScreenshotCapture {
     }
 }
 
-struct ScreenshotSaved;
-
 pub fn notify_screenshot_saved(path: PathBuf, window: &mut Window, cx: &mut App) {
-    let message = format!("截图已保存到 {}", export::display_path(&path));
-    let directory = path.parent().map(Path::to_path_buf);
-    let mut notice = Notification::success(message).id::<ScreenshotSaved>().autohide(true);
-    if let Some(directory) = directory {
-        notice = notice.action(move |_, _, _| {
-            let directory = directory.clone();
-            Button::new("open-screenshot-dir")
-                .label("打开目录")
-                .on_click(move |_, _, cx| cx.open_with_system(&directory))
-        });
-    }
-    window.push_notification(notice, cx);
+    export::notify_saved("截图", &path, window, cx);
 }
 
 pub fn save_screenshot(
@@ -563,12 +564,21 @@ pub fn save_screenshot(
     capture: ScreenshotCapture,
     executor: &BackgroundExecutor,
 ) -> Task<Result<PathBuf, String>> {
-    prefs.normalize();
-    let image = frame.capture(player);
-    let now = chrono::Local::now().naive_local();
-    executor.spawn(async move { write_screenshot(image.await?, &prefs, &capture, now) })
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (frame, player, &mut prefs, capture, executor);
+        Task::ready(Err("Web 端暂不支持直接保存本地截图文件。".into()))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        prefs.normalize();
+        let image = frame.capture(player);
+        let now = chrono::Local::now().naive_local();
+        executor.spawn(async move { write_screenshot(image.await?, &prefs, &capture, now) })
+    }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn write_screenshot(
     image: BgraImage,
     prefs: &ScreenshotPrefs,
@@ -579,6 +589,7 @@ fn write_screenshot(
     write_screenshot_in(&root, image, prefs, capture, now)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn write_screenshot_in(
     root: &Path,
     image: BgraImage,
@@ -608,6 +619,7 @@ fn write_screenshot_in(
     Err("无法生成不重复的截图文件名。".into())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn bgra_to_rgb(bgra: &[u8]) -> Vec<u8> {
     let (chunks, _) = bgra.as_chunks::<4>();
     let mut rgb = Vec::with_capacity(chunks.len() * 3);
@@ -617,6 +629,7 @@ fn bgra_to_rgb(bgra: &[u8]) -> Vec<u8> {
     rgb
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn encode_screenshot(
     image: BgraImage,
     format: ScreenshotFormat,
@@ -653,22 +666,27 @@ fn encode_screenshot(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct PictureGuard(libwebp_sys::WebPPicture);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for PictureGuard {
     fn drop(&mut self) {
         unsafe { libwebp_sys::WebPPictureFree(&mut self.0) };
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct WriterGuard(libwebp_sys::WebPMemoryWriter);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for WriterGuard {
     fn drop(&mut self) {
         unsafe { libwebp_sys::WebPMemoryWriterClear(&mut self.0) };
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn encode_webp(bgra: &image::RgbaImage, quality: u8, writer: &mut fs::File) -> Result<(), String> {
     use libwebp_sys::{
         WebPConfig, WebPEncode, WebPMemoryWrite, WebPMemoryWriter, WebPMemoryWriterInit, WebPPicture,
@@ -846,6 +864,27 @@ mod tests {
             player.intervals.take(),
             [Some(Duration::from_secs(1) / 60), Some(interval), None]
         );
+    }
+
+    #[test]
+    fn screenshot_notice_with_directory_action_expires() {
+        use gpui_kit::{
+            Empty,
+            component::{Root, WindowExt},
+        };
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|window, cx| {
+            crate::ui::theme::apply(&Default::default(), window, "System", cx);
+            Root::new(cx.new(|_| Empty), window, cx)
+        });
+        cx.update(|window, cx| {
+            notify_screenshot_saved("Pictures/frame.png".into(), window, cx);
+            assert_eq!(window.notifications(cx).len(), 1);
+        });
+        cx.dispatcher.advance_clock(Duration::from_secs(3));
+        cx.update(|window, cx| assert!(window.notifications(cx).is_empty()));
     }
 
     #[test]

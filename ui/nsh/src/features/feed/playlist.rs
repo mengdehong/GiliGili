@@ -4,10 +4,28 @@ use crate::{
     picker::{Choice, Picker},
     tokens,
 };
-use mobile_client::playlist::{Entries, Start};
+use nsh_client::playlist::{Entries, Start};
 
 impl Browser {
-    pub(super) fn feed_queue(self, index: usize) -> Option<mobile_client::playlist::Queue> {
+    pub(super) fn phone_collection(self) -> bool {
+        self.shell.family == UiFamily::Phone
+            && self.route.with_untracked(|route| {
+                (chart(route) && !route.portrait())
+                    || matches!(
+                        route,
+                        Browse::Library(nsh_client::library::Query::Collection(_), _)
+                    )
+            })
+    }
+
+    pub(super) fn feed_queue(self, index: usize) -> Option<nsh_client::playlist::Queue> {
+        if self.phone_collection() {
+            let next = self.rows.with(|rows| match rows.tail.cursor() {
+                Some(Cursor::Library(cursor)) => Some(cursor.clone()),
+                _ => None,
+            });
+            return self.playlist_entries(Some(index)).collection(next);
+        }
         if !self.shell.policy_untracked().is_tablet()
             || !self.route.with_untracked(|route| {
                 matches!(
@@ -101,7 +119,7 @@ pub(super) fn page(b: Browser, anchor: Option<usize>) -> View {
         Start::Shuffle,
         Choice::new("随机连播", "当前条目之后打乱", false).icon(icons::SHUFFLE),
     ));
-    if b.shell.online_audio {
+    if b.shell.caps.online_audio {
         options.push((
             Start::Audio,
             Choice::new("听视频", "从第一条开始", false).icon(icons::HEADSET),

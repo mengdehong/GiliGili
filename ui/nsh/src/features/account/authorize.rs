@@ -2,11 +2,8 @@ use std::num::NonZeroU64;
 
 use crate::picker::{Choice, Picker};
 use app_core::accounts::Purpose;
-use mobile_client::account::{self, AuthorizeError, AuthorizeScene, AuthorizeTarget};
-use nsh_core::{
-    element::{clipboard_image, clipboard_text, host_call_with},
-    host_channel::HostCallOptions,
-};
+use nsh_client::account::{self, AuthorizeError, AuthorizeScene, AuthorizeTarget};
+use nsh_core::element::{clipboard_image, clipboard_text};
 use ui_model::device_login;
 use ui_nsh_widgets::{
     controls::{ButtonVariant, button, check_button},
@@ -51,8 +48,6 @@ pub(super) struct Authorize {
     pub(super) picking: Signal<bool>,
     picker: Picker,
     feedback: Option<Signal<String>>,
-    avatar: Signal<Option<String>>,
-    profile: Task,
     work: Task,
 }
 
@@ -67,8 +62,6 @@ impl Authorize {
             picking: signal(false),
             picker: Picker::for_shell(shell),
             feedback,
-            avatar: signal(None),
-            profile: Task::new(),
             work: Task::new(),
         }
     }
@@ -84,8 +77,6 @@ impl Authorize {
         self.env_index.set(None);
         self.error.set(String::new());
         self.picking.set(false);
-        self.profile.cancel();
-        self.avatar.set(None);
     }
 }
 
@@ -98,7 +89,7 @@ fn action_slot(button: View) -> View {
 
 impl AccountPage {
     pub(super) fn can_authorize_device(self) -> bool {
-        !self.shell.tv && (self.shell.qr_scan || self.shell.clipboard)
+        !self.shell.tv && (self.shell.caps.qr_scan || self.shell.caps.clipboard)
     }
 
     fn default_authorize_account(self) -> Option<NonZeroU64> {
@@ -128,7 +119,7 @@ impl AccountPage {
         self.select_authorizer(default_mid);
         self.message.set(String::new());
         self.mode.set(AccountMode::Authorize);
-        if self.shell.qr_scan {
+        if self.shell.caps.qr_scan {
             self.scan_device_qr();
         }
     }
@@ -166,23 +157,19 @@ impl AccountPage {
     }
 
     fn scan_device_qr(self) {
-        if !self.shell.qr_scan {
+        if !self.shell.caps.qr_scan {
             return;
         }
         self.authorize.work.cancel();
         self.authorize.error.set(String::new());
         self.authorize.stage.set(AuthorizeStage::Scanning);
         self.authorize.work.start(async move {
-            let result = host_call_with(
-                "giligili.scanQr",
-                Value::Null,
-                HostCallOptions::default().timeout(Duration::ZERO),
-            )
-            .await;
+            let result = crate::host::call_unbounded(crate::host::SCAN_QR, Value::Null).await;
             match result {
                 Ok(Value::String(raw)) => self.accept_scanned_text(&raw),
                 Ok(Value::Object(action))
-                    if action.get("paste") == Some(&Value::Bool(true)) && self.shell.clipboard =>
+                    if action.get("paste") == Some(&Value::Bool(true))
+                        && self.shell.caps.clipboard =>
                 {
                     self.paste_device_qr()
                 }
@@ -196,7 +183,7 @@ impl AccountPage {
     }
 
     fn paste_device_qr(self) {
-        if !self.shell.clipboard {
+        if !self.shell.caps.clipboard {
             return;
         }
         let client = self.shell.client.get();
@@ -211,7 +198,7 @@ impl AccountPage {
             if let Some(image) = clipboard_image().await {
                 let url = image.url.to_string();
                 let decoded = client
-                    .read(Priority::Interactive, move |_| {
+                    .read_local(move |_| {
                         Ok(nsh_core::image::decode_data_uri(&url)
                             .ok()
                             .and_then(|(_, bytes)| account::decode_qr_image_bytes(&bytes)))
@@ -274,14 +261,7 @@ impl AccountPage {
     fn select_authorizer(self, mid: NonZeroU64) {
         let auth = self.authorize;
         auth.selected_account.set(Some(mid));
-        auth.avatar.set(None);
         auth.error.set(String::new());
-        self.shell.load(
-            auth.profile,
-            Priority::Background,
-            move |app| app.account_summary(mid).map(|profile| profile.avatar),
-            move |result| auth.avatar.set(result.ok().flatten()),
-        );
     }
 
     fn open_authorize_picker(self) {
@@ -526,9 +506,7 @@ impl AccountPage {
             .w_full()
             .items_center()
             .gap(px(tokens::space::XS))
-            .child(dynamic(move || {
-                crate::kit::media::avatar(auth.avatar.get().as_deref(), 48.).into_element()
-            }))
+            .child(mid.map(|mid| self.avatar(mid, 48.)))
             .child(
                 view()
                     .max_w(Percentage(1.))
@@ -565,12 +543,12 @@ impl AccountPage {
 
     fn authorize_inputs(self) -> View {
         let ctx = self.shell.ui_ctx;
-        let can_scan = self.shell.qr_scan;
+        let can_scan = self.shell.caps.qr_scan;
         view()
             .w_full()
             .flex_row()
             .gap(px(tokens::space::SM))
-            .children(self.shell.clipboard.then(|| {
+            .children(self.shell.caps.clipboard.then(|| {
                 button(
                     ctx,
                     None,
@@ -711,9 +689,8 @@ impl AccountPage {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{directory, start};
     use super::*;
-    use app_core::accounts::{Account, LoginMethod};
-    use serde_json::json;
 
     #[component]
     fn Authorization() -> impl IntoElement {
@@ -726,29 +703,10 @@ mod tests {
     }
 
     fn test_page(shell: Shell, confirm: bool) -> View {
-        let page = account_page(
-            shell,
-            None,
-            None,
-            Entry::Directory,
-            None,
-            stored(Rc::new(|| {})),
-        );
-        let first = NonZeroU64::MIN;
-        let second = NonZeroU64::new(2).unwrap();
-        page.snapshot.replace(Some(AccountSnapshot {
-            accounts: [("主账号", first), ("另一个账号", second)]
-                .map(|(name, mid)| Account {
-                    mid,
-                    name: name.into(),
-                    method: LoginMethod::App,
-                })
-                .to_vec(),
-            selected: Purpose::ALL.map(|purpose| (purpose, Identity::Saved(first))),
-        }));
+        let page = directory(shell);
         if confirm {
             page.mode.set(AccountMode::Authorize);
-            page.authorize.selected_account.set(Some(first));
+            page.authorize.selected_account.set(Some(NonZeroU64::MIN));
             page.authorize
                 .stage
                 .set(AuthorizeStage::Ready(AuthorizeScene {
@@ -777,44 +735,10 @@ mod tests {
         ))
     }
 
-    fn start(dir: &std::path::Path, confirm: bool) -> Result<nsh_testing::Headless, String> {
-        let root = if confirm {
-            nsh_testing::windowed_root::<Confirmation>()
-        } else {
-            nsh_testing::windowed_root::<Authorization>()
-        };
-        let root = root.capabilities_json(
-            r#"{"clipboard":true,"host":["giligili.environment","giligili.getEnvironment","giligili.codecs","giligili.scanQr"]}"#,
-        );
-        let mut cfg = nsh_engine::EngineConfig::new(root);
-        cfg.clipboard = Some(std::sync::Arc::new(
-            nsh_core::clipboard::MemoryClipboard::new(None),
-        ));
-        cfg.environment.os = nsh_core::platform::Os::Android;
-        cfg.viewport = Size {
-            width: px(320.),
-            height: px(600.),
-        };
-        cfg.support_dir = Some(dir.join("runtime"));
-        cfg.data_dir = Some(dir.join("state"));
-        cfg.host.send("giligili.environment", json!({
-            "tv": false, "smallest_width_dp": 320, "secure_storage": false, "clipboard": true, "qr_scan": true,
-            "files": crate::fixture_storage().join("files"), "cache": crate::fixture_storage().join("cache")
-        }))?;
-        cfg.host
-            .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
-        cfg.host.handle("giligili.scanQr", |call| {
-            call.resolve(json!({"paste": true}))
-        });
-        let mut ui = nsh_testing::Headless::start(cfg).map_err(|e| e.to_string())?;
-        ui.first_render()?;
-        Ok(ui)
-    }
-
     #[test]
     fn confirmation_is_centered_and_actions_stay_visible() -> Result<(), String> {
-        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let mut ui = start(dir.path(), true)?;
+        let dir = crate::fixture_root();
+        let mut ui = start::<Confirmation>(&dir)?;
         ui.wait_for("id:authorize-confirm")?;
         assert!(ui.shows("确认登录"));
         assert!(ui.shows("仍允许登录"));
@@ -849,8 +773,8 @@ mod tests {
 
     #[test]
     fn scanner_paste_can_retry_and_switch_accounts_on_a_narrow_phone() -> Result<(), String> {
-        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let mut ui = start(dir.path(), false)?;
+        let dir = crate::fixture_root();
+        let mut ui = start::<Authorization>(&dir)?;
         ui.wait_for("text:请先复制登录二维码或链接")?;
         ui.press("id:authorize-account")?;
         ui.wait_for("text:切换账号")?;

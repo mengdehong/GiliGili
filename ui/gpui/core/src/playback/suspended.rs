@@ -1,7 +1,6 @@
-use std::{
-    any::Any,
-    time::{Duration, Instant},
-};
+use std::{any::Any, time::Duration};
+
+use crate::time::FrameInstant as Instant;
 
 use app_core::accounts::Purpose;
 use gpui_kit::{App, EntityId, Global, Task, WindowId};
@@ -9,7 +8,7 @@ use gpui_kit::{App, EntityId, Global, Task, WindowId};
 use crate::services::{CachePolicy, ReclaimCaches};
 use crate::{accounts::AccountChanges, incognito::Incognito, navigation::VisitKey, watch_sync};
 
-const RETENTION: Duration = Duration::from_secs(6);
+const RETENTION: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ResumeScope {
@@ -78,11 +77,10 @@ impl SuspendedPlayback {
 
     pub fn retain(key: VisitKey, visit: impl SuspendedVisit, cx: &mut App) {
         Self::release(cx);
-        let deadline = Instant::now() + RETENTION;
+        let deadline = cx.background_executor().now() + RETENTION;
         let expiry = cx.spawn(async move |cx| {
-            cx.background_executor()
-                .timer(deadline.saturating_duration_since(Instant::now()))
-                .await;
+            let executor = cx.background_executor();
+            executor.timer(deadline.saturating_duration_since(executor.now())).await;
             cx.update(|cx| {
                 Self::release_if(true, |entry| entry.key == key && entry.deadline == deadline, cx)
             });
@@ -99,8 +97,9 @@ impl SuspendedPlayback {
 
     pub fn take<T: SuspendedVisit>(key: VisitKey, cx: &mut App) -> Option<T> {
         let entry = Self::take_if(|_| true, cx)?;
+        let expired = cx.background_executor().now() >= entry.deadline;
         if entry.key == key
-            && Instant::now() < entry.deadline
+            && !expired
             && entry.scope == ResumeScope::read(cx)
             && (entry.visit.as_ref() as &dyn Any).is::<T>()
             && entry.visit.can_resume(cx)
@@ -108,8 +107,7 @@ impl SuspendedPlayback {
             let visit: Box<dyn Any> = entry.visit;
             visit.downcast::<T>().ok().map(|visit| *visit)
         } else {
-            let reclaim = Instant::now() >= entry.deadline;
-            entry.release(reclaim, cx);
+            entry.release(expired, cx);
             None
         }
     }
@@ -191,7 +189,7 @@ mod tests {
         cx.update(|_, cx| retain(key, cx));
         cx.run_until_parked();
         assert_eq!(stops.get(), 1);
-        executor.advance_clock(Duration::from_secs(5));
+        executor.advance_clock(Duration::from_secs(19));
         cx.run_until_parked();
         assert!(cx.update(|_, cx| SuspendedPlayback::has_entry(cx)));
         executor.advance_clock(Duration::from_secs(1));
@@ -213,6 +211,10 @@ mod tests {
             cx.set_global(Incognito::Off.toggled());
             assert!(SuspendedPlayback::take::<Visit>(key, cx).is_none());
             assert_eq!(stops.get(), 5);
+            retain(key, cx);
+            SuspendedPlayback::release_for_window(key.window, cx);
+            assert!(SuspendedPlayback::take::<Visit>(key, cx).is_none());
+            assert_eq!(stops.get(), 6);
         });
     }
 }

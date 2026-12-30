@@ -20,6 +20,31 @@ use crate::content_links;
 
 pub const DEFAULT_FOLD_DEPTH: u16 = 3;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FoldLimit {
+    Lines,
+    Depth,
+}
+
+impl FoldLimit {
+    pub fn choices(self, current: u16) -> impl Iterator<Item = u16> {
+        let presets = match self {
+            Self::Lines => [3, 6, 10],
+            Self::Depth => [1, 2, DEFAULT_FOLD_DEPTH],
+        };
+        let custom = (current != 0 && !presets.contains(&current)).then_some(current);
+        presets.into_iter().chain(custom).chain([0])
+    }
+
+    pub fn label(self, value: u16) -> String {
+        match (self, value) {
+            (_, 0) => "不折叠".into(),
+            (Self::Lines, n) => format!("{n} 行"),
+            (Self::Depth, n) => format!("{n} 层"),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct CommentBody<'a> {
     pub fragments: Vec<Fragment<'a>>,
@@ -756,7 +781,11 @@ pub fn reply_thread_label(count: &str, author_replied: bool, expanded: bool) -> 
 pub fn picture_badge(url: &str, size: Option<(u32, u32)>) -> Option<&'static str> {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let path = path.split('@').next().unwrap_or(path);
-    if path.len() >= 4 && path[path.len() - 4..].eq_ignore_ascii_case(".gif") {
+    if path
+        .as_bytes()
+        .last_chunk::<4>()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(b".gif"))
+    {
         return Some("GIF");
     }
     if let Some((width, height)) = size.filter(|&(w, h)| w > 0 && h > 0)
@@ -780,6 +809,7 @@ mod tests {
         assert_eq!(picture_badge("https://i0.hdslb.com/a.gif@100w.webp", None), Some("GIF"));
         assert_eq!(picture_badge("https://i0.hdslb.com/a.png", Some((100, 260))), Some("长图"));
         assert_eq!(picture_badge("https://i0.hdslb.com/a.png", Some((160, 100))), None);
+        assert_eq!(picture_badge("https://i0.hdslb.com/你好", None), None);
     }
 
     #[test]
@@ -794,5 +824,630 @@ mod tests {
         assert_eq!(unicode_math(r"$x^2$ 与 \$x$"), r"x² 与 \$x$");
         assert_eq!(unicode_math(r"$x^2$$y_2$ / $$1+2$$$z^3$"), "x²y₂ / 1+2z³");
         assert_eq!(unicode_math("$5、$10、$20"), "$5、$10、$20");
+    }
+
+    const OBJECT: char = '\u{FFFC}';
+
+    fn render_fragments<'a>(
+        fragments: &'a [Fragment<'a>],
+    ) -> (String, Vec<(&'a str, &'a InlineAction)>, bool) {
+        let mut text = String::new();
+        let mut actions = Vec::new();
+        let mut has_images = false;
+        for fragment in fragments {
+            match fragment {
+                Fragment::Text(value) => text.push_str(value),
+                Fragment::Emote(_) => {
+                    has_images = true;
+                    text.push(OBJECT);
+                }
+                Fragment::Link { label, icon, action } => {
+                    if let Some(icon) = icon {
+                        has_images = true;
+                        match icon {
+                            InlineIcon::Search => {
+                                text.push_str(label);
+                                text.push(OBJECT);
+                            }
+                            _ => {
+                                text.push(OBJECT);
+                                text.push_str(label);
+                            }
+                        }
+                    } else {
+                        text.push_str(label);
+                    }
+                    actions.push((label.as_ref(), action));
+                }
+            }
+        }
+        (text, actions, has_images)
+    }
+
+    struct Rendered {
+        text: String,
+        actions: Vec<(String, InlineAction)>,
+        has_images: bool,
+        additional_links: Vec<(String, InlineAction)>,
+    }
+
+    fn render(text: &str, supplied: &BTreeMap<String, CommentLink>, timestamps: bool) -> Rendered {
+        let emotes = BTreeMap::new();
+        let body = comment_body(text, &emotes, &BTreeMap::new(), supplied, timestamps);
+        let (text, actions, has_images) = render_fragments(&body.fragments);
+        let actions = actions
+            .into_iter()
+            .map(|(label, action)| (label.to_owned(), action.clone()))
+            .collect();
+        Rendered {
+            text,
+            actions,
+            has_images,
+            additional_links: body.additional_links,
+        }
+    }
+
+    fn link(url: &str) -> CommentLink {
+        CommentLink {
+            url: Url::parse(url).unwrap(),
+            title: None,
+            icon: None,
+            kind: CommentLinkKind::Regular,
+        }
+    }
+
+    fn emote(token: &str) -> Emote {
+        Emote {
+            token: token.into(),
+            label: "Love".into(),
+            url: "https://i0.hdslb.com/emote.png".into(),
+            size: app_core::comments::EmoteSize::Large,
+        }
+    }
+
+    #[test]
+    fn each_mention_is_clickable_and_extra_at_signs_remain_plain() {
+        let uid = NonZeroU64::new(570041658).unwrap();
+        let mentions = BTreeMap::from([("sl星宫六喰".into(), uid)]);
+        let text = "@sl星宫六喰 @sl星宫六喰 @@@@@@@@sl星宫六喰";
+        let empty = BTreeMap::new();
+        let links = BTreeMap::new();
+        let body = comment_body(text, &empty, &mentions, &links, false);
+        assert!(body.additional_links.is_empty());
+        let (rendered, actions, _) = render_fragments(&body.fragments);
+        assert_eq!(rendered, text);
+        assert_eq!(actions, [("@sl星宫六喰", &InlineAction::Mention(uid)); 3]);
+    }
+
+    #[test]
+    fn a_user_name_in_a_query_does_not_split_the_url_or_steal_the_real_mention() {
+        let uid = NonZeroU64::MIN;
+        let mentions = BTreeMap::from([("Alice".into(), uid)]);
+        let url = "https://example.org/?to=@Alice&at=1:20";
+        let text = format!("{url}，@Alice 1:20");
+        let emotes = BTreeMap::new();
+        let links = BTreeMap::new();
+        let body = comment_body(&text, &emotes, &mentions, &links, true);
+        let (_, actions, _) = render_fragments(&body.fragments);
+        assert_eq!(
+            actions,
+            [
+                (url, &InlineAction::Open(link(url).url)),
+                ("@Alice", &InlineAction::Mention(uid)),
+                ("1:20", &InlineAction::Seek(80)),
+            ]
+        );
+    }
+
+    #[test]
+    fn supplied_text_links_are_actionable_at_their_original_positions() {
+        let url = "https://example.org/event";
+        let supplied = BTreeMap::from([("活动详情".into(), link(url))]);
+        let rendered = render("点击活动详情了解更多", &supplied, false);
+        assert_eq!(rendered.actions, [("活动详情".to_owned(), InlineAction::Open(link(url).url))]);
+        assert!(rendered.additional_links.is_empty());
+    }
+
+    #[test]
+    fn visible_external_address_is_the_actual_destination() {
+        let url = "https://example.org/a";
+        let supplied = BTreeMap::from([(url.into(), link("https://example.org/b"))]);
+        let rendered = render(url, &supplied, false);
+        assert_eq!(
+            rendered.actions.first(),
+            Some(&(url.to_owned(), InlineAction::Open(link(url).url)))
+        );
+    }
+
+    #[test]
+    fn adjacent_emotes_are_not_part_of_an_external_url() {
+        let token = "[Mygo表情包_Love]";
+        let url = "https://game.bilibili.com/bdon/xmascamp1209/";
+        let text = format!("更多活动详情查看：{url}{token}{token}");
+        let emotes = BTreeMap::from([(token.to_owned(), emote(token))]);
+        let links = BTreeMap::new();
+        let body = comment_body(&text, &emotes, &BTreeMap::new(), &links, true);
+        assert!(body.additional_links.is_empty());
+        let (rendered, actions, has_images) = render_fragments(&body.fragments);
+        assert_eq!(rendered, format!("更多活动详情查看：{OBJECT}{url}{OBJECT}{OBJECT}"));
+        assert_eq!(actions, [(url, &InlineAction::Open(link(url).url))]);
+        assert!(has_images);
+    }
+
+    #[test]
+    fn words_and_timestamps_skip_mentions_emotes_and_link_destinations() {
+        let uid = NonZeroU64::MIN;
+        let mentions = BTreeMap::from([("Love".into(), uid)]);
+        let emotes = BTreeMap::from([("[Love]".into(), emote("[Love]"))]);
+        let search = "https://search.bilibili.com/all?keyword=Love";
+        let links = BTreeMap::from([(
+            "Love".into(),
+            CommentLink {
+                kind: CommentLinkKind::WordSearch { match_once: true },
+                ..link(search)
+            },
+        )]);
+        let text = "@Love[Love] https://example.org/Love[Love]Love 1:23[Love]Love";
+        let body = comment_body(text, &emotes, &mentions, &links, true);
+        assert!(body.additional_links.is_empty());
+        let (_, actions, _) = render_fragments(&body.fragments);
+        assert_eq!(
+            actions,
+            [
+                ("@Love", &InlineAction::Mention(uid)),
+                (
+                    "https://example.org/Love",
+                    &InlineAction::Open(link("https://example.org/Love").url)
+                ),
+                ("Love", &InlineAction::Open(link(search).url)),
+                ("1:23", &InlineAction::Seek(83))
+            ]
+        );
+    }
+
+    #[test]
+    fn word_search_keeps_the_original_text_and_respects_match_once() {
+        let url = "https://search.bilibili.com/all?keyword=Rust+GPUI";
+        for match_once in [true, false] {
+            let supplied = BTreeMap::from([(
+                "关键词".into(),
+                CommentLink {
+                    kind: CommentLinkKind::WordSearch { match_once },
+                    title: Some("Rust GPUI".into()),
+                    icon: Some("https://i0.hdslb.com/search.png".into()),
+                    ..link(url)
+                },
+            )]);
+            let rendered = render("关键词在这里，关键词。", &supplied, false);
+            assert!(rendered.additional_links.is_empty());
+            let second = if match_once {
+                String::new()
+            } else {
+                OBJECT.to_string()
+            };
+            assert_eq!(rendered.text, format!("关键词{OBJECT}在这里，关键词{second}。"));
+            assert!(rendered.has_images);
+            assert_eq!(rendered.actions.len(), if match_once { 1 } else { 2 });
+            for (label, action) in &rendered.actions {
+                assert_eq!(label, "关键词");
+                assert_eq!(action, &InlineAction::Open(link(url).url));
+            }
+        }
+    }
+
+    #[test]
+    fn external_links_stay_inline_at_every_occurrence_with_a_leading_icon() {
+        let url = "https://example.org/page?a=1&b=2#intro";
+        let supplied =
+            BTreeMap::from([("相关视频".into(), link(url)), ("另一个标题".into(), link(url))]);
+        let message = format!("首曝 {url}，预告见 {url}。");
+        let rendered = render(&message, &supplied, false);
+        assert!(rendered.additional_links.is_empty());
+        assert_eq!(rendered.text, format!("首曝 {OBJECT}{url}，预告见 {OBJECT}{url}。"));
+        assert_eq!(rendered.actions, vec![(url.to_owned(), InlineAction::Open(link(url).url)); 2]);
+    }
+
+    #[test]
+    fn comment_links_include_recognized_app_urls_from_messages_and_the_api() {
+        let raw = "bilibili://video/123?p=2&t=37";
+        let message = format!("预告见 {raw}。bilibili://unsupported/123");
+        let supplied = BTreeMap::from([
+            ("预告".into(), link(raw)),
+            ("作者".into(), link("bilibili://space/456")),
+        ]);
+        let rendered = render(&message, &supplied, false);
+        assert_eq!(
+            rendered.actions.first(),
+            Some(&("av123".to_owned(), InlineAction::Open(link(raw).url)))
+        );
+        assert!(rendered.text.ends_with("。bilibili://unsupported/123"));
+        assert_eq!(
+            rendered.additional_links,
+            [("作者".to_owned(), InlineAction::Open(link("bilibili://space/456").url))]
+        );
+    }
+
+    #[test]
+    fn keeps_bangumi_links_in_place_and_seeks_only_video_timecodes() {
+        let episode = "https://b23.tv/ep173181";
+        let season = "https://b23.tv/ss1512";
+        let message = format!(
+            "[派对]\n0:50 {episode} 雏鹤爱\n1:01{season} 泽村英梨梨\n111. 普通文本\n2:50 {episode}"
+        );
+        let supplied = BTreeMap::from([(
+            episode.into(),
+            CommentLink {
+                title: Some("龙王的工作！".into()),
+                icon: Some("https://i0.hdslb.com/play.png".into()),
+                ..link(episode)
+            },
+        )]);
+        assert_eq!(render(&message, &supplied, false).actions.len(), 3);
+        let emote = Emote {
+            token: "[派对]".into(),
+            label: "派对".into(),
+            url: "https://i0.hdslb.com/emote.png".into(),
+            size: app_core::comments::EmoteSize::Small,
+        };
+        let emotes = BTreeMap::from([(emote.token.clone(), emote)]);
+        let body = comment_body(&message, &emotes, &BTreeMap::new(), &supplied, true);
+        assert!(body.additional_links.is_empty());
+        let (rendered, actions, _) = render_fragments(&body.fragments);
+        assert_eq!(actions[0].1, &InlineAction::Seek(50));
+        assert_eq!(actions[1].1, &InlineAction::Open(link(episode).url));
+        assert_eq!(actions[2].1, &InlineAction::Seek(61));
+        assert_eq!(actions[3].1, &InlineAction::Open(link(season).url));
+        assert!(rendered.starts_with(OBJECT));
+        assert_eq!(
+            actions.iter().map(|(label, _)| *label).collect::<Vec<_>>(),
+            ["0:50", "龙王的工作！", "1:01", season, "2:50", "龙王的工作！"]
+        );
+        assert!(rendered.contains("龙王的工作！ 雏鹤爱\n1:01"));
+    }
+
+    #[test]
+    fn promotes_video_and_comment_targets_without_losing_explicit_navigation() {
+        let bvid = "BV1gciBYWE8H";
+        let video = "https://www.bilibili.com/video/BV1gciBYWE8H";
+        let part = "https://b23.tv/BV1gciBYWE8H?p=2&t=90";
+        let reply = "https://www.bilibili.com/video/BV1gciBYWE8H#reply123";
+        let shared_reply = "bilibili://comment/detail/1/113605760516428/123?anchor=124";
+        let short_reply = "https://b23.tv/reply-example";
+        let unknown = "https://b23.tv/cm-cmt-1-1Swr5ybn5G5";
+        let shop = "https://b23.tv/mall-example";
+        let message = format!("{bvid}、av123、{part}、{reply}、{short_reply}、{unknown}\n商品 {shop}");
+        let supplied = BTreeMap::from([
+            (bvid.into(), CommentLink { title: Some("视频标题".into()), ..link(video) }),
+            (part.into(), link(video)),
+            (reply.into(), link(video)),
+            (short_reply.into(), link(shared_reply)),
+        ]);
+        let rendered = render(&message, &supplied, false);
+        assert!(rendered.additional_links.is_empty());
+        assert_eq!(
+            rendered
+                .actions
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            ["视频标题", "av123", bvid, "查看评论", "查看评论", unknown, shop]
+        );
+        assert_eq!(rendered.actions[2].1, InlineAction::Open(link(part).url));
+        assert_eq!(rendered.actions[3].1, InlineAction::Open(link(reply).url));
+        assert_eq!(rendered.actions[4].1, InlineAction::Open(link(shared_reply).url));
+    }
+
+    #[test]
+    fn renders_reservation_and_product_labels_at_their_original_positions() {
+        let reservation = "https://b23.tv/reservation";
+        let product = "https://b23.tv/mall-coupon";
+        let destination = "https://gaoneng.bilibili.com/tetris/page/?pageId=42";
+        let message = format!("{product} 商品说明\n游戏上线！ {reservation}");
+        let supplied = BTreeMap::from([
+            (
+                product.into(),
+                CommentLink {
+                    title: Some("领取优惠券".into()),
+                    ..link(destination)
+                },
+            ),
+            (
+                reservation.into(),
+                CommentLink {
+                    title: Some("立即预约".into()),
+                    ..link(reservation)
+                },
+            ),
+        ]);
+        let rendered = render(&message, &supplied, false);
+        assert!(rendered.additional_links.is_empty());
+        assert_eq!(rendered.text, "领取优惠券 商品说明\n游戏上线！ 立即预约");
+        assert_eq!(
+            rendered.actions.first(),
+            Some(&("领取优惠券".to_owned(), InlineAction::Open(link(destination).url)))
+        );
+    }
+
+    mod property_tests {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn arb_emote_token() -> impl Strategy<Value = String> {
+            prop_oneof![
+                Just("".into()),
+                Just("[a]".into()),
+                Just("[ab]".into()),
+                Just("[a][b]".into()),
+                Just("[表情]".into()),
+                Just("😀".into()),
+                "\\PC{0,6}",
+            ]
+        }
+
+        fn arb_math_piece() -> impl Strategy<Value = String> {
+            prop_oneof![
+                Just("$".into()),
+                Just("$$".into()),
+                Just("$$$".into()),
+                Just("\\$".into()),
+                Just("\\\\".into()),
+                Just("{".repeat(40)),
+                Just("}".into()),
+                Just("^".into()),
+                Just("_".into()),
+                Just("\\frac{1}{2}".into()),
+                Just("\\sqrt[3]{8}".into()),
+                Just("\\mathbb{R}".into()),
+                Just("\\custom{\\alpha}".into()),
+                Just("$10、$20".into()),
+                Just("中文😀".into()),
+                "\\PC{0,8}",
+            ]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 96,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn emote_parts_reconstructs_message_byte_for_byte(
+                message in prop_oneof![
+                    prop::collection::vec(
+                        prop_oneof![arb_emote_token(), Just(" ".into()), "\\PC{0,8}"],
+                        0..=10,
+                    )
+                    .prop_map(|parts| parts.concat()),
+                    "\\PC{0,64}",
+                ],
+                tokens in prop::collection::vec(arb_emote_token(), 0..=6),
+            ) {
+                let mut emotes = BTreeMap::new();
+                for (i, token) in tokens.into_iter().enumerate() {
+                    emotes.insert(format!("k{i}_{token}"), emote(&token));
+                }
+                let parts = emote_parts(&message, &emotes);
+                let mut rebuilt = String::new();
+                for part in parts {
+                    match part {
+                        Fragment::Text(s) => rebuilt.push_str(s),
+                        Fragment::Emote(e) => rebuilt.push_str(&e.token),
+                        Fragment::Link { .. } => prop_assert!(false),
+                    }
+                }
+                prop_assert_eq!(rebuilt, message);
+            }
+
+            #[test]
+            fn comment_body_deduplicates_links_and_enforces_match_once(
+                chunks in prop::collection::vec(
+                    prop_oneof![
+                        Just("普通文本 ".into()),
+                        Just("[热词]".into()),
+                        Just("@Alice".into()),
+                        Just("关键词A".into()),
+                        Just("关键词B".into()),
+                        Just("1:23".into()),
+                        Just("BV1gciBYWE8H".into()),
+                        Just("av123".into()),
+                        Just("https://example.org/inline".into()),
+                        Just("https://example.org/reg0".into()),
+                        Just(" ".into()),
+                        "\\PC{0,6}",
+                    ],
+                    0..=12,
+                ),
+                has_emote in any::<bool>(),
+                has_mention in any::<bool>(),
+                reg_tokens in prop::collection::vec(
+                    prop_oneof![
+                        Just("活动".into()),
+                        Just("https://example.org/reg0".into()),
+                        Just("BV1gciBYWE8H".into()),
+                        Just("关键词A".into()),
+                    ],
+                    0..=3,
+                ),
+                ws_entries in prop::collection::vec(
+                    (
+                        prop_oneof![Just("关键词A".into()), Just("关键词B".into()), Just("".into())],
+                        any::<bool>(),
+                    ),
+                    0..=3,
+                ),
+                timestamps in any::<bool>(),
+            ) {
+                let message = chunks.concat();
+                let mut emotes = BTreeMap::new();
+                if has_emote {
+                    emotes.insert("[热词]".into(), emote("[热词]"));
+                }
+                let mut mentions = BTreeMap::new();
+                if has_mention {
+                    mentions.insert("Alice".into(), NonZeroU64::MIN);
+                }
+                let mut supplied = BTreeMap::new();
+                let mut regular_urls = HashSet::new();
+                for (i, tok) in reg_tokens.into_iter().enumerate() {
+                    let url = Url::parse(&format!("https://example.org/reg{i}")).unwrap();
+                    regular_urls.insert(url.clone());
+                    supplied.insert(
+                        tok,
+                        CommentLink {
+                            url,
+                            title: Some(format!("T{i}")),
+                            icon: None,
+                            kind: CommentLinkKind::Regular,
+                        },
+                    );
+                }
+                let mut match_once_urls = Vec::new();
+                for (i, (tok, match_once)) in ws_entries.into_iter().enumerate() {
+                    let url = Url::parse(&format!("https://search.bilibili.com/all?k={i}")).unwrap();
+                    if match_once && !supplied.contains_key(&tok) {
+                        match_once_urls.push(url.clone());
+                    }
+                    supplied.entry(tok).or_insert(CommentLink {
+                        url,
+                        title: None,
+                        icon: None,
+                        kind: CommentLinkKind::WordSearch { match_once },
+                    });
+                }
+
+                let body = comment_body(&message, &emotes, &mentions, &supplied, timestamps);
+                let mut inline_open_urls = HashSet::new();
+                for frag in &body.fragments {
+                    if let Fragment::Link { action: InlineAction::Open(url), .. } = frag {
+                        inline_open_urls.insert(url.clone());
+                    }
+                }
+
+                let mut seen_additional = HashSet::new();
+                for (_, action) in &body.additional_links {
+                    let InlineAction::Open(url) = action else {
+                        prop_assert!(false);
+                        unreachable!();
+                    };
+                    prop_assert!(regular_urls.contains(url));
+                    prop_assert!(seen_additional.insert(url.clone()));
+                    prop_assert!(!inline_open_urls.contains(url));
+                }
+
+                for once_url in &match_once_urls {
+                    let hits = body
+                        .fragments
+                        .iter()
+                        .filter(|frag| {
+                            matches!(
+                                frag,
+                                Fragment::Link {
+                                    icon: Some(InlineIcon::Search),
+                                    action: InlineAction::Open(u),
+                                    ..
+                                } if u == once_url
+                            )
+                        })
+                        .count();
+                    prop_assert!(hits <= 1);
+                }
+            }
+
+            #[test]
+            fn comment_body_reconstructs_text_losslessly_for_word_search_only(
+                chunks in prop::collection::vec(
+                    prop_oneof![
+                        Just("普通文字".into()),
+                        Just("@Bob".into()),
+                        Just("热词".into()),
+                        Just("0:42".into()),
+                        Just("，".into()),
+                        Just(" ".into()),
+                        "[a-z中文0-9 ]{0,6}",
+                    ],
+                    0..=10,
+                ),
+                match_once in any::<bool>(),
+                timestamps in any::<bool>(),
+            ) {
+                let message = chunks.concat();
+                prop_assume!(content_links::in_prose_with_video_ids(&message).next().is_none());
+                let emotes = BTreeMap::new();
+                let mentions = BTreeMap::from([("Bob".into(), NonZeroU64::MIN)]);
+                let supplied = BTreeMap::from([(
+                    "热词".into(),
+                    CommentLink {
+                        url: Url::parse("https://search.bilibili.com/all?keyword=test").unwrap(),
+                        title: Some("ignored".into()),
+                        icon: None,
+                        kind: CommentLinkKind::WordSearch { match_once },
+                    },
+                )]);
+                let body = comment_body(&message, &emotes, &mentions, &supplied, timestamps);
+                prop_assert!(body.additional_links.is_empty());
+                let mut rebuilt = String::new();
+                for frag in body.fragments {
+                    match frag {
+                        Fragment::Text(s) => rebuilt.push_str(s),
+                        Fragment::Link { label, .. } => rebuilt.push_str(&label),
+                        Fragment::Emote(_) => prop_assert!(false),
+                    }
+                }
+                prop_assert_eq!(rebuilt, message);
+            }
+
+            #[test]
+            fn unicode_math_is_safe_and_preserves_plain_and_escaped_dollar_text(
+                adversarial in prop::collection::vec(arb_math_piece(), 0..=10).prop_map(|v| v.concat()),
+                plain in "[^$]{0,48}",
+                escaped_parts in prop::collection::vec("[^$\\\\]{0,10}", 1..=6),
+                slashes in prop::collection::vec(prop_oneof![Just("\\$"), Just("\\\\\\$")], 1..=5),
+            ) {
+                let _ = unicode_math(&adversarial);
+                prop_assert_eq!(unicode_math(&plain), plain);
+
+                let mut escaped = String::new();
+                for (i, part) in escaped_parts.iter().enumerate() {
+                    if i > 0 {
+                        escaped.push_str(slashes[(i - 1) % slashes.len()]);
+                    }
+                    escaped.push_str(part);
+                }
+                prop_assert_eq!(unicode_math(&escaped), escaped);
+            }
+
+            #[test]
+            fn picture_badge_handles_arbitrary_urls_and_dimensions(
+                url in prop_oneof![
+                    "\\PC{0,32}",
+                    prop_oneof![
+                        Just("https://i0.hdslb.com/a.gif"),
+                        Just("https://i0.hdslb.com/a.GIF@100w.webp"),
+                        Just("https://i0.hdslb.com/a.png?x=.gif"),
+                        Just("https://i0.hdslb.com/a.png"),
+                    ]
+                    .prop_map(String::from),
+                ],
+                size in prop::option::of((0u32..=2000, 0u32..=5000)),
+            ) {
+                let badge = picture_badge(&url, size);
+                let path = url.split(['?', '#']).next().unwrap_or(&url);
+                let path = path.split('@').next().unwrap_or(path);
+                let is_gif = path.len() >= 4
+                    && path.is_char_boundary(path.len() - 4)
+                    && path[path.len() - 4..].eq_ignore_ascii_case(".gif");
+                if is_gif {
+                    prop_assert_eq!(badge, Some("GIF"));
+                } else if let Some((w, h)) = size.filter(|&(w, h)| w > 0 && h > 0)
+                    && h as f32 / w as f32 > 2.2
+                {
+                    prop_assert_eq!(badge, Some("长图"));
+                } else {
+                    prop_assert_eq!(badge, None);
+                }
+            }
+        }
     }
 }

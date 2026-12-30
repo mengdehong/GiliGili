@@ -1,12 +1,11 @@
 use std::{num::NonZeroU64, rc::Rc};
 
 use app_core::{
-    Application,
     accounts::{Identity, Purpose},
     feed::{Page as CardPage, RankCategory, Source},
     snapshots,
 };
-use gpui_kit::{App, Context, Window};
+use gpui_kit::{App, Context, Task, Window};
 use serde::{Deserialize, Serialize};
 use ui_core::incognito::Incognito;
 use ui_detail::SavedPlayback;
@@ -18,7 +17,7 @@ use super::{ArchivedRoute, Destination, InactiveRoute, Page, Route, Subpage};
 use crate::{MainView, PageContent, Settings};
 
 #[derive(Serialize, Deserialize)]
-enum SavedRoute {
+pub(crate) enum SavedRoute {
     Article(app_core::article::ArticleSource, Option<app_core::links::CommentAnchor>),
     Space(app_core::links::SpaceLink),
     Detail(Box<SavedPlayback>),
@@ -45,20 +44,41 @@ struct Stored {
     session: Session,
 }
 
-fn accounts(api: &Application) -> Option<[Identity; Purpose::ALL.len()]> {
-    let store = api.accounts().ok()?;
-    let mut selected = [Identity::Guest; Purpose::ALL.len()];
-    for purpose in Purpose::ALL {
-        selected[purpose.index()] = store.selected(purpose).ok()?;
+#[derive(Serialize, Deserialize)]
+struct UpdatePlayback {
+    version: String,
+    accounts: [Identity; Purpose::ALL.len()],
+    route: SavedRoute,
+}
+
+fn main_uid(selected: &[Identity; Purpose::ALL.len()]) -> Option<NonZeroU64> {
+    match selected[Purpose::Main.index()] {
+        Identity::Guest => None,
+        Identity::Saved(uid) => Some(uid),
     }
-    Some(selected)
 }
 
 fn snapshot(selected: &[Identity; Purpose::ALL.len()]) -> snapshots::Snapshot<Stored> {
-    snapshots::session(match selected[Purpose::Main.index()] {
-        Identity::Guest => None,
-        Identity::Saved(uid) => Some(uid),
-    })
+    snapshots::session(main_uid(selected))
+}
+
+impl UpdatePlayback {
+    fn take(
+        store: &dyn snapshots::SnapshotStore,
+        selected: [Identity; Purpose::ALL.len()],
+    ) -> Option<SavedRoute> {
+        let snapshot = snapshots::update_playback::<Self>(main_uid(&selected));
+        let saved = snapshot.read(store).into_value()?;
+        snapshot.remove(store);
+        if saved.version != env!("CARGO_PKG_VERSION") || saved.accounts != selected {
+            return None;
+        }
+        match saved.route {
+            SavedRoute::Detail(detail) if detail.available() => Some(SavedRoute::Detail(detail)),
+            SavedRoute::Live(visit) => Some(SavedRoute::Live(visit)),
+            _ => None,
+        }
+    }
 }
 
 impl Session {
@@ -67,10 +87,13 @@ impl Session {
         settings: &Settings,
         selected: [Identity; Purpose::ALL.len()],
         source: Source,
+        restore: bool,
     ) -> Option<Self> {
-        if settings.persistent_incognito {
+        if !restore || settings.persistent_incognito {
+            snapshots::update_playback::<UpdatePlayback>(main_uid(&selected)).remove(store);
             return None;
         }
+        let playback = UpdatePlayback::take(store, selected);
         let stored = settings
             .navigation
             .resume_session
@@ -79,13 +102,20 @@ impl Session {
             .filter(|stored| stored.accounts == selected);
         let mut session = match stored {
             Some(stored) => stored.session,
-            None if settings.navigation.startup == Destination::Home => {
-                Self::new(Page::Home(settings.navigation.first_home_tab()))
+            None if playback.is_some() || settings.navigation.startup == Destination::Home => {
+                Self::new(MainView::root_page(
+                    settings.navigation.startup,
+                    settings.navigation.first_home_tab(),
+                    settings,
+                ))
             }
             None => return None,
         };
         if matches!(&session.route, Some(SavedRoute::Detail(detail)) if !detail.available()) {
             session.route = None;
+        }
+        if playback.is_some() {
+            session.route = playback;
         }
         if let Page::Home(tab) = session.page
             && settings.navigation.available_home_tab(tab) != tab
@@ -129,19 +159,56 @@ impl Session {
     pub(crate) fn page(&self) -> Page {
         self.page
     }
-
-    pub(crate) fn save(self, api: Application, revision: u64) {
-        if let Some(accounts) = accounts(&api) {
-            snapshot(&accounts).write_at(api.snapshots(), revision, &Stored { accounts, session: self });
-        }
-    }
 }
 
 impl MainView {
-    pub(crate) fn session(&self, cx: &App) -> Option<Session> {
-        if !self.settings.navigation.resume_session || cx.global::<Incognito>().is_enabled() {
+    pub(crate) fn playback_for_update(&self, cx: &App) -> Option<SavedRoute> {
+        if cx.global::<Incognito>().is_enabled() {
             return None;
         }
+        match self.playback_route()? {
+            Route::Detail { view, .. } => view
+                .read(cx)
+                .save_for_update(cx)
+                .map(|detail| SavedRoute::Detail(Box::new(detail))),
+            Route::Live { view, .. } => view.read(cx).save_for_update(cx).map(SavedRoute::Live),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn save_session_on_quit(&mut self, version: Option<&str>, cx: &App) -> Option<Task<()>> {
+        if cx.global::<Incognito>().is_enabled() {
+            return None;
+        }
+        let saved = self.account_view.read(cx).snapshot().ok()?;
+        let accounts = Purpose::ALL.map(|purpose| saved.selected(purpose));
+        let update = version.and_then(|version| {
+            let route = self.playback_for_update(cx).or_else(|| self.settings_playback.take())?;
+            Some(UpdatePlayback { version: version.to_owned(), accounts, route })
+        });
+        let session = self
+            .settings
+            .navigation
+            .resume_session
+            .then(|| self.session(cx))
+            .flatten();
+        if session.is_none() && update.is_none() {
+            return None;
+        }
+        let api = crate::application(cx);
+        let revision = api.snapshots().revision();
+        Some(cx.background_executor().spawn(async move {
+            let store = api.snapshots();
+            if let Some(update) = update {
+                snapshots::update_playback(main_uid(&accounts)).write_at(store, revision, &update);
+            }
+            if let Some(session) = session {
+                snapshot(&accounts).write_at(store, revision, &Stored { accounts, session });
+            }
+        }))
+    }
+
+    fn session(&self, cx: &App) -> Option<Session> {
         let detail = match self.history.current() {
             Route::Detail { view, .. } => view
                 .read(cx)
@@ -244,6 +311,59 @@ mod tests {
     use crate::navigation::HomeTab;
     use ui_core::snapshot::fixtures::Snapshots;
 
+    fn pending_update(store: &Snapshots, version: &str) {
+        let accounts = [Identity::Guest; Purpose::ALL.len()];
+        let route = SavedRoute::Live(LiveVisit::Resume {
+            room: NonZeroU64::MIN,
+            theater: true,
+            paused: true,
+            muted: true,
+            audio_only: false,
+        });
+        snapshots::update_playback(None)
+            .write(store, &UpdatePlayback { accounts, version: version.to_owned(), route });
+    }
+
+    #[test]
+    fn update_restores_playback_once_without_changing_the_startup_page() {
+        let store = Snapshots::default();
+        let accounts = [Identity::Guest; Purpose::ALL.len()];
+        let mut settings = Settings::default();
+        settings.navigation.startup = Destination::Dynamics;
+        pending_update(&store, env!("CARGO_PKG_VERSION"));
+        let read = || Session::read(&store, &settings, accounts, Source::Web, true);
+        let session = read().unwrap();
+        assert_eq!(session.page(), Page::Section(Destination::Dynamics));
+        assert!(matches!(
+            session.route,
+            Some(SavedRoute::Live(LiveVisit::Resume { paused: true, muted: true, .. }))
+        ));
+        assert!(read().is_none());
+    }
+
+    #[test]
+    fn skipped_or_mismatched_update_does_not_resume_on_a_later_launch() {
+        let store = Snapshots::default();
+        let accounts = [Identity::Guest; Purpose::ALL.len()];
+        let mut settings = Settings::default();
+        settings.navigation.startup = Destination::Dynamics;
+        let mut other = accounts;
+        other[Purpose::Playback.index()] = Identity::Saved(NonZeroU64::MIN);
+        let version = env!("CARGO_PKG_VERSION");
+        for (target, selected, restore, private) in [
+            ("0.0.0", accounts, true, false),
+            (version, other, true, false),
+            (version, accounts, false, false),
+            (version, accounts, true, true),
+        ] {
+            pending_update(&store, target);
+            settings.persistent_incognito = private;
+            assert!(Session::read(&store, &settings, selected, Source::Web, restore).is_none());
+            settings.persistent_incognito = false;
+            assert!(Session::read(&store, &settings, accounts, Source::Web, true).is_none());
+        }
+    }
+
     #[test]
     fn startup_keeps_the_saved_position_only_for_the_same_session_and_reader() {
         let store = Snapshots::stale();
@@ -254,7 +374,7 @@ mod tests {
         session.offset = -384.;
         session.home = Some((Source::Web, RankCategory::All, CardPage { cards: vec![], next: Some(7) }));
         snapshot(&accounts).write(&store, &Stored { accounts, session });
-        let restored = Session::read(&store, &settings, accounts, Source::Web).unwrap();
+        let restored = Session::read(&store, &settings, accounts, Source::Web, true).unwrap();
         assert_eq!(restored.page(), Page::Home(HomeTab::Popular));
         assert_eq!(restored.offset, -384.);
         assert_eq!(restored.home.unwrap().2.next, Some(7));
@@ -267,12 +387,12 @@ mod tests {
             .write(&store, &CardPage { cards: vec![], next: Some(2) });
         head.for_reader(Some(uid))
             .write(&store, &CardPage { cards: vec![], next: Some(3) });
-        let restored = Session::read(&store, &settings, accounts, Source::Web).unwrap();
+        let restored = Session::read(&store, &settings, accounts, Source::Web, true).unwrap();
         assert_eq!(restored.page(), Page::Home(HomeTab::Popular));
         assert_eq!(restored.offset, 0.);
         assert_eq!(restored.home.unwrap().2.next, Some(3));
         settings.persistent_incognito = true;
-        assert!(Session::read(&store, &settings, accounts, Source::Web).is_none());
+        assert!(Session::read(&store, &settings, accounts, Source::Web, true).is_none());
     }
 
     #[test]
@@ -287,10 +407,10 @@ mod tests {
         snapshots::home_feed(Some(Source::Web))
             .write(&store, &CardPage { cards: vec![], next: Some(2) });
 
-        let startup = Session::read(&store, &settings, accounts, Source::Web).unwrap();
+        let startup = Session::read(&store, &settings, accounts, Source::Web, true).unwrap();
         assert!(startup.home.is_none());
         settings.navigation.resume_session = true;
-        let restored = Session::read(&store, &settings, accounts, Source::Web).unwrap();
+        let restored = Session::read(&store, &settings, accounts, Source::Web, true).unwrap();
         assert_eq!(restored.offset, -240.);
         assert_eq!(restored.home.unwrap().2.next, Some(8));
     }
@@ -303,8 +423,11 @@ mod tests {
         settings.navigation.home_start = Some(HomeTab::Ranking);
         let session = Session::new(Page::Home(HomeTab::Popular));
         snapshot(&accounts).write(&store, &Stored { accounts, session });
-        let page =
-            |settings: &Settings| Session::read(&store, settings, accounts, Source::Web).unwrap().page();
+        let page = |settings: &Settings| {
+            Session::read(&store, settings, accounts, Source::Web, true)
+                .unwrap()
+                .page()
+        };
         assert_eq!(page(&settings), Page::Home(HomeTab::Ranking));
         settings.navigation.resume_session = true;
         assert_eq!(page(&settings), Page::Home(HomeTab::Popular));
@@ -322,12 +445,12 @@ mod tests {
         session.offset = -100.;
         session.home = Some((Source::App, RankCategory::All, CardPage { cards: vec![], next: Some(8) }));
         snapshot(&accounts).write(&store, &Stored { accounts, session });
-        let restored = Session::read(&store, &settings, accounts, Source::Web).unwrap();
+        let restored = Session::read(&store, &settings, accounts, Source::Web, true).unwrap();
         assert_eq!(restored.offset, 0.);
         assert!(restored.home.is_none());
 
         settings.navigation.resume_session = false;
         settings.navigation.startup = Destination::Dynamics;
-        assert!(Session::read(&store, &settings, accounts, Source::App).is_none());
+        assert!(Session::read(&store, &settings, accounts, Source::App, true).is_none());
     }
 }

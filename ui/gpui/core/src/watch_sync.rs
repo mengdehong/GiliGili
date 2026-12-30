@@ -1,4 +1,5 @@
 use crate::network::{Priority, ReadExecutor};
+use crate::time::Instant;
 use std::{
     collections::{BTreeMap, VecDeque},
     num::NonZeroU64,
@@ -6,7 +7,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use app_core::{
@@ -785,14 +786,20 @@ impl WatchSync {
     ) {
         match result {
             ReportResult::Posted(Some(Ok(point))) => {
-                let stored = cx.global::<LocalHistory>().store().and_then(|history| {
+                let uid = queued.uid;
+                let bvid = queued.report.bvid.clone();
+                let local = local_data(cx);
+                let done = cx.global::<LocalHistory>().enqueue_write(move |history| {
                     history
-                        .save_synced_resume(queued.uid, &queued.report.bvid, point)
+                        .save_synced_resume(uid, &bvid, point)
                         .map_err(|error| error.to_string())
                 });
-                if let Err(error) = stored {
-                    local_data(cx).record_error("无法保存观看同步基线", &error);
-                }
+                cx.spawn(async move |_, _| {
+                    if let Ok(Err(error)) = done.recv().await {
+                        local.record_error("无法保存观看同步基线", &error);
+                    }
+                })
+                .detach();
                 self.report_error = None;
             }
             ReportResult::Failed(error) if error.needs_sign_in() => {

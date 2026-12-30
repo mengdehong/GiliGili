@@ -6,7 +6,7 @@ use std::num::NonZeroU64;
 use ui_model::navigation::FeedTab;
 
 use app_core::dynamics::{DynamicAction, DynamicId, Reservation, Topic, TopicAction};
-use mobile_client::social::{self, Filter, Heading, Link, Order, PostPreview, Query, Stream};
+use nsh_client::social::{self, Filter, Heading, Link, Order, PostPreview, Query, Stream};
 use nsh_core::ResizeMode;
 
 use super::*;
@@ -307,7 +307,7 @@ impl Header {
     }
 
     pub(super) fn open_compose(self, b: Browser, topic: Option<Topic>) {
-        if !b.shell.secure_storage {
+        if !b.shell.caps.secure_storage {
             b.notify("登录主账号后可发布动态");
             return;
         }
@@ -341,7 +341,7 @@ impl Header {
         let Some(current) = self.data.get_untracked() else {
             return;
         };
-        if !current.signed_in || !b.shell.secure_storage {
+        if !current.signed_in || !b.shell.caps.secure_storage {
             b.notify("登录主账号后可操作话题");
             return;
         }
@@ -403,11 +403,11 @@ impl Header {
             return;
         };
         let url = social::topic_report_url(data.id, &data.title);
-        spawn(async move {
-            if !open_url(url.to_string()).await {
-                b.notify("无法打开话题举报页");
-            }
-        });
+        b.shell.open_web(
+            crate::features::web::WebRequest::bilibili(url.to_string())
+                .title("举报话题")
+                .on_error(move |msg| b.notify(msg.to_owned())),
+        );
     }
 
     pub(super) fn topic_actions_row(self, b: Browser) -> View {
@@ -462,7 +462,7 @@ impl Header {
                         )
                         .test_id("topic-favorite"),
                     )
-                    .child(b.shell.secure_storage.then(move || {
+                    .child(b.shell.caps.secure_storage.then(move || {
                         let tag = topic_tag.clone();
                         crate::kit::controls::pill_button(
                             ctx,
@@ -534,7 +534,7 @@ impl Header {
     }
 
     pub(super) fn like_post(self, b: Browser, id: DynamicId, liked: bool) {
-        if !b.shell.secure_storage {
+        if !b.shell.caps.secure_storage {
             b.notify("登录主账号后可点赞动态");
             return;
         }
@@ -602,7 +602,7 @@ impl Header {
         post_id: DynamicId,
         reservation: Reservation,
     ) {
-        if !b.shell.secure_storage {
+        if !b.shell.caps.secure_storage {
             b.notify("登录主账号后可预约直播");
             return;
         }
@@ -707,7 +707,7 @@ impl Header {
                 b.revision.get();
                 b.count.get();
                 let order = b.rows.with(|rows| rows.order.clone()).unwrap_or_default();
-                let (tabs, current) = tabs(&query, &order, b.shell.secure_storage);
+                let (tabs, current) = tabs(&query, &order, b.shell.caps.secure_storage);
                 let folded = order.folded;
                 Some(
                     view()
@@ -853,12 +853,39 @@ pub(super) fn controls(b: Browser, query: &Query) -> (usize, usize) {
         range(
             query,
             rows.order.as_ref().unwrap_or(&Order::default()),
-            b.shell.secure_storage,
+            b.shell.caps.secure_storage,
         )
     })
 }
 
+fn swipe_topic(b: Browser, query: &Query, swipe: Swipe) {
+    let Stream::Topic { sort, .. } = query.stream else {
+        return;
+    };
+    let order = b.rows.with(|rows| rows.order.clone()).unwrap_or_default();
+    let visible = if b.shell.family == UiFamily::Phone {
+        order.sorts.len().min(3)
+    } else {
+        order.sorts.len()
+    };
+    let Some(current) = order
+        .sorts
+        .iter()
+        .position(|item| Some(item.id) == sort.or(order.selected))
+        .filter(|&index| index < visible)
+    else {
+        return;
+    };
+    if let Some(index) = swipe.adjacent(current, visible) {
+        b.sort_topic(query.clone(), order.sorts[index].id, index);
+    }
+}
+
 pub(super) fn swipe(b: Browser, query: &Query, swipe: Swipe) {
+    if matches!(query.stream, Stream::Topic { .. }) {
+        swipe_topic(b, query, swipe);
+        return;
+    }
     if b.shell.family == crate::policy::UiFamily::Phone {
         if let Some(current) = b.route.with_untracked(phone_index)
             && let Some(index) = swipe.adjacent(current, PHONE_FILTERS.len())
@@ -867,7 +894,7 @@ pub(super) fn swipe(b: Browser, query: &Query, swipe: Swipe) {
         }
         return;
     }
-    if !b.shell.secure_storage || matches!(query.stream, Stream::Topic { .. }) {
+    if !b.shell.caps.secure_storage {
         return;
     }
     let (current, more) = controls(b, query);
@@ -883,7 +910,7 @@ pub(super) fn activate(b: Browser, index: usize) {
     if b.shell.family == crate::policy::UiFamily::Phone && !matches!(q.stream, Stream::Topic { .. })
     {
         if let Some(&filter) = PHONE_FILTERS.get(index)
-            && b.shell.secure_storage
+            && b.shell.caps.secure_storage
             && q.stream != Stream::Timeline(filter)
         {
             b.go(start(true, filter));
@@ -897,7 +924,7 @@ pub(super) fn activate(b: Browser, index: usize) {
         }
         return;
     }
-    let (buttons, _) = tabs(&q, &order, b.shell.secure_storage);
+    let (buttons, _) = tabs(&q, &order, b.shell.caps.secure_storage);
     let Some(button) = buttons.get(index) else {
         return;
     };
@@ -916,7 +943,7 @@ pub(super) fn activate(b: Browser, index: usize) {
             b.view_social(
                 Query::topics(""),
                 Focus::Filter(
-                    if b.shell.secure_storage
+                    if b.shell.caps.secure_storage
                         && b.shell.family == crate::policy::UiFamily::LargeScreen
                     {
                         FeedTab::TABS.len()
@@ -1007,12 +1034,12 @@ impl Browser {
         if self.shell.family == crate::policy::UiFamily::Phone {
             if self
                 .route
-                .with_untracked(|r| timeline(r) || (!self.shell.secure_storage && topics(r)))
+                .with_untracked(|r| timeline(r) || (!self.shell.caps.secure_storage && topics(r)))
             {
                 return;
             }
             let last = self.tabs.with(|tabs| tabs.social.unwrap_or(Filter::All));
-            self.go(start(self.shell.secure_storage, last));
+            self.go(start(self.shell.caps.secure_storage, last));
         } else {
             let filter = if self.shell.policy_untracked().is_tablet() {
                 self.shell
@@ -1034,7 +1061,7 @@ impl Browser {
             } else {
                 Filter::All
             };
-            self.go(start(self.shell.secure_storage, filter));
+            self.go(start(self.shell.caps.secure_storage, filter));
         }
     }
 
@@ -1153,13 +1180,13 @@ pub(super) fn post_menu(b: Browser, index: usize) -> View {
     }
     if dynamic_id.is_some() {
         push(Entry::Reactions, "赞转名单");
-        if !inline && b.shell.secure_storage {
+        if !inline && b.shell.caps.secure_storage {
             push(Entry::Repost, "转发动态");
         }
-        if post.post.is_some() {
+        if b.shell.caps.media_export && post.post.is_some() {
             push(Entry::ExportImage, "保存为 PNG");
         }
-        if post.owned && b.shell.secure_storage {
+        if post.owned && b.shell.caps.secure_storage {
             if post.post.is_some() {
                 push(Entry::Edit, "编辑");
             }
@@ -1185,7 +1212,7 @@ pub(super) fn post_menu(b: Browser, index: usize) -> View {
             );
             push(Entry::Delete, "删除");
         } else if author.is_some() {
-            if b.shell.secure_storage {
+            if b.shell.caps.secure_storage {
                 push(Entry::Report, "举报动态");
             }
             push(Entry::BlockAuthor, "屏蔽作者");
@@ -1194,7 +1221,7 @@ pub(super) fn post_menu(b: Browser, index: usize) -> View {
     if !inline && author.is_some() {
         push(Entry::Author, "作者主页");
     }
-    if b.shell.clipboard {
+    if b.shell.caps.clipboard {
         push(Entry::Copy, "复制动态链接");
     }
     picker.set("动态", choices, None);
@@ -1313,7 +1340,7 @@ pub(super) fn post_menu(b: Browser, index: usize) -> View {
                     b.shell.change_block(
                         b.shell.owner,
                         crate::library::CreatorChange {
-                            scope: mobile_client::blocks::Scope::Local,
+                            scope: nsh_client::blocks::Scope::Local,
                             uid,
                             hidden: true,
                         },
@@ -1336,7 +1363,7 @@ pub(super) fn post_menu(b: Browser, index: usize) -> View {
             }
             Entry::Copy => {
                 close();
-                if b.shell.clipboard {
+                if b.shell.caps.clipboard {
                     b.copy(source.url().to_string());
                 }
             }
@@ -1408,7 +1435,7 @@ fn update_row_reservation(
 
 fn remove_row_post(b: Browser, id: DynamicId) {
     let before = b.rows.with(|rows| rows.items.len());
-    let key = mobile_client::article::Source::post(id).key();
+    let key = nsh_client::article::Source::post(id).key();
     let after = b.rows.with(|rows| {
         rows.items
             .retain(|item| item.post.as_ref().and_then(|p| p.source.dynamic_id()) != Some(id));

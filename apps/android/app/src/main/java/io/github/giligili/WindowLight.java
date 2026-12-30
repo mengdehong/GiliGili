@@ -9,7 +9,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.function.IntConsumer;
+import java.util.function.Consumer;
 
 /** Main-thread ownership of a temporary per-window override. A new player may
  * mount before the previous surface has completed its last detach callback. */
@@ -25,20 +25,37 @@ final class WindowLight {
     private float previous;
     private float applied;
 
+    record Snapshot(int raw, int mode, int percent) {
+        boolean valid() {
+            return raw >= 0 || mode >= 0;
+        }
+
+        boolean changedFrom(Snapshot other) {
+            return other != null && valid() && (raw != other.raw || mode != other.mode);
+        }
+    }
+
     // SCREEN_BRIGHTNESS is only an initial estimate. An automatic panel can
     // differ. There is no write to Settings and no WRITE_SETTINGS permission.
-    static void read(Context application, IntConsumer reply) {
+    static void readState(Context application, Consumer<Snapshot> reply) {
         reader.execute(() -> {
+            int raw = -1;
+            int mode = -1;
             int level = 0;
             try {
-                int value = Settings.System.getInt(application.getContentResolver(),
+                raw = Settings.System.getInt(application.getContentResolver(),
                         Settings.System.SCREEN_BRIGHTNESS, -1);
-                if (value >= 0 && value <= 255) level = Math.max(5, Math.round(value * 100f / 255));
+                if (raw >= 0 && raw <= 255) level = Math.max(5, Math.round(raw * 100f / 255));
             } catch (RuntimeException ignored) {
                 // Managed profiles can withhold the system setting.
             }
-            int result = level;
-            application.getMainExecutor().execute(() -> reply.accept(result));
+            try {
+                mode = Settings.System.getInt(application.getContentResolver(),
+                        Settings.System.SCREEN_BRIGHTNESS_MODE, -1);
+            } catch (RuntimeException ignored) {
+            }
+            Snapshot snapshot = new Snapshot(raw, mode, level);
+            application.getMainExecutor().execute(() -> reply.accept(snapshot));
         });
     }
 

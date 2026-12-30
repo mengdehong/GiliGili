@@ -1,6 +1,6 @@
 use super::*;
 use app_core::links::{Bvid, VideoId};
-use mobile_client::catalog::engagement;
+use nsh_client::catalog::engagement;
 use std::num::NonZeroU64;
 
 #[derive(Clone)]
@@ -14,6 +14,7 @@ enum Membership {
 #[derive(Clone, Copy)]
 pub(super) struct Later {
     request: Task,
+    refresh: Stored<bool>,
     membership: Signal<Option<(u64, Membership)>>,
     pending: Signal<HashSet<(u64, Bvid)>>,
 }
@@ -22,6 +23,7 @@ impl Later {
     pub(super) fn new() -> Self {
         Self {
             request: Task::new(),
+            refresh: stored(false),
             membership: signal_with(None, SignalEquals::Never),
             pending: signal(HashSet::new()),
         }
@@ -29,6 +31,7 @@ impl Later {
 
     pub(super) fn invalidate(self) {
         self.request.cancel();
+        self.refresh.replace(true);
         self.membership.set(None);
     }
 
@@ -43,41 +46,25 @@ impl Later {
         }
         self.membership.set(Some((epoch, Membership::Loading)));
         let client = shell.client.get();
+        let refresh = self.refresh.replace(false);
         self.request.start(async move {
-            let mut ids = HashSet::new();
-            let mut cursor = None;
-            let result = loop {
-                let page = client
-                    .read(Priority::Background, move |app| {
-                        let loaded = mobile_client::library::page(
-                            app,
-                            &Default::default(),
-                            cursor.as_ref(),
-                        )?;
-                        let keys = loaded
-                            .watch_later_aids
-                            .into_values()
-                            .filter_map(Bvid::from_aid)
-                            .collect::<Vec<_>>();
-                        Ok((loaded.account, keys, loaded.next))
-                    })
-                    .await;
-                if shell.identity_epoch.get_untracked() != epoch {
-                    return;
-                }
-                match page {
-                    Ok((uid, keys, next)) => {
-                        ids.extend(keys);
-                        if next.is_none() {
-                            break Membership::Ready(uid, Rc::new(ids));
-                        }
-                        cursor = next;
-                    }
-                    Err(error) if error.needs_sign_in() => break Membership::Guest,
-                    Err(error) => {
-                        log::warn!("watch later: {}", error.diagnostic());
-                        break Membership::Failed;
-                    }
+            if !refresh && shell.family == UiFamily::Phone {
+                timer(std::time::Duration::from_millis(450)).await;
+            }
+            let page = client
+                .read(Priority::Background, move |app| {
+                    nsh_client::library::watch_later_index(app, refresh)
+                })
+                .await;
+            if shell.identity_epoch.get_untracked() != epoch {
+                return;
+            }
+            let result = match page {
+                Ok((uid, ids)) => Membership::Ready(uid, Rc::new(ids)),
+                Err(error) if error.needs_sign_in() => Membership::Guest,
+                Err(error) => {
+                    log::warn!("watch later: {}", error.diagnostic());
+                    Membership::Failed
                 }
             };
             self.membership.set(Some((epoch, result)));
@@ -161,13 +148,16 @@ impl Later {
         })
     }
 
-    pub(super) fn button(self, b: Browser, index: usize, video: &VideoId) -> Option<View> {
-        if !b.shell.secure_storage {
+    pub(super) fn button(
+        self,
+        b: Browser,
+        active_index: Option<usize>,
+        video: &VideoId,
+    ) -> Option<View> {
+        if !b.shell.caps.secure_storage {
             return None;
         }
         let key = stored(video.bvid()?.into_owned());
-        let video = video.clone();
-        effect(move || self.load(b));
         let saved = move || key.with(|id| self.saved(b.shell.identity_epoch.get(), id));
         let busy = move || {
             self.membership
@@ -176,7 +166,18 @@ impl Later {
                     .pending
                     .with(|keys| keys.contains(&(b.shell.identity_epoch.get(), key.get())))
         };
+        let Some(index) = active_index else {
+            return Some(ui_nsh_widgets::VideoCard::watch_later_button(
+                ui_model::design::WATCH_LATER_BG_ALPHA,
+                saved,
+                busy,
+                || {},
+            ));
+        };
+        let video = video.clone();
+        effect(move || self.load(b));
         Some(ui_nsh_widgets::VideoCard::watch_later_button(
+            ui_model::design::WATCH_LATER_BG_ALPHA,
             saved,
             busy,
             move || {

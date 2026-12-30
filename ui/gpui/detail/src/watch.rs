@@ -1,13 +1,14 @@
 use ui_core::network::{Priority, ReadExecutor};
+use ui_core::time::Instant;
 use std::{
     num::{NonZeroU32, NonZeroU64},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use app_core::{
     Application, VideoDetail, VideoPart,
     accounts::{Identity, Purpose},
-    history::{LocalWatch, ResumePoint, WatchPoint, WatchProgress},
+    history::{LocalWatch, PlaybackRecord, ResumePoint, WatchPoint, WatchProgress},
     links::Bvid,
     watch_sync::{
         RESUME_TIMEOUT, ResumeMerge, SeasonWatch, WatchReport, WatchSession, merge_resume,
@@ -269,20 +270,22 @@ impl Tracking {
             && self.scope == watch_sync::scope(cx)
     }
 
-    pub(super) fn save(
+    pub(super) fn prepare_save(
         &mut self,
         progress: WatchProgress,
-        history: &LocalHistory,
-    ) -> Result<Option<ResumePoint>, String> {
+    ) -> (Option<PlaybackRecord>, Option<ResumePoint>) {
         let entry = LocalWatch { point: self.point(progress), part: self.part };
-        if self.saved != Some(progress) {
-            history
-                .store()?
-                .save_account_resume(self.uid, &self.bvid, entry)
-                .map_err(|error| error.to_string())?;
+        let record = (self.saved != Some(progress)).then(|| {
             self.saved = Some(progress);
+            PlaybackRecord::AccountResume { uid: self.uid, watch: entry }
+        });
+        (record, entry.resume_point())
+    }
+
+    pub(super) fn rollback_saved(&mut self, progress: WatchProgress) {
+        if self.saved == Some(progress) {
+            self.saved = None;
         }
-        Ok(entry.resume_point())
     }
 
     pub(super) fn observe(&mut self, status: &Status, valid: bool, cx: &mut App) {

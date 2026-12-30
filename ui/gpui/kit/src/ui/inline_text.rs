@@ -84,6 +84,14 @@ impl InlineImage {
         (self.offset, self.size + self.padding * 2.)
     }
 
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
+    pub fn inline_width(&self) -> Pixels {
+        self.size + self.padding * 2.
+    }
+
     fn bounds(&self, layout: &TextLayout, visible: &str) -> Option<Bounds<Pixels>> {
         let after = self.offset + INLINE_OBJECT.len_utf8();
         if visible

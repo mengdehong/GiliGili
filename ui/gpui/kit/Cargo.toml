@@ -1,6 +1,6 @@
 [package]
 name = "ui-kit"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
@@ -17,22 +17,23 @@ async-channel.workspace = true
 chrono.workspace = true
 cosmic-text.workspace = true
 danmaku-core.workspace = true
-dirs.workspace = true
 fast_image_resize.workspace = true
 gpui.workspace = true
 gpui-kit.workspace = true
 image.workspace = true
 jpeg-decoder.workspace = true
-libwebp-sys.workspace = true
-material-colors.workspace = true
 media-core.workspace = true
 media-output.workspace = true
 memory-allocator.workspace = true
 platform.workspace = true
 smallvec.workspace = true
-tempfile.workspace = true
 ui-core.workspace = true
 url.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+dirs.workspace = true
+libwebp-sys.workspace = true
+tempfile.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-text = "21.0.0"

@@ -101,10 +101,12 @@ impl SeasonAction {
         } else {
             IconName::Plus
         };
-        let button = ui::toolbar::icon_button("season-follow", icon, self.label, 28. * scale)
+        let button = CardOverlay::icon_button("season-follow", icon, self.label, scale)
             .disabled(self.saving)
             .when_some(self.error.clone(), |button, error| {
-                button.tooltip(error).text_color(rgb(palette.danger.ink))
+                button
+                    .tooltip(error)
+                    .icon(ui::icons::bold_icon(icon).text_color(rgb(palette.danger.ink)))
             })
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();

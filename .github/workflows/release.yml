@@ -74,6 +74,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Cache CI helper build
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: tools-ci
+          workspaces: tools/ci
+          cache-bin: 'false'
+          save-if: false
       - id: resolve
         shell: bash
         env:
@@ -242,7 +251,7 @@ jobs:
 
   linux_host:
     needs: [plan, route]
-    if: needs.route.outputs.linux != '' && (needs.plan.outputs.linux == 'true' || needs.plan.outputs.android == 'true')
+    if: needs.route.outputs.linux != '' && (needs.plan.outputs.linux == 'true' || (needs.plan.outputs.android == 'true' && inputs.runner == 'local'))
     runs-on: ${{ needs.route.outputs.linux }}
     timeout-minutes: 3
     outputs:
@@ -263,11 +272,20 @@ jobs:
             echo 'android=true' >> "$GITHUB_OUTPUT"
           fi
 
+  android_cloud:
+    needs: plan
+    if: needs.plan.outputs.android == 'true' && inputs.runner == 'auto'
+    permissions:
+      id-token: write
+    uses: ./.github/workflows/mobile-runner.yml
+    secrets:
+      CI_RUNNERS_READ_TOKEN: ${{ secrets.CI_RUNNERS_READ_TOKEN }}
+
   android:
-    needs: [plan, route, linux_host]
+    needs: [plan, route, linux_host, android_cloud]
     name: Android / ${{ inputs.android_abi }}
     if: "!cancelled() && needs.plan.outputs.android == 'true'"
-    runs-on: ${{ needs.linux_host.outputs.android == 'true' && needs.route.outputs.linux || 'ubuntu-24.04' }}
+    runs-on: ${{ needs.android_cloud.outputs.runner || (inputs.runner == 'local' && needs.linux_host.outputs.android == 'true' && needs.route.outputs.linux) || 'ubuntu-24.04' }}
     timeout-minutes: 90
     env:
       ANDROID_ABI: ${{ inputs.android_abi }}
@@ -292,13 +310,23 @@ jobs:
         run: |
           if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
             cache_root="$(dirname "$RUNNER_TEMP")/giligili-ci-cache/mobile"
+            mkdir -p "$cache_root"/{nsh,target,libmpv,gradle} outputs/mobile/build
+            rm -rf outputs/mobile/build/gradle
+            ln -sfn "$cache_root/gradle" outputs/mobile/build/gradle
             export GILIGILI_NSH_SOURCE="${GILIGILI_NSH_SOURCE:-$cache_root/nsh}"
-            echo "GILIGILI_NSH_SOURCE=$GILIGILI_NSH_SOURCE" >> "$GITHUB_ENV"
+            export GILIGILI_MOBILE_TARGET_DIR="${GILIGILI_MOBILE_TARGET_DIR:-$cache_root/target}"
+            export GILIGILI_ANDROID_LIBMPV_DIR="${GILIGILI_ANDROID_LIBMPV_DIR:-$cache_root/libmpv}"
+            {
+              echo "GILIGILI_NSH_SOURCE=$GILIGILI_NSH_SOURCE"
+              echo "GILIGILI_MOBILE_TARGET_DIR=$GILIGILI_MOBILE_TARGET_DIR"
+              echo "GILIGILI_ANDROID_LIBMPV_DIR=$GILIGILI_ANDROID_LIBMPV_DIR"
+            } >> "$GITHUB_ENV"
           fi
           scripts/mobile/dev setup
 
       - name: Configure Android libmpv cache
         id: android-mpv
+        if: runner.environment == 'github-hosted'
         shell: bash
         run: |
           ndk=$(sed -n 's/^NDK=//p' scripts/mobile/dev)
@@ -307,6 +335,7 @@ jobs:
 
       - name: Restore Android libmpv
         id: android-libmpv
+        if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: outputs/mobile/build/libmpv
@@ -337,13 +366,14 @@ jobs:
           scripts/mobile/dev libmpv "$ANDROID_ABI"
 
       - name: Save Android libmpv
-        if: steps.android-libmpv.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        if: runner.environment == 'github-hosted' && steps.android-libmpv.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: outputs/mobile/build/libmpv
           key: ${{ steps.android-libmpv.outputs.cache-primary-key }}
 
       - name: Cache Gradle dependencies
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: outputs/mobile/build/gradle/caches/modules-2
@@ -397,7 +427,7 @@ jobs:
     env:
       ANDROID_ABI: ${{ inputs.android_abi }}
       VARIANT: ${{ matrix.variant }}
-      ARTIFACT_NAME: giligili-${{ matrix.platform }}-${{ inputs.android_abi }}.apk
+      ARTIFACT_NAME: giligili-${{ matrix.platform }}${{ inputs.android_abi != 'arm64-v8a' && format('-{0}', inputs.android_abi) || '' }}.apk
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -456,9 +486,12 @@ jobs:
       GILIGILI_APPLE_BUILD_NUMBER: ${{ matrix.platform == 'ios' && needs.plan.outputs.ios_build || needs.plan.outputs.tvos_build }}
     steps:
       - *checkout
-      - name: Use temporary Apple build directory
+      - name: Use persistent Apple build directory
         if: runner.environment == 'self-hosted'
-        run: echo "GILIGILI_APPLE_ROOT=$RUNNER_TEMP/apple" >> "$GITHUB_ENV"
+        run: |
+          cache_root="$(dirname "$RUNNER_TEMP")/giligili-ci-cache/apple"
+          mkdir -p "$cache_root"
+          echo "GILIGILI_APPLE_ROOT=$cache_root" >> "$GITHUB_ENV"
       - name: Prepare Apple toolchain and NSH
         run: scripts/mobile/tvos setup
       - name: Build device app
@@ -494,11 +527,36 @@ jobs:
     with:
       runner: ubuntu-24.04-arm
 
+  linux_fallback:
+    needs: [plan, route, libmpv_x64]
+    if: >-
+      needs.plan.outputs.android != 'true' && needs.route.outputs.linux == '' &&
+      inputs.runner == 'auto' && github.repository == 'mengdehong/GiliGili' &&
+      github.ref == 'refs/heads/main' && github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      linux: ${{ steps.select.outputs.linux }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - id: select
+        env:
+          MODE: auto
+          CLOUD_LINUX: 'true'
+          CREDIT_UNTIL: ${{ vars.GCE_CI_CREDIT_UNTIL }}
+          GH_TOKEN: ${{ secrets.CI_RUNNERS_READ_TOKEN }}
+        run: bash .github/select-runners
+
   linux:
     name: x86_64-unknown-linux-gnu
-    needs: [plan, route, linux_host, libmpv_x64]
+    needs: [plan, route, linux_host, libmpv_x64, linux_fallback]
     if: "!cancelled() && needs.libmpv_x64.result == 'success'"
-    runs-on: ${{ needs.linux_host.outputs.appimage == 'true' && needs.route.outputs.linux || 'ubuntu-24.04' }}
+    runs-on: ${{ needs.linux_host.outputs.appimage == 'true' && needs.route.outputs.linux || needs.linux_fallback.outputs.linux || 'ubuntu-24.04' }}
     container: ubuntu:22.04
     timeout-minutes: 90
     env:
@@ -507,21 +565,67 @@ jobs:
       ARTIFACT_NAME: giligili-linux-x64.AppImage
       RELEASE_PROFILE: dist
     steps: &appimage-steps
+      - name: Use persistent Linux AppImage build cache
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          cache_root="$(dirname "$RUNNER_TEMP")/giligili-ci-cache/linux-appimage"
+          mkdir -p "$cache_root"/apt-archives/partial "$cache_root"/{target,cargo,rustup,xkbcommon,tools} "$HOME/.cache/GiliGili"
+          rm -rf "$HOME/.cache/GiliGili/xkbcommon"
+          ln -sfn "$cache_root/xkbcommon" "$HOME/.cache/GiliGili/xkbcommon"
+          {
+            echo "APPIMAGE_APT_CACHE=$cache_root/apt-archives"
+            echo "CARGO_TARGET_DIR=$cache_root/target"
+            echo "CARGO_HOME=$cache_root/cargo"
+            echo "RUSTUP_HOME=$cache_root/rustup"
+            echo "GILIGILI_SOURCE_CACHE=$cache_root/tools"
+          } >> "$GITHUB_ENV"
+
       - name: Prepare Linux build environment
         shell: bash
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            build-essential bison ca-certificates curl desktop-file-utils file git jq ninja-build pkg-config python3-pip zstd \
+          apt_opts=()
+          if [[ -n "${APPIMAGE_APT_CACHE:-}" ]]; then
+            apt_opts+=(-o "Dir::Cache::archives=$APPIMAGE_APT_CACHE" -o "APT::Keep-Downloaded-Packages=true" -o "APT::Sandbox::User=root")
+          fi
+          apt-get update -qq
+          apt-get install -y --no-install-recommends "${apt_opts[@]}" \
+            build-essential ca-certificates curl desktop-file-utils file git jq pkg-config zstd \
             libfontconfig-dev libgbm-dev libglib2.0-dev libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
             libxpresent-dev libxrandr-dev libxss-dev \
             libasound2 libpulse0 libva-drm2 libva-x11-2 libvdpau1 libzimg2 liblcms2-2 \
             libegl1 libgl1 libvulkan1 libfribidi0 libharfbuzz0b libgnutls30
-          python3 -m pip install --timeout 90 --no-deps meson==1.11.0
 
       - *checkout
+
+      - name: Cache AppImage libxkbcommon
+        id: xkbcommon
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ~/.cache/GiliGili/xkbcommon
+          key: appimage-xkbcommon-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ hashFiles('tools/xtask/src/bundle/linux.rs') }}
+
+      - name: Install libxkbcommon build tools
+        if: steps.xkbcommon.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          if [[ "$RUNNER_ENVIRONMENT" == "self-hosted" ]]; then
+            sha=$(sed -n 's/^const XKBCOMMON_SHA256: &str = "\([^"]*\)";$/\1/p' tools/xtask/src/bundle/linux.rs)
+            if [[ -n "$sha" && -f "$HOME/.cache/GiliGili/xkbcommon/$(uname -m)-$sha/libxkbcommon.so.0" ]]; then
+              exit 0
+            fi
+          fi
+          apt_opts=()
+          if [[ -n "${APPIMAGE_APT_CACHE:-}" ]]; then
+            apt_opts+=(-o "Dir::Cache::archives=$APPIMAGE_APT_CACHE" -o "APT::Keep-Downloaded-Packages=true" -o "APT::Sandbox::User=root")
+          fi
+          apt-get install -y --no-install-recommends "${apt_opts[@]}" bison ninja-build python3-pip
+          python3 -m pip install --timeout 90 --no-deps meson==1.11.0
 
       - uses: ./.github/actions/install-rustup
 
@@ -539,7 +643,7 @@ jobs:
 
       - &cache-rust
         name: Cache Rust dependencies
-        if: runner.environment == 'github-hosted' || runner.os == 'Linux'
+        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: ${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ env.RELEASE_PROFILE }}
@@ -551,6 +655,7 @@ jobs:
           runtime: 'false'
 
       - name: Cache AppImage tools
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: ${{ runner.temp }}/appimage-tools
@@ -578,12 +683,11 @@ jobs:
 
       - name: Build Linux AppImage
         env:
-          MPV_DIR: ${{ runner.temp }}/mpv
-          GILIGILI_SOURCE_CACHE: ${{ runner.temp }}/appimage-tools
+          GILIGILI_SOURCE_CACHE: ${{ env.GILIGILI_SOURCE_CACHE || format('{0}/appimage-tools', runner.temp) }}
         shell: bash
         run: |
           mkdir -p dist
-          cargo run --locked -p xtask -- bundle linux "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
+          cargo run --profile ci --locked -p xtask -- bundle linux "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 
       - name: Test playback with packaged libmpv
         shell: bash
@@ -595,6 +699,7 @@ jobs:
           "$image" --appimage-extract > /dev/null
           export APPDIR="$PWD/squashfs-root"
           install -m755 "$tests" "$APPDIR/usr/bin/playback-tests"
+          unset MPV_DIR
           "$APPDIR/usr/bin/playback-tests" --test-threads=1
 
       - name: Verify AppImage host VA-API selection
@@ -697,14 +802,14 @@ jobs:
           - runner: windows-2025
             target: x86_64-pc-windows-gnu
             package: windows-x64.exe
-            msystem: MINGW64
+            msystem: UCRT64
             msix: giligili-windows-x64.msix
           - runner: windows-11-arm
             target: aarch64-pc-windows-msvc
             package: windows-arm64.exe
             msystem: CLANGARM64
     env:
-      BUILD_SYSTEM: ${{ matrix.runner }}
+      BUILD_SYSTEM: ${{ matrix.runner }}-${{ matrix.msystem }}
       RUST_TARGET: ${{ matrix.target }}
       ARTIFACT_NAME: giligili-${{ matrix.package }}
       WINDOWS_MSIX_NAME: ${{ inputs.preview_version == '' && matrix.msix || '' }}
@@ -719,18 +824,15 @@ jobs:
         with:
           msystem: ${{ matrix.msystem }}
           update: true
-          install: make diffutils tar xz curl
 
-      - name: Install Windows playback dependencies
+      - name: Install Windows runtime and linker dependencies
         shell: msys2 {0}
         run: |
-          packages=(vulkan-loader vulkan-headers ninja pkgconf python python-jinja libass lcms2 zimg libiconv zlib shaderc spirv-cross)
-          if [[ $MSYSTEM == CLANGARM64 ]]; then
-            packages+=(clang llvm lld)
-          else
-            packages+=(gcc nasm)
+          packages=(vulkan-loader)
+          if [[ $MSYSTEM == UCRT64 ]]; then
+            packages+=(gcc)
           fi
-          pacman -S --needed --noconfirm "${packages[@]/#/$MINGW_PACKAGE_PREFIX-}"
+          bash scripts/desktop/windows/install-msys2 "${packages[@]/#/$MINGW_PACKAGE_PREFIX-}"
 
       - name: Configure MinGW
         shell: pwsh
@@ -739,9 +841,10 @@ jobs:
           MSYSTEM: ${{ matrix.msystem }}
         run: |
           $mingwBin = Join-Path $env:MSYS2_LOCATION "$env:MSYSTEM/bin"
-          if ($env:MSYSTEM -eq 'MINGW64') { $mingwBin >> $env:GITHUB_PATH }
+          if ($env:MSYSTEM -eq 'UCRT64') { $mingwBin >> $env:GITHUB_PATH }
           "MINGW_BIN=$mingwBin" >> $env:GITHUB_ENV
           "MSYS2_LOCATION=$env:MSYS2_LOCATION" >> $env:GITHUB_ENV
+          "MSYSTEM=$env:MSYSTEM" >> $env:GITHUB_ENV
 
       - *install-rust
       - *cache-rust
@@ -766,7 +869,7 @@ jobs:
           }
           $msix = @()
           if ($env:WINDOWS_MSIX_NAME) { $msix += "dist/$env:WINDOWS_MSIX_NAME" }
-          cargo run --locked -p xtask -- bundle windows "$env:RELEASE_BINARY" "dist/$env:ARTIFACT_NAME" "$env:RELEASE_RESOURCES" "$env:MPV_DIR" "$env:MINGW_BIN" @msix
+          cargo run --profile ci --locked -p xtask -- bundle windows "$env:RELEASE_BINARY" "dist/$env:ARTIFACT_NAME" "$env:RELEASE_RESOURCES" "$env:MPV_DIR" "$env:MINGW_BIN" @msix
 
       - *upload-installer
 
@@ -793,10 +896,10 @@ jobs:
             runner: macos-15
             target: aarch64-apple-darwin
           - cpu: x64
-            runner: macos-15-intel
+            runner: macos-15
             target: x86_64-apple-darwin
     env:
-      BUILD_SYSTEM: ${{ needs.apple_host.outputs[matrix.cpu] == 'true' && 'macos-26' || matrix.runner }}
+      BUILD_SYSTEM: ${{ needs.apple_host.outputs[matrix.cpu] == 'true' && needs.route.outputs.macos != '' && 'macos-26' || matrix.runner }}
       RUST_TARGET: ${{ matrix.target }}
       ARTIFACT_NAME: giligili-macos-${{ matrix.cpu }}.dmg
       RELEASE_PROFILE: dist
@@ -805,26 +908,43 @@ jobs:
       - *checkout
       - name: Isolate the Intel target from the native runner cache
         if: runner.environment == 'self-hosted' && matrix.cpu == 'x64'
-        run: echo "CARGO_TARGET_DIR=$RUNNER_TEMP/intel-target" >> "$GITHUB_ENV"
+        run: |
+          cache_root="$(dirname "$RUNNER_TEMP")/giligili-ci-cache/macos-x64-target"
+          mkdir -p "$cache_root"
+          echo "CARGO_TARGET_DIR=$cache_root" >> "$GITHUB_ENV"
+
+      - name: Cache dylibbundler
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ${{ runner.temp }}/dylibbundler
+          key: dylibbundler-v1-${{ env.BUILD_SYSTEM }}-${{ runner.arch }}
 
       - name: Install macOS packaging tools
-        if: runner.arch == 'ARM64' && runner.environment == 'github-hosted'
-        run: brew install dylibbundler
-
-      - name: Install Intel macOS build tools
-        if: runner.arch == 'X64'
+        if: runner.environment == 'github-hosted'
         timeout-minutes: 12
+        shell: bash
         env:
           MACPORTS_URL: https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
           MACPORTS_SHA256: 87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63
         run: |
-          installer="$RUNNER_TEMP/macports.pkg"
-          curl --fail --location --retry 3 --output "$installer" "$MACPORTS_URL"
-          printf '%s  %s\n' "$MACPORTS_SHA256" "$installer" | shasum -a 256 --check
-          sudo installer -pkg "$installer" -target /
-          sudo /opt/local/bin/port -N sync
-          sudo /opt/local/bin/port -N install autoconf automake libtool pkgconfig nasm dylibbundler ninja
-          echo /opt/local/bin >> "$GITHUB_PATH"
+          bin="$RUNNER_TEMP/dylibbundler"
+          mkdir -p "$bin"
+          if [[ ! -x "$bin/dylibbundler" ]]; then
+            if [[ "$RUNNER_ARCH" == ARM64 ]]; then
+              brew install dylibbundler
+              cp "$(command -v dylibbundler)" "$bin/dylibbundler"
+            else
+              installer="$RUNNER_TEMP/macports.pkg"
+              curl --fail --location --retry 3 --output "$installer" "$MACPORTS_URL"
+              printf '%s  %s\n' "$MACPORTS_SHA256" "$installer" | shasum -a 256 --check
+              sudo installer -pkg "$installer" -target /
+              sudo /opt/local/bin/port -N sync
+              sudo /opt/local/bin/port -N install dylibbundler
+              cp /opt/local/bin/dylibbundler "$bin/dylibbundler"
+            fi
+          fi
+          echo "$bin" >> "$GITHUB_PATH"
       - *install-rust
       - *cache-rust
       - uses: ./.github/actions/build-libmpv
@@ -833,7 +953,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cargo run --locked -p xtask --target "$RUST_TARGET" -- bundle macos "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
+          cargo run --profile ci --locked -p xtask --target "$RUST_TARGET" -- bundle macos "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 
       - name: Verify macOS DMG and bundled playback library
         run: |
@@ -975,11 +1095,12 @@ jobs:
       - name: Install Arch package dependencies
         shell: bash
         run: |
-          install -d -o packager "$BUILDDIR" "$CARGO_HOME" target dist
+          install -d -o packager "$BUILDDIR" "$CARGO_HOME" /home/packager/.cache/GiliGili/libmpv target dist
           runuser -u packager -- cargo build --locked -p xtask --target-dir "$BUILDDIR/xtask"
           runuser -u packager -- "$BUILDDIR/xtask/debug/xtask" aur deps "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$PWD/dist"
-          arch_build_env=$({ pacman -Q; sha256sum /etc/makepkg.conf /etc/makepkg.conf.d/*.conf scripts/desktop/aur/PKGBUILD; } | sha256sum)
-          printf 'ARCH_BUILD_ENV=%s\nCARGO_TARGET_DIR=%s/target\n' "${arch_build_env%% *}" "$PWD" >> "$GITHUB_ENV"
+          arch_build_env=$({ pacman -Q glibc gcc rust; sha256sum /etc/makepkg.conf /etc/makepkg.conf.d/*.conf scripts/desktop/aur/PKGBUILD; } | sha256sum)
+          arch_mpv_deps=$(pkg-config --modversion lcms2 zimg fribidi harfbuzz freetype2 fontconfig gnutls libva vdpau alsa libpulse | tr -d '\r' | paste -sd- -)
+          printf 'ARCH_BUILD_ENV=%s\nARCH_MPV_DEPS=%s\nCARGO_TARGET_DIR=%s/target\n' "${arch_build_env%% *}" "$arch_mpv_deps" "$PWD" >> "$GITHUB_ENV"
 
       - name: Cache Arch Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
@@ -988,10 +1109,16 @@ jobs:
           cache-bin: 'false'
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
+      - name: Cache Arch playback library
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: /home/packager/.cache/GiliGili/libmpv
+          key: libmpv-arch-x86_64-${{ env.ARCH_MPV_DEPS }}-${{ hashFiles('scripts/libmpv-sources', 'scripts/desktop/build-libmpv', 'scripts/desktop/fetch-source', 'tools/xtask/src/mpv.rs', 'scripts/desktop/linux/libmpv-*') }}
+
       - name: Build Arch package and AUR recipes
         shell: bash
         run: |
-          chown -R packager:packager "$CARGO_HOME" "$CARGO_TARGET_DIR"
+          chown -R packager:packager "$CARGO_HOME" "$CARGO_TARGET_DIR" /home/packager/.cache
           runuser -u packager -- "$BUILDDIR/xtask/debug/xtask" aur build "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$PWD/dist"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -1037,6 +1164,12 @@ jobs:
     steps:
       - *checkout
 
+      - name: Configure mold linker for CI tests
+        run: |
+          if [[ "$RUNNER_ENVIRONMENT" == "github-hosted" ]] || command -v mold >/dev/null; then
+            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+          fi
+
       - name: Prepare native toolchain
         run: |
           rustup toolchain install --profile minimal --no-self-update
@@ -1045,13 +1178,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         if: runner.environment == 'github-hosted'
         with:
-          key: ubuntu-24.04-arm-${{ matrix.suite }}
+          shared-key: verify-linux-arm64
           cache-bin: 'false'
+          save-if: ${{ matrix.suite == 'desktop' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
       - name: Install system dependencies
         if: runner.environment == 'github-hosted'
         run: |
-          packages=(libgbm-dev libssl-dev pkg-config)
+          packages=(libgbm-dev libssl-dev pkg-config mold)
           if [[ '${{ matrix.suite }}' == desktop ]]; then
             packages+=(
               libfontconfig-dev libglib2.0-dev libwayland-dev libx11-xcb-dev
@@ -1086,22 +1220,3 @@ jobs:
           path: playback-results/
           if-no-files-found: ignore
           retention-days: 7
-
-  verify_full:
-    needs: [plan, libmpv_x64]
-    if: >-
-      !cancelled() && needs.plan.result == 'success' &&
-      (needs.libmpv_x64.result == 'success' ||
-       needs.plan.outputs.macos == 'true' ||
-       needs.plan.outputs.android == 'true' ||
-       needs.plan.outputs.ios == 'true' ||
-       needs.plan.outputs.tvos == 'true')
-    uses: ./.github/workflows/full-tests.yml
-    with:
-      reuse_linux_libmpv: ${{ needs.libmpv_x64.result == 'success' }}
-      linux: ${{ needs.libmpv_x64.result == 'success' }}
-      macos: ${{ needs.plan.outputs.macos == 'true' }}
-      mobile: ${{ needs.plan.outputs.android == 'true' || needs.plan.outputs.ios == 'true' || needs.plan.outputs.tvos == 'true' }}
-      runner: ${{ inputs.runner || 'auto' }}
-    secrets:
-      CI_RUNNERS_READ_TOKEN: ${{ secrets.CI_RUNNERS_READ_TOKEN }}

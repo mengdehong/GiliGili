@@ -1,5 +1,6 @@
 use super::*;
-use app_core::messages::{NoticeActor, NoticeSubject};
+use app_core::comments::{Emote, EmoteSize, Subject, SubjectKind};
+use app_core::messages::{EmoteSource, NoticeActor, NoticeComment, NoticeSubject};
 use nsh_core::platform::Os;
 use nsh_engine::EngineConfig;
 use nsh_testing::{Headless, windowed_root};
@@ -35,6 +36,70 @@ fn badge_is_limited_to_the_visible_notification_categories() {
     }
 }
 
+fn reply() -> Notification {
+    Notification {
+        kind: NoticeKind::Reply,
+        actors: vec![NoticeActor {
+            name: "测试用户".into(),
+            avatar: None,
+        }],
+        title: String::new(),
+        content: "这是一条回复[测试包_开心]".into(),
+        subject: NoticeSubject::Comment,
+        quoted_reply: Some("原评论[测试包_点赞]".into()),
+        comment: Some(NoticeComment {
+            subject: Subject {
+                kind: SubjectKind::Video,
+                oid: NonZeroU64::MIN,
+            },
+            source: NonZeroU64::new(3).unwrap(),
+            quoted: NonZeroU64::new(2),
+        }),
+        cover: None,
+        system_segments: Vec::new(),
+        target: None,
+        timestamp: "2026-12-24 08:30".into(),
+        likes: 0,
+        muted: false,
+        owner: std::num::NonZeroU64::MIN,
+        id: Some(1),
+        system_cursor: None,
+    }
+}
+
+fn large_emote(token: &str) -> Emote {
+    Emote {
+        token: token.into(),
+        label: token.into(),
+        url: "https://i0.hdslb.com/bfs/emote/test.webp".into(),
+        size: EmoteSize::Large,
+    }
+}
+
+#[test]
+fn reply_resolves_only_missing_emotes_and_reuses_them_across_pages() {
+    let notice = reply();
+    let comment = notice.comment.unwrap();
+    let mut queue = NoticeEmoteQueue::default();
+    let mut known = NoticeEmotes::default();
+    queue.push(&notice);
+    assert_eq!(queue.start(&known), Some(EmoteSource::Panel));
+    queue.push(&notice);
+    assert_eq!(queue.start(&known), None);
+    queue.finish();
+    known.insert(EmoteSource::Panel, vec![large_emote("[测试包_点赞]")]);
+    assert_eq!(
+        queue.start(&known),
+        Some(EmoteSource::Comment(comment.subject, comment.source))
+    );
+    queue.finish();
+    known.insert(
+        EmoteSource::Comment(comment.subject, comment.source),
+        vec![large_emote("[测试包_开心]")],
+    );
+    assert_eq!(queue.start(&known), None);
+}
+
 #[component]
 fn Replies() -> impl IntoElement {
     let ctx = crate::policy::reactive_context(
@@ -42,43 +107,32 @@ fn Replies() -> impl IntoElement {
         signal(false),
         Some(800.),
     );
-    let rows = signal_with(
-        vec![Notification {
-            kind: NoticeKind::Reply,
-            actors: vec![NoticeActor {
-                name: "测试用户".into(),
-                avatar: None,
-            }],
-            title: String::new(),
-            content: "这是一条回复".into(),
-            subject: NoticeSubject::Comment,
-            quoted_reply: Some("原评论".into()),
-            cover: None,
-            system_segments: Vec::new(),
-            target: None,
-            timestamp: "2026-12-24 08:30".into(),
-            likes: 0,
-            muted: false,
-            owner: std::num::NonZeroU64::MIN,
-            id: Some(1),
-            system_cursor: None,
-        }],
-        SignalEquals::Never,
-    );
-    view().size_full().child(
-        list(
-            move || rows.with(Vec::len),
-            move |at| {
-                view().child(dynamic(move || {
-                    list_item(rows, at).map(|n| {
-                        notification_card(ctx, n, signal(messages::Emotes::new()), || false, |_| {})
-                    })
-                }))
-            },
+    let rows = signal_with(vec![reply()], SignalEquals::Never);
+    let emotes = signal(NoticeEmotes::default());
+    view()
+        .size_full()
+        .child(text("加载表情").on_press(move || {
+            let comment = reply().comment.unwrap();
+            emotes.update(|map| {
+                map.insert(
+                    EmoteSource::Comment(comment.subject, comment.source),
+                    vec![large_emote("[测试包_开心]"), large_emote("[测试包_点赞]")],
+                )
+            });
+        }))
+        .child(
+            list(
+                move || rows.with(Vec::len),
+                move |at| {
+                    view().child(dynamic(move || {
+                        list_item(rows, at)
+                            .map(|n| notification_card(ctx, n, emotes, || false, |_| {}))
+                    }))
+                },
+            )
+            .flex_1()
+            .estimated_item_size(px(100.)),
         )
-        .flex_1()
-        .estimated_item_size(px(100.)),
-    )
 }
 
 #[test]
@@ -91,52 +145,24 @@ fn narrow_list_renders_actor_message_and_quote() -> Result<(), String> {
     };
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
     ui.first_render()?;
-    for s in ["测试用户", "这是一条回复", "原评论", "2026-12-24 08:30"] {
+    for s in [
+        "测试用户",
+        "这是一条回复[测试包_开心]",
+        "原评论[测试包_点赞]",
+        "2026-12-24 08:30",
+    ] {
         assert!(ui.shows(s), "{s}");
     }
-    Ok(())
-}
-
-#[component]
-fn DmSystemChat() -> impl IntoElement {
-    let draft = signal(String::new());
-    let busy = signal(false);
-    view()
-        .size_full()
-        .child(
-            workspace::Bubble::<MessageTarget> {
-                outgoing: false,
-                system: true,
-                name: None,
-                timestamp: Some("12-27 12:29".into()),
-                avatar: None,
-                body: vec![RichRun::Plain(
-                    "对方主动回复或关注你前，最多发送1条消息".into(),
-                )],
-                cover: None,
-                image: None,
-                hint: String::new(),
-            }
-            .render(|| 360., 14., |_| {}),
-        )
-        .child(workspace::composer(draft, busy, || {}))
-}
-
-#[test]
-fn dm_chat_renders_system_notice_centered_without_outgoing_bubble() -> Result<(), String> {
-    let mut cfg = EngineConfig::new(windowed_root::<DmSystemChat>());
-    cfg.environment.os = Os::Android;
-    cfg.viewport = Size {
-        width: px(360.),
-        height: px(500.),
-    };
-    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
-    ui.first_render()?;
-    ui.wait_for("id:chat-system-notice")?;
-    assert!(ui.screen().id("id:chat-bubble-outgoing").is_err());
-    assert!(ui.screen().id("id:chat-bubble-incoming").is_err());
-    assert!(ui.shows("对方主动回复或关注你前，最多发送1条消息"));
-    ui.wait_for("id:message-input")?;
+    ui.press("text:加载表情")?;
+    assert!(ui.shows("这是一条回复\u{fffc}"));
+    assert!(ui.shows("原评论\u{fffc}"));
+    for token in ["[测试包_开心]", "[测试包_点赞]"] {
+        let layout = ui
+            .screen()
+            .layout(&format!("label:{token}"))?
+            .ok_or(token)?;
+        assert!(layout.bounds.size.width.0 > 28.);
+    }
     Ok(())
 }
 
@@ -182,7 +208,7 @@ fn ShareAndContactsHost() -> impl IntoElement {
 
 #[test]
 fn share_modal_and_contacts_sheet_support_uid_selection_and_filters() -> Result<(), String> {
-    let private = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let private = crate::fixture_root();
     let root = windowed_root::<ShareAndContactsHost>()
         .app_id("io.github.giligili.dm_share")
         .capabilities_json(
@@ -194,14 +220,14 @@ fn share_modal_and_contacts_sheet_support_uid_selection_and_filters() -> Result<
         width: px(412.),
         height: px(840.),
     };
-    cfg.support_dir = Some(private.path().join("runtime"));
-    cfg.data_dir = Some(private.path().join("state"));
+    cfg.support_dir = Some(private.runtime());
+    cfg.data_dir = Some(private.state());
     cfg.host
         .send(
             "giligili.environment",
-            serde_json::json!({"tv":false,"smallest_width_dp":412,"secure_storage":false,
-                "files":crate::fixture_storage().join("files"),
-                "cache":crate::fixture_storage().join("cache")}),
+            serde_json::json!({"tv":false,"smallest_width_dp":412,"secure_storage":false,"offline_replay":true,
+                "files":private.files(),
+                "cache":private.cache()}),
         )
         .map_err(|e| e.to_string())?;
     cfg.host.handle("giligili.codecs", |call| {

@@ -41,6 +41,7 @@ public final class OverlayTest {
         clock.reset();
         require(clock.project(first, 42_000, 2f) == 42_000, "seek reanchors the clock");
         require(clock.project(first + 30_000_000, 42_000, 2f) == 42_060, "double speed");
+        require(clock.project(first + 25_000_000, 42_000, 2f) == 42_060, "late frame between samples must not rewind motion");
         double afterAdvance = clock.project(first + 60_000_000, 42_120, 2f);
         double outOfOrder = clock.project(first + 55_000_000, 42_100, 2f);
         require(outOfOrder >= afterAdvance && outOfOrder != 42_100,
@@ -53,6 +54,8 @@ public final class OverlayTest {
         VideoOverlay.LiveClock live = new VideoOverlay.LiveClock();
         require(live.sample(first, true) == 0.0, "live clock starts at zero");
         require(Math.abs(live.sample(first + 100_000_000L, true) - 100.0) < 0.01, "live clock advances while playing");
+        require(Math.abs(live.sample(first + 95_000_000L, true) - 100.0) < 0.01, "late live frame keeps its position");
+        require(Math.abs(live.sample(first + 110_000_000L, true) - 110.0) < 0.01, "late live frame must not count time twice");
         require(Math.abs(live.sample(first + 150_000_000L, false) - 150.0) < 0.01, "live clock stops on pause");
         require(Math.abs(live.sample(first + 500_000_000L, false) - 150.0) < 0.01, "live clock stays frozen while paused");
         require(Math.abs(live.sample(first + 600_000_000L, true) - 150.0) < 0.01, "live clock resumes without jumping");
@@ -76,6 +79,30 @@ public final class OverlayTest {
             main(runner, () -> {
                 require(!overlay.metrics().frameScheduled() && !overlay.metrics().boundaryScheduled(), "paused must not poll");
                 clock.play(true);
+                View comment = overlay.getChildAt(0);
+                float start = comment.getTranslationX();
+                clock.position -= 30;
+                clock.notifyEvent(Player.EVENT_PLAYBACK_STATE_CHANGED);
+                require(comment.getTranslationX() <= start, "a small player correction must not reverse scrolling");
+                clock.seek(970);
+                require(comment.getTranslationX() > start, "an explicit short seek must reposition scrolling");
+                return null;
+            });
+            float beforeRefresh = main(runner, () -> {
+                clock.seek(1000);
+                clock.hold = true;
+                clock.position = 950;
+                float x = overlay.getChildAt(0).getTranslationX();
+                overlay.setTimeline(timeline(7, text, "scroll", false));
+                return x;
+            });
+            waitFor(runner, () -> overlay.metrics().planReady() && overlay.metrics().activeComments() == 1,
+                    "replacement while playing");
+            main(runner, () -> {
+                require(overlay.getChildAt(0).getTranslationX() <= beforeRefresh,
+                        "a new timeline for the same session must preserve motion through clock corrections");
+                clock.hold = false;
+                clock.seek(1000);
                 return null;
             });
             waitFor(runner, () -> overlay.metrics().translations() > 5 && overlay.metrics().textRecordings() > 0, "clock-driven translations");
@@ -86,6 +113,22 @@ public final class OverlayTest {
             main(runner, () -> {
                 require(overlay.metrics().translations() > moved, "playing must advance translation");
                 require(overlay.metrics().textRecordings() == recorded, "translation must reuse recorded text");
+                overlay.setCaptionLayout("bottom", 0.35f, 0.35f, Float.NaN, false);
+                require(overlay.metrics().frameScheduled(), "controls overlay must not pause scrolling danmaku");
+                for (int i = 0; i < overlay.getChildCount(); i++) {
+                    View child = overlay.getChildAt(i);
+                    if (child.getVisibility() == View.VISIBLE) {
+                        require(child.getAlpha() > 0, "danmaku behind controls stays visible");
+                    }
+                }
+                return null;
+            });
+            long behindControls = main(runner, () -> overlay.metrics().translations());
+            SystemClock.sleep(150);
+            main(runner, () -> {
+                require(overlay.metrics().translations() > behindControls, "danmaku keeps moving behind controls");
+                overlay.setCaptionLayout("bottom", 0, 0, Float.NaN, false);
+                require(overlay.metrics().frameScheduled(), "hiding controls preserves smooth animation");
                 clock.play(false);
                 require(!overlay.metrics().frameScheduled() && !overlay.metrics().boundaryScheduled(), "pause cancels callbacks");
                 clock.position -= 30;
@@ -123,6 +166,21 @@ public final class OverlayTest {
             waitFor(runner, () -> overlay.getWidth() == 900 && overlay.metrics().planReady()
                     && widestVisible(overlay) > narrow * 1.5f, "resize restores original untruncated text");
             main(runner, () -> {
+                overlay.layoutPicture(300, 0, 300, 800, 900, 800, PictureTransform.IDENTITY);
+                require(overlay.getLeft() == 0 && overlay.getRight() == 900, "danmaku spans both side bars");
+                overlay.setTimeline(timeline(7, "字", "scroll", false));
+                return null;
+            });
+            waitFor(runner, () -> overlay.metrics().planReady() && overlay.metrics().activeComments() == 1,
+                    "scrolling over a portrait video");
+            main(runner, () -> {
+                clock.seek(1000);
+                require(overlay.getChildAt(0).getTranslationX() > 600, "comment enters over the right bar");
+                clock.seek(6000);
+                View glyph = overlay.getChildAt(0);
+                require(glyph.getTranslationX() + glyph.getWidth() < 300, "comment exits over the left bar");
+                overlay.layoutPicture(0, 0, 900, 800, 900, 800, PictureTransform.IDENTITY);
+                clock.seek(1000);
                 overlay.setSessionId(8);
                 require(overlay.metrics().activeComments() == 0, "session mismatch hides old text");
                 overlay.setTimeline(timeline(9, text, "scroll", false));
@@ -149,6 +207,21 @@ public final class OverlayTest {
                 overlay.setLayoutParams(params);
                 return null;
             });
+            int previousWidth = 0;
+            for (int scale : new int[]{30, 60, 180, 230}) {
+                main(runner, () -> {
+                    clock.seek(1000);
+                    JSONObject data = new JSONObject(timeline(8, "字", "scroll", false));
+                    data.put("style", new JSONObject().put("scale", scale).put("area", 100));
+                    overlay.setTimeline(data.toString());
+                    return null;
+                });
+                waitFor(runner, () -> overlay.metrics().planReady() && overlay.metrics().activeComments() == 1,
+                        "scaled comment");
+                int width = main(runner, () -> widestVisible(overlay));
+                require(width > previousWidth, "font size must follow the slider beyond the preset range");
+                previousWidth = width;
+            }
             main(runner, () -> {
                 overlay.setActive(false);
                 require(overlay.metrics().activeComments() == 0 && overlay.metrics().estimatedLayerBytes() == 0
@@ -198,6 +271,8 @@ public final class OverlayTest {
                 require(overlay.metrics().clockUpdates() == ticks && overlay.metrics().planReady(),
                         "placement changes need neither a clock tick nor a new timeline");
                 overlay.setCaptionLayout("top", 0, 0, Float.NaN, false);
+                overlay.layoutPicture(0, 200, 900, 400, 900, 800, PictureTransform.IDENTITY);
+                require(overlay.getTop() == 0 && overlay.getBottom() == 800, "danmaku spans top and bottom bars");
                 JSONObject style = new JSONObject().put("opacity", 0).put("outline", 0).put("weight", 700)
                         .put("sideMargin", 8).put("bottomMargin", 10);
                 JSONObject cue = new JSONObject().put("startMs", 0).put("endMs", 4000).put("text", "字幕");
@@ -211,13 +286,49 @@ public final class OverlayTest {
                 for (int i = 0; i < overlay.getChildCount(); i++) {
                     View caption = overlay.getChildAt(i);
                     if (caption.getVisibility() != View.VISIBLE) continue;
-                    require(Math.abs(caption.getTranslationY() - 0.15f * overlay.getHeight()) < 1,
+                    require(Math.abs(caption.getTranslationY() - (200 + 0.15f * 400)) < 1,
                             "caption margin must be relative to the picture");
                     Bitmap pixels = Bitmap.createBitmap(caption.getWidth(), caption.getHeight(), Bitmap.Config.ARGB_8888);
                     caption.draw(new Canvas(pixels));
                     require(pixels.getPixel(2, caption.getHeight() / 2) == 0, "transparent caption background");
                     pixels.recycle();
                 }
+                JSONArray advanced = new JSONArray();
+                for (int i = 0; i < 65; i++) {
+                    JSONObject motion = new JSONObject().put("durationMs", 500).put("layerOrder", i)
+                            .put("trajectory", new JSONObject().put("kind", "line"));
+                    advanced.put(new JSONObject().put("mode", "advanced").put("timeMs", i == 0 ? 1500 : 1000)
+                            .put("text", "高级").put("advanced", motion));
+                }
+                overlay.setTimeline(new JSONObject().put("id", 8).put("danmaku", advanced).toString());
+                return null;
+            });
+            waitFor(runner, () -> overlay.metrics().planReady() && overlay.metrics().activeComments() == 64,
+                    "full advanced layer budget");
+            main(runner, () -> {
+                clock.position = 1500;
+                clock.notifyEvent(Player.EVENT_PLAYBACK_STATE_CHANGED);
+                require(overlay.metrics().activeComments() == 1, "expired upper layers must free a slot for a lower layer immediately");
+                JSONObject motion = new JSONObject().put("durationMs", 4000).put("delayMs", 500).put("travelMs", 700)
+                        .put("trajectory", new JSONObject().put("kind", "line").put("fromX", 10).put("toX", 180));
+                JSONObject item = new JSONObject().put("mode", "advanced").put("timeMs", 1500)
+                        .put("text", "延迟移动").put("advanced", motion);
+                overlay.setTimeline(new JSONObject().put("id", 8).put("danmaku", new JSONArray().put(item)).toString());
+                return null;
+            });
+            waitFor(runner, () -> overlay.metrics().planReady() && overlay.metrics().activeComments() == 1,
+                    "advanced comment during delay");
+            main(runner, () -> {
+                clock.play(true);
+                require(overlay.metrics().boundaryScheduled() && !overlay.metrics().frameScheduled(), "delay sleeps until movement");
+                return null;
+            });
+            waitFor(runner, () -> overlay.metrics().frameScheduled(), "delayed movement starts at its boundary");
+            long beforeTravel = main(runner, () -> overlay.metrics().translations());
+            waitFor(runner, () -> overlay.metrics().boundaryScheduled() && overlay.metrics().translations() > beforeTravel,
+                    "advanced movement stops scheduling frames when travel finishes");
+            main(runner, () -> {
+                clock.play(false);
                 overlay.setSessionId(11);
                 clock.play(true);
                 overlay.setTimeline(liveTimeline(11, new long[] {1}, new String[] {"第一条直播弹幕"}));
@@ -233,6 +344,15 @@ public final class OverlayTest {
             waitFor(runner, () -> overlay.metrics().activeComments() == 2, "incremental live batch appends without clearing first");
             main(runner, () -> {
                 require(overlay.metrics().textRecordings() >= liveRecordings, "incremental live batch preserves active glyphs");
+                overlay.setCaptionLayout("bottom", 0.35f, 0.35f, Float.NaN, false);
+                require(overlay.metrics().frameScheduled(), "controls overlay must not pause live danmaku");
+                for (int i = 0; i < overlay.getChildCount(); i++) {
+                    View child = overlay.getChildAt(i);
+                    if (child.getVisibility() == View.VISIBLE) {
+                        require(child.getAlpha() > 0, "live danmaku behind controls stays visible");
+                    }
+                }
+                overlay.setCaptionLayout("bottom", 0, 0, Float.NaN, false);
                 clock.play(false);
                 require(!overlay.metrics().frameScheduled() && !overlay.metrics().boundaryScheduled(), "paused live cancels callbacks");
                 overlay.attach(null);
@@ -295,7 +415,7 @@ public final class OverlayTest {
     private static final class Clock {
         final ArrayList<Player.Listener> listeners = new ArrayList<>();
         long position = 1000, anchor = SystemClock.uptimeMillis();
-        boolean playing;
+        boolean playing, hold;
         final Player player = (Player) Proxy.newProxyInstance(Player.class.getClassLoader(), new Class<?>[] { Player.class }, (proxy, method, args) -> {
             return switch (method.getName()) {
                 case "addListener" -> { listeners.add((Player.Listener) args[0]); yield null; }
@@ -309,7 +429,7 @@ public final class OverlayTest {
                 default -> throw new UnsupportedOperationException("synthetic player method");
             };
         });
-        long now() { return position + (playing ? SystemClock.uptimeMillis() - anchor : 0); }
+        long now() { return position + (playing && !hold ? SystemClock.uptimeMillis() - anchor : 0); }
         void play(boolean value) {
             position = now(); anchor = SystemClock.uptimeMillis(); playing = value;
             notifyEvent(Player.EVENT_IS_PLAYING_CHANGED);

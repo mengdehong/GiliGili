@@ -1,6 +1,6 @@
 use super::tokens;
 use crate::Task;
-use mobile_client::{
+use nsh_client::{
     Client,
     preferences::{
         Preferences,

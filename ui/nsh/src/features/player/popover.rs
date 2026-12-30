@@ -1,18 +1,18 @@
 use super::*;
 use crate::kit::{
     controls::switch_row,
-    sheet::{Popover, percent_slider},
+    sheet::{Popover, volume_slider},
 };
 
 #[derive(Clone, Copy)]
 pub(super) struct Triggers {
     anchors: [ElementRef; 6],
-    pub(super) pointer_inside: Signal<bool>,
     pub(super) more: ElementRef,
     pub(super) hover: Stored<Option<Tool>>,
     pub(super) parent: Stored<usize>,
     pub(super) feedback: Signal<&'static str>,
     pub(super) saving: Signal<bool>,
+    pub(super) hold_source: Signal<Option<(u16, media_core::playback::HoldRate)>>,
     pub(super) save: Task,
     leave: Task,
 }
@@ -21,18 +21,18 @@ impl Triggers {
     pub(super) fn new() -> Self {
         Self {
             anchors: std::array::from_fn(|_| element_ref()),
-            pointer_inside: signal(false),
             more: element_ref(),
             hover: stored(None),
             parent: stored(0),
             feedback: signal(""),
             saving: signal(false),
+            hold_source: signal(None),
             save: Task::new(),
             leave: Task::new(),
         }
     }
 
-    fn anchor(self, tool: Tool) -> ElementRef {
+    pub(super) fn anchor(self, tool: Tool) -> ElementRef {
         self.anchors[match tool {
             Tool::More => return self.more,
             Tool::Video => 0,
@@ -63,6 +63,11 @@ impl Player {
     }
 
     pub(super) fn popover_tool(self, menu: Menu) -> Option<Tool> {
+        if self.phone_grid(menu) {
+            let tool = self.menu_tool(menu)?;
+            return (self.menu_parent_untracked().is_none() && self.toolbar().visible(tool))
+                .then_some(tool);
+        }
         if !self.shell.tv && self.use_popover() && self.menu_parent_untracked().is_some() {
             return Some(Tool::More);
         }
@@ -101,7 +106,7 @@ impl Player {
 
     pub(super) fn menu_trigger(self, target: View, tool: Tool, menu: Menu) -> View {
         if self.shell.family != UiFamily::LargeScreen {
-            return target;
+            return target.element_ref(&self.triggers.anchor(tool));
         }
         target
             .element_ref(&self.triggers.anchor(tool))
@@ -135,7 +140,7 @@ impl Player {
             .on_mouse_leave(move |_: &MouseEvent| self.hover_menu(tool, false))
     }
 
-    fn hover_menu(self, tool: Tool, inside: bool) {
+    pub(super) fn hover_menu(self, tool: Tool, inside: bool) {
         if self.triggers.hover.get() != Some(tool) {
             return;
         }
@@ -164,14 +169,13 @@ impl Player {
                 if self.shell.tv {
                     3
                 } else {
-                    4
+                    2
                 }
             }
             Menu::Sound => 1 + usize::from(self.light_available()),
             Menu::Comments(None) if !self.shell.tv => {
                 9 + usize::from(!self.danmaku.get_untracked().enabled())
             }
-            Menu::Speed if !self.shell.tv => self.menu_labels.with(|v| v.len().div_ceil(4).max(1)),
             _ => self.menu_labels.with(|v| v.len()),
         }
     }
@@ -186,14 +190,13 @@ impl Player {
         let sound = menu == Menu::Sound;
         let tv = self.shell.tv;
         let width = match menu {
-            Menu::Speed if tv => 194.,
+            Menu::Speed => 194.,
             Menu::Sound if tv => 300.,
             Menu::AudioDelay if tv => 380.,
             Menu::AudioDelay => 300.,
             _ if tv => 352.,
             Menu::Comments(_) => 332.,
             _ if tool == Tool::More => 276.,
-            Menu::Speed => 272.,
             Menu::Sound => 256.,
             Menu::Video
             | Menu::Audio
@@ -211,8 +214,6 @@ impl Player {
         };
         let body = if tv && sound {
             self.volume_controls().into_element()
-        } else if menu == Menu::AudioDelay {
-            self.audio_delay_controls().into_element()
         } else {
             body.into_element()
         };
@@ -226,10 +227,10 @@ impl Player {
         }
         .view_with_row_height(
             self.shell.ui_ctx,
-            (!tv).then_some(if matches!(menu, Menu::Sound | Menu::Comments(None)) {
-                36.5
-            } else {
-                36.
+            (!tv).then_some(match menu {
+                Menu::Sound | Menu::Comments(None) => 36.5,
+                Menu::AudioDelay => self.shell.ui_ctx.get_untracked().sheet_row_height(),
+                _ => 36.,
             }),
             body,
             move |inside| self.hover_menu(tool, inside),
@@ -276,19 +277,16 @@ impl Player {
                 )
                 .test_id("player-choice-0"),
             )
-            .child(
-                percent_slider(
-                    ctx,
-                    "播放器音量",
-                    move || self.levels.volume.get().level,
-                    move || self.item.get() == self.volume_row(),
-                    move |v| {
-                        self.shell.note_touch_input();
-                        self.set_level(v);
-                    },
-                )
-                .test_id("player-volume"),
-            )
+            .child(volume_slider(
+                ctx,
+                "player-volume",
+                move || self.levels.volume.get().level,
+                move || self.item.get() == self.volume_row(),
+                move |v| {
+                    self.shell.note_touch_input();
+                    self.set_level(v);
+                },
+            ))
     }
 
     pub(super) fn volume_key(self, key: &str) {
@@ -329,9 +327,9 @@ impl Player {
         });
     }
 
-    pub(super) fn step_audio_delay(self, delta: i32) {
-        let current = self.shell.preferences.with_untracked(|p| p.audio_delay_ms);
-        self.set_audio_delay(current.saturating_add(delta));
+    fn reset_audio_delay(self) {
+        self.set_audio_delay(0);
+        self.message("音画同步已重置");
     }
 
     pub(super) fn flush_audio_delay(self) {
@@ -347,130 +345,31 @@ impl Player {
     }
 
     pub(super) fn audio_delay_controls(self) -> View {
-        use crate::kit::sheet::step_slider;
-        use crate::tokens::TypeScale;
-        use media_core::playback::{
-            AUDIO_DELAY_COARSE_STEP_MS, AUDIO_DELAY_MAX_MS, AUDIO_DELAY_MIN_MS,
-            AUDIO_DELAY_STEP_MS, format_audio_delay_ms, normalize_audio_delay_ms,
-        };
-        let ctx = self.shell.ui_ctx;
-        let steps = ((AUDIO_DELAY_MAX_MS - AUDIO_DELAY_MIN_MS) / AUDIO_DELAY_STEP_MS) as u16;
-        let current = move || self.shell.preferences.with(|p| p.audio_delay_ms);
-        let step_buttons = (!self.shell.tv).then(|| {
-            let btn = |id: &'static str, label: &'static str, delta: i32| {
-                kit::controls::button(
-                    ctx,
-                    None,
-                    label,
-                    kit::controls::ButtonVariant::Ghost,
-                    || false,
-                    || false,
-                    move || {
-                        let cur = current();
-                        normalize_audio_delay_ms(cur.saturating_add(delta)) != cur
-                    },
-                    move || {
-                        self.shell.note_touch_input();
-                        self.step_audio_delay(delta);
-                    },
-                )
-                .test_id(id)
-                .h(px(32.))
-            };
-            view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(4.))
-                .px(px(12.))
-                .pb(px(6.))
-                .child(btn(
-                    "player-audio-delay-minus-100",
-                    "-100",
-                    -AUDIO_DELAY_COARSE_STEP_MS,
-                ))
-                .child(btn(
-                    "player-audio-delay-minus-25",
-                    "-25",
-                    -AUDIO_DELAY_STEP_MS,
-                ))
-                .child(btn(
-                    "player-audio-delay-plus-25",
-                    "+25",
-                    AUDIO_DELAY_STEP_MS,
-                ))
-                .child(btn(
-                    "player-audio-delay-plus-100",
-                    "+100",
-                    AUDIO_DELAY_COARSE_STEP_MS,
-                ))
-        });
-        view()
-            .px(px(4.))
-            .child(
-                step_slider(
-                    ctx,
-                    "音画同步",
-                    steps,
-                    move || {
-                        ((current() - AUDIO_DELAY_MIN_MS) / AUDIO_DELAY_STEP_MS)
-                            .clamp(0, i32::from(steps)) as u16
-                    },
-                    move || format_audio_delay_ms(current()),
-                    move || self.item.get() == 0,
-                    move |step| {
-                        self.shell.note_touch_input();
-                        self.set_audio_delay(
-                            AUDIO_DELAY_MIN_MS + i32::from(step) * AUDIO_DELAY_STEP_MS,
-                        );
-                    },
-                )
-                .test_id("player-audio-delay"),
-            )
-            .children(step_buttons)
-            .child(
-                view().px(px(12.)).pb(px(6.)).child(
-                    text("声音偏慢调负值 (−)，声音偏快调正值 (+)")
-                        .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
-                        .text_color(tokens::MUTED),
-                ),
-            )
-            .child(
-                kit::sheet::sheet_row(
-                    ctx,
-                    None,
-                    "恢复同步",
-                    Some(SharedString::from("0 ms")),
-                    move || self.item.get() == 1,
-                    || false,
-                    false,
-                    true,
-                    move || {
-                        self.shell.note_touch_input();
-                        self.set_audio_delay(0);
-                        self.message("音画同步已重置");
-                    },
-                )
-                .test_id("player-audio-delay-reset"),
-            )
+        kit::sheet::audio_delay_controls(
+            self.shell.ui_ctx,
+            "player-audio-delay",
+            move || self.shell.preferences.with(|p| p.audio_delay_ms),
+            self.item,
+            move |ms| {
+                self.shell.note_touch_input();
+                self.set_audio_delay(ms);
+            },
+            move || {
+                self.shell.note_touch_input();
+                self.reset_audio_delay();
+            },
+        )
     }
 
     pub(super) fn audio_delay_key(self, key: &str) {
-        use media_core::playback::{AUDIO_DELAY_COARSE_STEP_MS, AUDIO_DELAY_STEP_MS};
-        let at = self.item.get_untracked();
-        match key {
-            "up" | "shiftTab" => self.item.set(0),
-            "down" | "tab" => self.item.set(1),
-            "left" if at == 0 => self.step_audio_delay(-AUDIO_DELAY_STEP_MS),
-            "right" if at == 0 => self.step_audio_delay(AUDIO_DELAY_STEP_MS),
-            "pageUp" => self.step_audio_delay(-AUDIO_DELAY_COARSE_STEP_MS),
-            "pageDown" => self.step_audio_delay(AUDIO_DELAY_COARSE_STEP_MS),
-            "ok" if at == 1 => {
-                self.set_audio_delay(0);
-                self.message("音画同步已重置");
-            }
-            "back" | "menu" | "ok" => self.menu_back(Menu::AudioDelay),
-            _ => {}
-        }
+        kit::sheet::audio_delay_key(
+            key,
+            self.shell.tv,
+            self.item,
+            self.shell.preferences.with_untracked(|p| p.audio_delay_ms),
+            |ms| self.set_audio_delay(ms),
+            || self.reset_audio_delay(),
+            || self.menu_back(Menu::AudioDelay),
+        );
     }
 }

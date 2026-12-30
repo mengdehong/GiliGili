@@ -507,6 +507,45 @@ mod tests {
     }
 
     #[test]
+    fn live_pages_and_later_ids_reopen_only_for_the_same_reader_and_expire() {
+        use app_core::{
+            live_browse::LiveRoomPage,
+            snapshots::{live_area, live_following, watch_later_index},
+        };
+        use std::num::NonZeroU32;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(FILENAME);
+        let clock = Clock::default();
+        let uid = NonZeroU64::MIN;
+        let other = NonZeroU64::new(2).unwrap();
+        let parent = NonZeroU32::MIN;
+        let area = live_area(Some(uid), parent, None);
+        {
+            let store = clock.open(&path, MAX_BYTES);
+            let page = LiveRoomPage { rooms: vec![], has_next: false };
+            area.write(&store, &page);
+            live_following(uid).write(&store, &page);
+            watch_later_index(uid).write(&store, &vec![other]);
+        }
+        let store = clock.open(&path, MAX_BYTES);
+        assert!(matches!(area.read(&store), SnapshotLookup::Fresh(_)));
+        for key in [
+            live_area(None, parent, None),
+            live_area(Some(uid), parent, Some(parent)),
+            live_following(other),
+        ] {
+            assert!(matches!(key.read(&store), SnapshotLookup::Miss));
+        }
+        assert_eq!(watch_later_index(other).read(&store), SnapshotLookup::Miss);
+        clock.advance(Duration::from_secs(60));
+        assert!(matches!(area.read(&store), SnapshotLookup::Miss));
+        assert!(matches!(live_following(uid).read(&store), SnapshotLookup::Miss));
+        assert_eq!(watch_later_index(uid).read(&store), SnapshotLookup::Fresh(vec![other]));
+        clock.advance(Duration::from_secs(60));
+        assert_eq!(watch_later_index(uid).read(&store), SnapshotLookup::Miss);
+    }
+
+    #[test]
     fn media_pages_reopen_per_account_and_expire_without_reviving_removed_entries() {
         use app_core::{
             links::{LinkTarget, VideoLink},
@@ -532,6 +571,7 @@ mod tests {
                 progress,
                 duration: Some(Duration::from_secs(120)),
                 viewed_at: None,
+                is_live: None,
                 queueable: true,
             }],
             next: Some(Cursor::Page(std::num::NonZeroU32::new(2).unwrap())),

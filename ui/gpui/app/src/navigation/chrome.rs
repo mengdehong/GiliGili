@@ -1,7 +1,6 @@
-use std::{
-    ops::RangeInclusive,
-    time::{Duration, Instant},
-};
+use std::{ops::RangeInclusive, time::Duration};
+
+use ui_core::time::FrameInstant as Instant;
 
 use app_core::{accounts::Purpose, space::account::ProfileSummary};
 use gpui_kit::{
@@ -11,8 +10,7 @@ use gpui_kit::{
     base::{Transition, TransitionState, motion::Presence},
     canvas,
     component::{
-        Disableable, Icon, Selectable, Sizable,
-        spinner::Spinner,
+        Disableable, Icon, Selectable,
         button::{Button, ButtonVariants},
         menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     },
@@ -139,6 +137,7 @@ struct SidebarDrag {
 pub(crate) struct Sidebar {
     drag: Option<SidebarDrag>,
     hovered: Option<Destination>,
+    pub(super) replay: Option<(Destination, Instant)>,
     downloads: u64,
     queue: Option<gpui_kit::Subscription>,
     motion: TransitionState<f32>,
@@ -281,7 +280,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<SidebarLayout> {
-        if self.sidebar.queue.is_none() {
+        if self.sidebar.queue.is_none() && ui_core::capabilities().offline_downloads {
             let queue = crate::downloads::global(cx);
             let pending = |queue: &ui_downloads::Downloads| {
                 use app_core::offline::State;
@@ -660,21 +659,6 @@ impl MainView {
         let avatar = account
             .as_ref()
             .and_then(|(_, summary)| summary.and_then(|summary| summary.avatar.as_ref()));
-        let icon = match avatar {
-            Some(url) => ui::avatar(Some(url))
-                .size(icon_size)
-                .flex_none()
-                .rounded_full()
-                .into_any_element(),
-            None => {
-                let icon = if bottom {
-                    Icon::new(destination.icon())
-                } else {
-                    ui::icons::sidebar_icon(destination.icon())
-                };
-                icon.size(icon_size).into_any_element()
-            }
-        };
         let label = if let Some((name, _)) = account {
             format!("{} · {name}", destination.label())
         } else {
@@ -687,19 +671,17 @@ impl MainView {
             _ => position.and_then(|position| self.guide.hints.primary(position)),
         };
         let action = selected.then(|| self.reselect_action(destination, cx)).flatten();
-        let icon = match action {
-            Some(Reselect::Loading) => Spinner::new()
-                .icon(IconName::RefreshCw)
-                .with_size(icon_size)
-                .into_any_element(),
-            Some(Reselect::Top { .. }) => TopIcon {
-                icon,
-                hovered: self.sidebar.hovered == Some(destination),
-                size: icon_size,
-            }
-            .into_any_element(),
-            _ => icon,
-        };
+        let icon = NavigationIcon {
+            destination,
+            avatar: avatar.map(|url| ui::avatar(Some(url))),
+            size: icon_size,
+            bold: !bottom,
+            hovered: self.sidebar.hovered == Some(destination),
+            selected,
+            action,
+            replay: self.sidebar.replay,
+        }
+        .into_any_element();
         let (icon, trailing) = match hint {
             Some(key) if bottom || compact_badge => (
                 div()
@@ -734,7 +716,7 @@ impl MainView {
             } else if view.sidebar.hovered == Some(destination) {
                 view.sidebar.hovered = None;
             }
-            if selected {
+            if selected || !cx.reduce_motion() {
                 cx.notify();
             }
         }))
@@ -821,14 +803,49 @@ impl MainView {
 }
 
 #[derive(IntoElement)]
-struct TopIcon {
-    icon: gpui_kit::AnyElement,
-    hovered: bool,
+struct NavigationIcon {
+    destination: Destination,
+    avatar: Option<Div>,
     size: Pixels,
+    bold: bool,
+    hovered: bool,
+    selected: bool,
+    action: Option<Reselect>,
+    replay: Option<(Destination, Instant)>,
 }
 
-impl RenderOnce for TopIcon {
+impl RenderOnce for NavigationIcon {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let name = self.destination.icon();
+        let icon = if let Some(avatar) = self.avatar {
+            avatar.size(self.size).flex_none().rounded_full().into_any_element()
+        } else if let Some(glyph) = ui::icons::motion::named(name) {
+            if self.selected
+                && let Some((destination, start)) = self.replay
+                && destination == self.destination
+                && !cx.reduce_motion()
+                && window.is_window_active()
+            {
+                let elapsed = cx.background_executor().now().saturating_duration_since(start);
+                let duration = Duration::from_millis(glyph.duration_ms);
+                if elapsed < duration {
+                    window.request_animation_frame();
+                    let progress = elapsed.as_secs_f32() / duration.as_secs_f32();
+                    return ui::icons::motion::frame(glyph, self.size, self.bold, progress);
+                }
+            }
+            ui::icons::motion::symbol(glyph, self.size, self.bold, self.hovered && !self.selected)
+        } else {
+            let icon = if self.bold {
+                ui::icons::bold_icon(name)
+            } else {
+                Icon::new(name)
+            };
+            icon.size(self.size).into_any_element()
+        };
+        if !matches!(self.action, Some(Reselect::Top { .. })) {
+            return icon;
+        }
         let reveal = Presence::new("navigation-action", self.hovered)
             .transition(Transition::new(ui::motion::HOVER))
             .sample(window, cx);
@@ -836,23 +853,72 @@ impl RenderOnce for TopIcon {
             .relative()
             .flex_none()
             .size(self.size)
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .opacity(1. - reveal.progress)
-                    .child(self.icon),
-            )
+            .child(div().absolute().inset_0().opacity(1. - reveal.progress).child(icon))
             .when(reveal.should_render(), |icon| {
-                icon.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .opacity(reveal.progress)
-                        .child(Icon::new(IconName::ArrowUp).size(self.size)),
-                )
+                icon.child(div().absolute().inset_0().opacity(reveal.progress).child(
+                    ui::icons::motion::symbol(
+                        &ui_core::motion::glyph::BACK_TOP,
+                        self.size,
+                        false,
+                        self.hovered,
+                    ),
+                ))
             })
+            .into_any_element()
     }
+}
+
+#[test]
+fn refresh_replays_the_selected_icon_once_even_while_hovered() {
+    use gpui_kit::{TestAppContext, TestDispatcher, VisualTestContext};
+
+    #[derive(Default)]
+    struct Item(Option<(Destination, Instant)>);
+
+    impl Render for Item {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            NavigationIcon {
+                destination: Destination::Anime,
+                avatar: None,
+                size: px(20.),
+                bold: true,
+                hovered: true,
+                selected: true,
+                action: Some(Reselect::Loading),
+                replay: self.0,
+            }
+        }
+    }
+
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let executor = app.executor();
+    let (item, cx) = app.add_window_view(|_, _| Item::default());
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let replay = |cx: &mut VisualTestContext, destination| {
+        item.update(cx, |item, cx| {
+            item.0 = Some((destination, cx.background_executor().now()));
+            cx.notify();
+        });
+    };
+    let animating = |cx: &mut VisualTestContext, ms| {
+        executor.advance_clock(Duration::from_millis(ms));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("motion-icon-layers").is_some()
+    };
+    let duration = ui_core::motion::glyph::ANIME.duration_ms;
+    replay(cx, Destination::Anime);
+    assert!(animating(cx, duration / 2));
+    replay(cx, Destination::Anime);
+    assert!(animating(cx, duration / 2));
+    assert!(!animating(cx, duration));
+    assert!(!animating(cx, 150));
+    replay(cx, Destination::Home);
+    assert!(!animating(cx, 100));
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    replay(cx, Destination::Anime);
+    assert!(!animating(cx, 100));
 }
 
 fn sidebar_spacing(height: f32, scale: f32, reveal: f32, count: usize) -> [f32; 3] {

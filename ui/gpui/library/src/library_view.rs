@@ -142,6 +142,20 @@ impl LibraryVisit {
 }
 
 impl LibraryList {
+    fn open_mode(self) -> LoadMode {
+        match self {
+            Self::History => LoadMode::Open,
+            Self::WatchLater => LoadMode::Revalidate,
+        }
+    }
+
+    fn refresh_due(self, elapsed: std::time::Duration) -> bool {
+        match self {
+            Self::History => elapsed >= app_core::snapshots::LIBRARY_FRESH,
+            Self::WatchLater => elapsed >= crate::REENTRY_INTERVAL,
+        }
+    }
+
     fn label(&self) -> &'static str {
         match self {
             Self::History => Library::History.label(),
@@ -327,6 +341,7 @@ enum Revalidation {
     Refreshing {
         _task: Task<()>,
     },
+    Pending(Box<ListPage>),
     Failed,
 }
 
@@ -369,7 +384,7 @@ impl ContentsState {
 
 pub struct LibraryView {
     preview: bool,
-    last_checked: std::time::Instant,
+    last_checked: ui_core::time::Instant,
     restore_offset: Option<f32>,
     list: LibraryList,
     search: Entity<InputState>,
@@ -406,7 +421,7 @@ impl LibraryView {
         if matches!(view.list, LibraryList::History) {
             watch_sync::refresh(false, cx);
         }
-        view.load_first_page(&[], previous, LoadMode::Open, false, cx);
+        view.load_first_page(&[], previous, view.list.open_mode(), false, cx);
         view
     }
 
@@ -437,7 +452,7 @@ impl LibraryView {
         });
         Self {
             preview,
-            last_checked: std::time::Instant::now(),
+            last_checked: ui_core::time::Instant::now(),
             restore_offset: None,
             account_revision: AccountChanges::revision(cx, list.purpose()),
             history_watermark: 0,
@@ -467,9 +482,13 @@ impl LibraryView {
     }
 
     pub fn activate_preview(&mut self, entering: bool, cx: &mut Context<Self>) {
-        if entering && self.can_refresh() && !self.refreshing() {
+        if entering
+            && self.can_refresh()
+            && !self.refreshing()
+            && (matches!(self.list, LibraryList::History) || self.entries().is_none())
+        {
             let previous = self.account.as_ref().map(|account| account.uid);
-            self.load_first_page(&[], previous, LoadMode::Open, true, cx);
+            self.load_first_page(&[], previous, self.list.open_mode(), true, cx);
         } else {
             self.refresh_account(cx);
         }
@@ -532,10 +551,12 @@ impl LibraryView {
             self.first_page(&[], cx);
         } else if !self.actions.working()
             && !self.contents.is_revalidating()
-            && self.entries().is_some()
+            && (self.entries().is_some()
+                || !history
+                    && matches!(&self.contents, ContentsState::Failed(error) if error.can_retry()))
             && (self.local_history().is_some()
                 || self.entries().is_some_and(|entries| entries.merged.is_some())
-                || self.last_checked.elapsed() >= app_core::snapshots::LIBRARY_FRESH
+                || self.list.refresh_due(self.last_checked.elapsed())
                 || history
                     && self.account.as_ref().is_some_and(|account| {
                         watch_sync::history_revision(account.uid, cx) > self.history_watermark
@@ -594,13 +615,14 @@ impl LibraryView {
         cx: &mut Context<Self>,
     ) {
         let list = self.list;
-        if matches!(list, LibraryList::History) {
+        let history = matches!(list, LibraryList::History);
+        if history {
             self.history_watermark = watch_sync::history_watermark(cx);
         }
         let revision = AccountChanges::revision(cx, list.purpose());
         let keep = background && revision == self.account_revision && self.entries().is_some();
         self.contents.cancel_revalidation();
-        self.last_checked = std::time::Instant::now();
+        self.last_checked = ui_core::time::Instant::now();
         if revision != self.account_revision {
             self.account = None;
             self.selection = None;
@@ -621,10 +643,15 @@ impl LibraryView {
         let keyword = self.keyword.clone();
         let removed = removed.to_vec();
         let cacheable = removed.is_empty();
+        let history_flush = matches!(list, LibraryList::History)
+            .then(|| ui_core::services::LocalHistory::pending_flush(cx));
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn_read(Priority::page(keep), async move {
+                    if let Some(flush) = history_flush {
+                        flush.await;
+                    }
                     account(&api, list.purpose()).map(|account| {
                         let uid = account.as_ref().map(|account| account.uid);
                         let filter = if uid == previous { filter } else { initial };
@@ -705,6 +732,16 @@ impl LibraryView {
                                 return;
                             }
                             if !view.preview
+                                && !history
+                                && let ContentsState::Ready { revalidation, .. } = &mut view.contents
+                                && let Ok(loaded) = page
+                            {
+                                *revalidation = Revalidation::Pending(Box::new(loaded.page));
+                                view.apply_pending();
+                                cx.notify();
+                                return;
+                            }
+                            if !view.preview
                                 && page.is_ok()
                                 && (view.scroll.offset().y != gpui_kit::Pixels::ZERO
                                     || view.actions.working()
@@ -763,6 +800,18 @@ impl LibraryView {
         cx.notify();
     }
 
+    fn apply_pending(&mut self) {
+        if self.scroll.offset().y == gpui_kit::Pixels::ZERO
+            && self.selection.is_none()
+            && !self.actions.working()
+            && let ContentsState::Ready { contents, revalidation } = &mut self.contents
+            && matches!(revalidation, Revalidation::Pending(_))
+            && let Revalidation::Pending(page) = std::mem::take(revalidation)
+        {
+            *contents = Contents::Entries(Entries::boxed(*page, Vec::new(), None));
+        }
+    }
+
     fn combined_history(&self) -> bool {
         matches!(self.list, LibraryList::History)
             && self.account.is_some()
@@ -817,11 +866,17 @@ impl LibraryView {
         let category = self.history_filter.category.clone();
         let keyword = self.keyword.clone();
         let cookie = self.account.as_ref().map(|a| a.cookie.clone());
+        let history_flush = local
+            .is_some()
+            .then(|| ui_core::services::LocalHistory::pending_flush(cx));
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn_read(Priority::Background, async move {
                     if let Some(identity) = local {
+                        if let Some(flush) = history_flush {
+                            flush.await;
+                        }
                         let Cursor::Local(before) = request_cursor else {
                             return Err(RequestError::Unavailable("本机分页位置无效".into()));
                         };
@@ -944,6 +999,7 @@ mod tests {
                 progress: Some(Progress::Elapsed(Duration::from_secs(1))),
                 duration: None,
                 viewed_at: None,
+                is_live: None,
                 queueable: true,
             })
             .collect();
@@ -952,6 +1008,100 @@ mod tests {
             next: NonZeroU32::new(next).map(Cursor::Page),
             categories: None,
         }
+    }
+
+    #[test]
+    fn watch_later_rechecks_fresh_snapshots_and_coalesces_quick_reentry() {
+        use app_core::snapshots::SnapshotLookup;
+        let fresh = || SnapshotLookup::Fresh(1);
+        let later = LibraryList::WatchLater;
+        assert_eq!(later.open_mode().plan(fresh), (Some(1), true));
+        assert!(!later.refresh_due(Duration::from_millis(500)));
+        assert!(later.refresh_due(Duration::from_secs(2)));
+        assert_eq!(LibraryList::History.open_mode().plan(fresh), (Some(1), false));
+        assert!(!LibraryList::History.refresh_due(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn watch_later_keeps_scrolled_pages_until_returning_to_the_top() {
+        use gpui_kit::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point, px};
+
+        struct Pane(Entity<LibraryView>);
+        impl Render for Pane {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                gpui_kit::div()
+                    .flex()
+                    .flex_col()
+                    .w(px(720.))
+                    .h(px(480.))
+                    .child(self.0.clone())
+            }
+        }
+
+        let mut app = library_app(Incognito::Off);
+        let mut library = None;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            window.set_rem_size(ui_kit::ui::BASE_REM_SIZE);
+            let view = cx.new(|cx| {
+                let visit = LibraryVisit::new(LibraryList::WatchLater);
+                let mut view = LibraryView::new(visit, false, window, cx);
+                let mut entries = Entries::boxed(page(1..=20, 2), vec![], None);
+                entries.append(page(21..=40, 0));
+                view.contents = ContentsState::Ready {
+                    contents: Contents::Entries(entries),
+                    revalidation: Revalidation::Fresh,
+                };
+                view
+            });
+            library = Some(view.clone());
+            Root::new(cx.new(|_| Pane(view)), window, cx)
+        });
+        let library = library.unwrap();
+        cx.run_until_parked();
+        let position = cx.update(|_, cx| library.read(cx).scroll.bounds().center());
+        cx.simulate_mouse_move(position, None, Default::default());
+        let scroll = |y| ScrollEvent {
+            position,
+            source: ScrollSource::Trackpad,
+            delta: ScrollDelta::Pixels(point(px(0.), px(y))),
+            touch_phase: TouchPhase::Moved,
+            ..Default::default()
+        };
+        cx.simulate_event(scroll(-240.));
+        cx.run_until_parked();
+        let offset = cx.update(|_, cx| {
+            library.update(cx, |view, cx| {
+                let offset = view.scroll.offset().y;
+                assert!(
+                    offset < px(0.),
+                    "bounds={:?} max={:?}",
+                    view.scroll.bounds(),
+                    view.scroll.max_offset()
+                );
+                if let ContentsState::Ready { revalidation, .. } = &mut view.contents {
+                    *revalidation = Revalidation::Pending(Box::new(page(2..=18, 0)));
+                }
+                view.apply_pending();
+                cx.notify();
+                offset
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let view = library.read(cx);
+            assert_eq!(view.scroll.offset().y, offset);
+            assert_eq!(view.entries().unwrap().items.len(), 40);
+        });
+        cx.simulate_event(scroll(400.));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let view = library.read(cx);
+            assert_eq!(view.scroll.offset().y, px(0.));
+            let entries = view.entries().unwrap();
+            assert_eq!(entries.items[0].title, "2");
+            assert_eq!(entries.items.len(), 17);
+            assert!(matches!(entries.next, Append::Finished));
+        });
     }
 
     #[test]
@@ -1166,36 +1316,39 @@ mod tests {
     fn watch_later_cards_start_a_queue_in_preview_grid_and_list() {
         use std::{cell::RefCell, rc::Rc};
 
+        let mut app = library_app(Incognito::Off);
+        let opened = Rc::new(RefCell::new(None));
+        let mut library = None;
+        let list = LibraryList::WatchLater;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            window.set_rem_size(ui_kit::ui::BASE_REM_SIZE);
+            let view = cx.new(|cx| LibraryView::new(LibraryVisit::new(list), true, window, cx));
+            let events = opened.clone();
+            cx.subscribe(&view, move |_, _, event, _| {
+                if let LibraryEvent::Playlist(playback) = event {
+                    events.replace(Some(playback.clone()));
+                }
+            })
+            .detach();
+            library = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let library = library.unwrap();
         for layout in [None, Some(MediaLayout::Grid), Some(MediaLayout::List)] {
-            let mut app = library_app(Incognito::Off);
-            let opened = Rc::new(RefCell::new(None));
-            let (_, cx) = app.add_window_view(|window, cx| {
-                window.set_rem_size(ui_kit::ui::BASE_REM_SIZE);
-                let view = cx.new(|cx| {
-                    let list = LibraryList::WatchLater;
-                    let mut visit = LibraryVisit::new(list);
-                    visit.layout = layout.unwrap_or_default();
-                    let mut view = LibraryView::new(visit, layout.is_none(), window, cx);
-                    let mut page = page(1..=4, 0);
-                    page.items[2].queueable = false;
-                    view.contents = ContentsState::Ready {
-                        contents: Contents::Entries(Entries::boxed(
-                            page,
-                            vec![],
-                            view.preview.then_some(list),
-                        )),
-                        revalidation: Revalidation::Fresh,
-                    };
-                    view
-                });
-                let events = opened.clone();
-                cx.subscribe(&view, move |_, _, event, _| {
-                    if let LibraryEvent::Playlist(playback) = event {
-                        events.replace(Some(playback.clone()));
-                    }
-                })
-                .detach();
-                Root::new(view, window, cx)
+            library.update(cx, |view, cx| {
+                view.preview = layout.is_none();
+                view.layout = layout.unwrap_or_default();
+                let mut page = page(1..=4, 0);
+                page.items[2].queueable = false;
+                view.contents = ContentsState::Ready {
+                    contents: Contents::Entries(Entries::boxed(
+                        page,
+                        vec![],
+                        view.preview.then_some(list),
+                    )),
+                    revalidation: Revalidation::Fresh,
+                };
+                cx.notify();
             });
             cx.run_until_parked();
             let card = cx.update(|window, _| {

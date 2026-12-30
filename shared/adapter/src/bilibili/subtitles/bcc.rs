@@ -229,4 +229,88 @@ mod tests {
             assert_eq!(export_bilibili(input, SubtitleFormat::Json).unwrap(), input);
         }
     }
+
+    mod property_tests {
+        use super::*;
+        use media_core::subtitles::{Transcript, TranscriptFormat};
+        use proptest::prelude::*;
+
+        fn timing_token_strategy() -> impl Strategy<Value = String> {
+            prop_oneof![
+                Just("0".to_owned()),
+                Just("-0.0".to_owned()),
+                Just("-1".to_owned()),
+                Just("1e300".to_owned()),
+                Just("1e309".to_owned()),
+                Just("\"bad\"".to_owned()),
+                Just("null".to_owned()),
+                (0u64..=10_000_000u64).prop_map(|ms| format!("{:.4}", ms as f64 / 1000.0)),
+            ]
+        }
+
+        fn content_strategy() -> impl Strategy<Value = String> {
+            prop_oneof![
+                Just(String::new()),
+                Just(" \t\r\n ".to_owned()),
+                Just("A & B < C --> D".to_owned()),
+                Just("第一行\r\n第二行\r第三行".to_owned()),
+                ".{0,32}",
+            ]
+        }
+
+        fn bcc_json_strategy() -> impl Strategy<Value = String> {
+            let cue = (timing_token_strategy(), timing_token_strategy(), content_strategy()).prop_map(
+                |(from, to, content)| {
+                    let content_json = serde_json::to_string(&content).unwrap();
+                    format!(r#"{{"from":{from},"to":{to},"content":{content_json}}}"#)
+                },
+            );
+            prop_oneof![
+                ".*",
+                prop::collection::vec(cue, 0..=8)
+                    .prop_map(|cues| format!(r#"{{"body":[{}]}}"#, cues.join(","))),
+            ]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 128,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn adversarial_bcc_inputs_never_panic_and_satisfy_export_invariants(
+                json in bcc_json_strategy(),
+                limit in 0usize..=10,
+            ) {
+                if let Ok(cues) = timed(&json, limit) {
+                    prop_assert!(cues.len() <= limit);
+                    let parts: Vec<_> = cues.into_iter().map(Cue::into_parts).collect();
+                    for pair in parts.windows(2) {
+                        prop_assert!(pair[0].0 <= pair[1].0);
+                    }
+                    for (start, end, text) in &parts {
+                        prop_assert!(end > start);
+                        prop_assert!(!text.is_empty());
+                    }
+                }
+                if let Ok(vtt) = cached(&json, limit) {
+                    prop_assert_ne!(vtt.as_str(), "WEBVTT\n\n");
+                    prop_assert!(vtt.starts_with("WEBVTT\n\n"));
+                }
+                if let Ok(raw) = export_bilibili(&json, SubtitleFormat::Json) {
+                    prop_assert_eq!(raw, json.as_str());
+                }
+                if let Ok(vtt) = export_bilibili(&json, SubtitleFormat::WebVtt) {
+                    prop_assert!(vtt.starts_with("WEBVTT\n\n"));
+                    let _ = Transcript::parse(&vtt, TranscriptFormat::WebVtt);
+                }
+                if let Ok(srt) = export_bilibili(&json, SubtitleFormat::Srt) {
+                    let _ = Transcript::parse(&srt, TranscriptFormat::Srt);
+                }
+                let _ = Transcript::parse(&json, TranscriptFormat::SubStation);
+            }
+        }
+    }
 }

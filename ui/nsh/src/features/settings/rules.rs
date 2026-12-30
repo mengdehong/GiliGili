@@ -10,7 +10,7 @@ use crate::{
     },
     tokens::{self, ControlScale, TypeScale},
 };
-use mobile_client::comments::{Comments, Rule, RuleKind, matching_rules};
+use nsh_client::comments::{Comments, Rule, RuleKind, matching_rules};
 
 const FILTERS: [Option<RuleKind>; 4] = [
     None,
@@ -563,149 +563,185 @@ impl Rules {
                                 move || self.filters(),
                             )),
                     )
-                    .child(when(
-                        move || self.count() == 0,
-                        move || {
-                            view()
-                                .items_center()
-                                .mt(px(32.))
-                                .child(
-                                    text(move || {
-                                        if self.filtered() {
-                                            "没有匹配的规则"
-                                        } else {
-                                            "暂无屏蔽规则"
-                                        }
-                                    })
-                                    .text_size(move || {
-                                        px(TypeScale::for_distance(ctx.get().distance).body)
-                                    })
-                                    .text_color(tokens::INK),
-                                )
-                                .child(
-                                    text(move || {
-                                        if self.filtered() {
-                                            "试试其他关键词或类别"
-                                        } else {
-                                            "规则只在本机生效"
-                                        }
-                                    })
-                                    .text_size(move || {
-                                        px(TypeScale::for_distance(ctx.get().distance).meta)
-                                    })
-                                    .text_color(tokens::MUTED)
-                                    .mt(px(tokens::space::SM)),
-                                )
-                        },
-                    ))
                     .child(
-                        view()
-                            .flex_1()
-                            .min_h_0()
-                            .pl(move || px(ctx.get().overscan_padding().left))
-                            .pr(move || px(ctx.get().overscan_padding().right))
-                            .pb(move || px(ctx.get().overscan_padding().bottom))
-                            .child(
-                                list(
-                                    move || self.count(),
-                                    move |at| {
-                                        let row = move || {
-                                            let i = self.source_index(at.index())?;
-                                            self.shell
-                                                .preferences
-                                                .with(|p| p.danmaku.rules().get(i).cloned())
-                                        };
-                                        let value = move || {
-                                            row().map_or_else(String::new, |r| {
-                                                r.parts().1.into_owned()
-                                            })
-                                        };
-                                        let kind =
-                                            move || row().map_or("", |r| r.parts().0.label());
-                                        let row_focused =
-                                            move || self.focused(Focus::Row(at.index()));
-                                        let row_editing = move || {
-                                            self.editing.get().is_some_and(|i| {
-                                                self.source_index(at.index()) == Some(i)
-                                            })
-                                        };
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .gap(px(tokens::space::SM))
-                                            .p(px(tokens::space::SM))
-                                            .border_b_1()
-                                            .border_color(move || tokens::INK.rgba().opacity(0.05))
-                                            .child(focus_chrome(
-                                                view()
-                                                    .flex_1()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap(px(tokens::space::MD))
-                                                    .p(px(tokens::space::MD))
-                                                    .role(AccessibilityRole::Button)
-                                                    .label(move || {
-                                                        format!("编辑{} {}", kind(), value())
-                                                    })
-                                                    .bind_test_id(move || {
-                                                        format!("rule-{}", at.index())
-                                                    })
-                                                    .on_press(move || {
-                                                        self.touch(Focus::Row(at.index()))
-                                                    })
-                                                    .child(
-                                                        text(kind)
-                                                            .text_size(move || {
-                                                                px(TypeScale::for_distance(
-                                                                    ctx.get().distance,
-                                                                )
-                                                                .meta)
-                                                            })
-                                                            .text_color(tokens::ACCENT),
-                                                    )
-                                                    .child(
-                                                        text(value)
-                                                            .text_color(tokens::INK)
-                                                            .text_size(move || {
-                                                                px(TypeScale::for_distance(
-                                                                    ctx.get().distance,
-                                                                )
-                                                                .body)
-                                                            })
-                                                            .number_of_lines(3)
-                                                            .flex_1(),
-                                                    ),
-                                                ctx,
-                                                row_focused,
-                                                row_editing,
-                                                tokens::radius::MD,
-                                            ))
-                                            .child(
-                                                icon_button(
-                                                    ctx,
-                                                    ERASE,
-                                                    "删除屏蔽词",
-                                                    move || self.focused(Focus::Delete(at.index())),
-                                                    || false,
-                                                    move || self.touch(Focus::Delete(at.index())),
-                                                )
-                                                .bind_test_id(move || {
-                                                    format!("rule-erase-{}", at.index())
-                                                }),
-                                            )
-                                    },
-                                )
-                                .key_at(move |i| self.source_index(i))
-                                .element_ref(&self.list)
-                                .estimated_item_size(move || {
-                                    px(ControlScale::for_distance(ctx.get().distance).button + 24.)
-                                })
+                        crate::kit::tabs::swipe_tabs(self.shell, move |swipe| {
+                            if !self.is_open_untracked()
+                                || !untracked(|| self.filtering_available())
+                                || self.remove.get_untracked().is_some()
+                                || self.editing.get_untracked().is_some()
+                                || self.busy.get_untracked()
+                            {
+                                return;
+                            }
+                            if let Some(index) = swipe.index(&FILTERS, self.filter.get_untracked())
+                            {
+                                self.activate(Focus::Filter(index));
+                            }
+                        })
+                        .map(crate::kit::transition::changes(
+                            ctx,
+                            move || {
+                                FILTERS
+                                    .iter()
+                                    .position(|kind| *kind == self.filter.get())
+                                    .unwrap_or_default()
+                            },
+                            crate::kit::transition::ordered,
+                        ))
+                        .test_id("rules-content")
+                        .flex_1()
+                        .min_h_0()
+                        .child(when(
+                            move || self.count() == 0,
+                            move || {
+                                view()
+                                    .items_center()
+                                    .mt(px(32.))
+                                    .child(
+                                        text(move || {
+                                            if self.filtered() {
+                                                "没有匹配的规则"
+                                            } else {
+                                                "暂无屏蔽规则"
+                                            }
+                                        })
+                                        .text_size(move || {
+                                            px(TypeScale::for_distance(ctx.get().distance).body)
+                                        })
+                                        .text_color(tokens::INK),
+                                    )
+                                    .child(
+                                        text(move || {
+                                            if self.filtered() {
+                                                "试试其他关键词或类别"
+                                            } else {
+                                                "规则只在本机生效"
+                                            }
+                                        })
+                                        .text_size(move || {
+                                            px(TypeScale::for_distance(ctx.get().distance).meta)
+                                        })
+                                        .text_color(tokens::MUTED)
+                                        .mt(px(tokens::space::SM)),
+                                    )
+                            },
+                        ))
+                        .child(
+                            view()
                                 .flex_1()
-                                .keyboard_taps(KeyboardTaps::Handled)
-                                .on_scroll_drag_start(
-                                    move |_: &Point<Points>| self.shell.note_touch_input(),
+                                .min_h_0()
+                                .pl(move || px(ctx.get().overscan_padding().left))
+                                .pr(move || px(ctx.get().overscan_padding().right))
+                                .pb(move || px(ctx.get().overscan_padding().bottom))
+                                .child(
+                                    list(
+                                        move || self.count(),
+                                        move |at| {
+                                            let row = move || {
+                                                let i = self.source_index(at.index())?;
+                                                self.shell
+                                                    .preferences
+                                                    .with(|p| p.danmaku.rules().get(i).cloned())
+                                            };
+                                            let value = move || {
+                                                row().map_or_else(String::new, |r| {
+                                                    r.parts().1.into_owned()
+                                                })
+                                            };
+                                            let kind =
+                                                move || row().map_or("", |r| r.parts().0.label());
+                                            let row_focused =
+                                                move || self.focused(Focus::Row(at.index()));
+                                            let row_editing = move || {
+                                                self.editing.get().is_some_and(|i| {
+                                                    self.source_index(at.index()) == Some(i)
+                                                })
+                                            };
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap(px(tokens::space::SM))
+                                                .p(px(tokens::space::SM))
+                                                .border_b_1()
+                                                .border_color(move || {
+                                                    tokens::INK.rgba().opacity(0.05)
+                                                })
+                                                .child(focus_chrome(
+                                                    view()
+                                                        .flex_1()
+                                                        .flex_row()
+                                                        .items_center()
+                                                        .gap(px(tokens::space::MD))
+                                                        .p(px(tokens::space::MD))
+                                                        .role(AccessibilityRole::Button)
+                                                        .label(move || {
+                                                            format!("编辑{} {}", kind(), value())
+                                                        })
+                                                        .bind_test_id(move || {
+                                                            format!("rule-{}", at.index())
+                                                        })
+                                                        .on_press(move || {
+                                                            self.touch(Focus::Row(at.index()))
+                                                        })
+                                                        .child(
+                                                            text(kind)
+                                                                .text_size(move || {
+                                                                    px(TypeScale::for_distance(
+                                                                        ctx.get().distance,
+                                                                    )
+                                                                    .meta)
+                                                                })
+                                                                .text_color(tokens::ACCENT),
+                                                        )
+                                                        .child(
+                                                            text(value)
+                                                                .text_color(tokens::INK)
+                                                                .text_size(move || {
+                                                                    px(TypeScale::for_distance(
+                                                                        ctx.get().distance,
+                                                                    )
+                                                                    .body)
+                                                                })
+                                                                .number_of_lines(3)
+                                                                .flex_1(),
+                                                        ),
+                                                    ctx,
+                                                    row_focused,
+                                                    row_editing,
+                                                    tokens::radius::MD,
+                                                ))
+                                                .child(
+                                                    icon_button(
+                                                        ctx,
+                                                        ERASE,
+                                                        "删除屏蔽词",
+                                                        move || {
+                                                            self.focused(Focus::Delete(at.index()))
+                                                        },
+                                                        || false,
+                                                        move || {
+                                                            self.touch(Focus::Delete(at.index()))
+                                                        },
+                                                    )
+                                                    .bind_test_id(move || {
+                                                        format!("rule-erase-{}", at.index())
+                                                    }),
+                                                )
+                                        },
+                                    )
+                                    .key_at(move |i| self.source_index(i))
+                                    .element_ref(&self.list)
+                                    .estimated_item_size(move || {
+                                        px(ControlScale::for_distance(ctx.get().distance).button
+                                            + 24.)
+                                    })
+                                    .flex_1()
+                                    .keyboard_taps(KeyboardTaps::Handled)
+                                    .on_scroll_drag_start(
+                                        move |_: &Point<Points>| self.shell.note_touch_input(),
+                                    ),
                                 ),
-                            ),
+                        ),
                     ),
             )
             .child(when(

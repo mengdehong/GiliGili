@@ -9,11 +9,12 @@ final class WindowLight {
     private weak var observedScreen: UIScreen?
     private var previous: CGFloat = 0
     private var applied: CGFloat = -1
+    private var lastSystemBrightness: CGFloat = -1
     private var observer: NSObjectProtocol?
     private(set) var systemLight: Int = 0
-    private let onSystemLightChanged: (Int) -> Void
+    private let onSystemLightChanged: (Int, Bool) -> Void
 
-    init(onSystemLightChanged: @escaping (Int) -> Void) {
+    init(onSystemLightChanged: @escaping (Int, Bool) -> Void) {
         self.onSystemLightChanged = onSystemLightChanged
     }
 
@@ -32,8 +33,15 @@ final class WindowLight {
             self.observer = nil
         }
         observedScreen = target
+        lastSystemBrightness = -1
         guard let target else { return }
-        refreshSystemLight(from: target)
+        let current = target.brightness
+        lastSystemBrightness = current
+        let level = Self.percent(from: current)
+        if level > 0 && level != systemLight {
+            systemLight = level
+            onSystemLightChanged(level, false)
+        }
         observer = NotificationCenter.default.addObserver(
             forName: UIScreen.brightnessDidChangeNotification,
             object: target,
@@ -48,18 +56,36 @@ final class WindowLight {
 
     func refreshSystemLight(from target: UIScreen?) {
         guard let target else { return }
-        if let id = screenId, Self.owners[id] === self, abs(target.brightness - applied) < 0.015 {
-            let level = Self.percent(from: previous)
-            if level > 0 && level != systemLight {
-                systemLight = level
-                onSystemLightChanged(level)
+        let current = target.brightness
+        if let id = screenId, Self.owners[id] === self {
+            if abs(current - applied) < 0.015 {
+                let level = Self.percent(from: previous)
+                if level > 0 && level != systemLight {
+                    systemLight = level
+                    onSystemLightChanged(level, false)
+                }
+                return
             }
+            Self.owners.removeValue(forKey: id)
+            screen = nil
+            screenId = nil
+            applied = -1
+            previous = current
+            lastSystemBrightness = current
+            let level = Self.percent(from: current)
+            if level > 0 { systemLight = level }
+            onSystemLightChanged(systemLight, true)
             return
         }
-        let level = Self.percent(from: target.brightness)
-        if level > 0 && level != systemLight {
-            systemLight = level
-            onSystemLightChanged(level)
+        let external = lastSystemBrightness >= 0 && abs(current - lastSystemBrightness) >= 0.015
+        lastSystemBrightness = current
+        let level = Self.percent(from: current)
+        let levelChanged = level > 0 && level != systemLight
+        if levelChanged { systemLight = level }
+        if external {
+            onSystemLightChanged(systemLight, true)
+        } else if levelChanged {
+            onSystemLightChanged(systemLight, false)
         }
     }
 
@@ -67,12 +93,27 @@ final class WindowLight {
         let current = target.brightness
         if let id = screenId, Self.owners[id] === self {
             if abs(current - applied) < 0.015 { return }
+            Self.owners.removeValue(forKey: id)
+            screen = nil
+            screenId = nil
+            applied = -1
             previous = current
+            lastSystemBrightness = current
+            let level = Self.percent(from: current)
+            if level > 0 { systemLight = level }
+            onSystemLightChanged(systemLight, true)
+            return
         }
+        if lastSystemBrightness >= 0 && abs(current - lastSystemBrightness) < 0.015 { return }
+        let external = lastSystemBrightness >= 0
+        lastSystemBrightness = current
         let level = Self.percent(from: current)
-        if level > 0 && level != systemLight {
-            systemLight = level
-            onSystemLightChanged(level)
+        let levelChanged = level > 0 && level != systemLight
+        if levelChanged { systemLight = level }
+        if external {
+            onSystemLightChanged(systemLight, true)
+        } else if levelChanged {
+            onSystemLightChanged(systemLight, false)
         }
     }
 
@@ -92,11 +133,13 @@ final class WindowLight {
             } else {
                 previous = currentBrightness
             }
+            lastSystemBrightness = previous
             Self.owners[targetId] = self
             screen = target
             screenId = targetId
         } else if abs(currentBrightness - applied) >= 0.015 {
             previous = currentBrightness
+            lastSystemBrightness = currentBrightness
         }
         let clamped = max(5, min(100, percent))
         let nextValue = CGFloat(clamped) / 100.0
@@ -116,12 +159,23 @@ final class WindowLight {
             return
         }
         Self.owners.removeValue(forKey: id)
-        if let target, abs(target.brightness - applied) < 0.015 && abs(previous - applied) >= 0.005 {
-            target.brightness = previous
+        if let target {
+            if abs(target.brightness - applied) < 0.015 {
+                lastSystemBrightness = previous
+                if abs(previous - applied) >= 0.005 {
+                    target.brightness = previous
+                }
+            } else {
+                lastSystemBrightness = target.brightness
+            }
         }
         applied = -1
-        if let target {
-            refreshSystemLight(from: target)
+        if target != nil {
+            let level = Self.percent(from: lastSystemBrightness)
+            if level > 0 && level != systemLight {
+                systemLight = level
+                onSystemLightChanged(level, false)
+            }
         }
     }
 
@@ -132,10 +186,11 @@ final class WindowLight {
             self.observer = nil
         }
         observedScreen = nil
+        lastSystemBrightness = -1
     }
     #else
     private(set) var systemLight: Int = 0
-    init(onSystemLightChanged: @escaping (Int) -> Void) { _ = onSystemLightChanged }
+    init(onSystemLightChanged: @escaping (Int, Bool) -> Void) { _ = onSystemLightChanged }
     func attach(to target: UIScreen?) { _ = target }
     func refreshSystemLight(from target: UIScreen?) { _ = target }
     func apply(screen target: UIScreen?, percent: Int) { _ = (target, percent) }

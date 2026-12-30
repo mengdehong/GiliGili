@@ -4,16 +4,13 @@ mod contacts;
 mod inbox;
 mod notices;
 
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, HashMap},
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, collections::HashMap, time::Duration};
+
+use ui_core::time::Instant;
 
 use app_core::{
     RequestError,
     accounts::Purpose,
-    comments::Emote,
     messages::{AssistantCursor, AssistantMessage, MessagesClient, NoticeKind, UnreadCounts},
 };
 use gpui_kit::{
@@ -207,7 +204,7 @@ pub struct MessagesView {
     inbox: InboxState,
     assistant_trigger: gpui_kit::FocusHandle,
     screen: Screen,
-    notice_emotes: Read<BTreeMap<String, Emote>>,
+    notice_emotes: ui_core::message_settings::NoticeEmotes,
     work: Option<Task<()>>,
     feedback: Option<String>,
     palette: Palette,
@@ -255,7 +252,7 @@ impl MessagesView {
             inbox: InboxState::default(),
             assistant_trigger: cx.focus_handle().tab_stop(true),
             screen: Screen::Inbox,
-            notice_emotes: Read::Idle,
+            notice_emotes: Default::default(),
             work: None,
             feedback: None,
             palette: Palette::LIGHT,

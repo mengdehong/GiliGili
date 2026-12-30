@@ -16,7 +16,7 @@ pub struct User {
     pub id: Option<NonZeroU64>,
     pub name: String,
     pub avatar: Option<String>,
-    pub level: Option<u32>,
+    pub level: Option<crate::space::Level>,
     pub followers: Option<u64>,
     pub following: Option<u64>,
     pub vip: bool,
@@ -121,9 +121,10 @@ pub fn header(
                     .items_center()
                     .px(px(4.))
                     .gap(px(8.))
-                    .child(dynamic(move || {
-                        UserCard::avatar(user.get().avatar, 38.).into_element()
-                    }))
+                    .child(UserCard::reactive_avatar(
+                        move || user.with(|profile| profile.avatar.clone()),
+                        || 38.,
+                    ))
                     .child(
                         view()
                             .flex_1()
@@ -145,22 +146,20 @@ pub fn header(
                                 )
                                 .font_weight(FontWeight::MEDIUM),
                             )
-                            .child(label(
-                                move || {
-                                    user.with(|profile| {
-                                        if profile.id.is_none() {
-                                            "同步进度与收藏".to_owned()
-                                        } else {
-                                            profile.level.map_or_else(
-                                                || "切换账号".to_owned(),
-                                                |level| format!("LV{level}  ·  切换账号"),
-                                            )
-                                        }
-                                    })
-                                },
-                                11.,
-                                MUTED,
-                            )),
+                            .child(dynamic(move || {
+                                user.with(|profile| {
+                                    let mut row = view().flex_row().items_center().min_w_0();
+                                    if profile.id.is_none() {
+                                        return row.child(label("同步进度与收藏", 11., MUTED));
+                                    }
+                                    if let Some(level) = profile.level {
+                                        row = row
+                                            .child(level.view(11.))
+                                            .child(label("  ·  ", 11., MUTED));
+                                    }
+                                    row.child(label("切换账号", 11., MUTED))
+                                })
+                            })),
                     ),
                 "登录或管理账号",
             )
@@ -234,17 +233,16 @@ pub fn account_strip(
         .items_center()
         .gap(px(10.))
         .p(px(10.))
-        .child(dynamic(move || {
-            UserCard::avatar(
-                user.get().avatar,
+        .child(UserCard::reactive_avatar(
+            move || user.with(|profile| profile.avatar.clone()),
+            move || {
                 if ctx.get().controls().layout == tokens::ControlLayout::Tv {
                     48.
                 } else {
                     40.
-                },
-            )
-            .into_element()
-        }))
+                }
+            },
+        ))
         .child(dynamic(move || {
             let profile = user.get();
             if profile.id.is_none() {
@@ -286,7 +284,7 @@ pub fn account_strip(
                             .px(px(10.))
                             .py(px(7.))
                             .rounded(px(5.))
-                            .bg(tokens::ACCENT),
+                            .bg(tokens::ACCENT_FILL),
                     );
             }
             let details = [
@@ -317,11 +315,7 @@ pub fn account_strip(
                         .number_of_lines(1),
                 )
                 .child(icon(CHEVRON_DOWN, 14., || tokens::MUTED.rgba()))
-                .child(
-                    profile
-                        .level
-                        .map(|v| label(format!("LV{v}"), scale.meta, tokens::ACCENT)),
-                )
+                .child(profile.level.map(|level| level.view(scale.meta)))
                 .child(
                     profile
                         .vip
@@ -412,12 +406,28 @@ impl Preview {
         lines
     }
     pub fn render(
-        &self,
+        preview: Signal<Self>,
         ctx: Memo<impl ControlContext>,
+        viewport: Option<ElementRef>,
         wrap: impl Fn(Entry, View, String) -> View + Copy + 'static,
     ) -> View {
+        let folders = computed(move || preview.with(|p| p.folders.clone()));
+        let following = computed(move || preview.with(|p| p.following.clone()));
         let style = ctx.get_untracked().controls().typography;
-        let section = |title: &'static str, all: Entry, items: Vec<View>| {
+        let bounds = viewport.map(|target| {
+            let bounds = signal(None);
+            nsh_core::element::watch_measure(
+                move || target.node(),
+                move |m, _| {
+                    bounds.set(Some(Bounds {
+                        origin: m.page,
+                        size: m.frame.size,
+                    }));
+                },
+            );
+            bounds
+        });
+        let section = move |title: &'static str, all: Entry, items: Vec<View>| {
             let more = wrap(
                 all,
                 view()
@@ -444,7 +454,7 @@ impl Preview {
                         .child(crate::MediaRail::strip(8., items)),
                 )
         };
-        let tile = || {
+        let tile = move || {
             view()
                 .w(px(style.body * 11.))
                 .h(px(style.body * 4.4))
@@ -459,53 +469,107 @@ impl Preview {
         view()
             .w_full()
             .gap(px(12.))
-            .child((!self.folders.is_empty()).then(|| {
-                section(
-                    "收藏夹",
-                    AllFolders,
-                    self.folders
-                        .iter()
-                        .map(|(id, name, count)| {
-                            wrap(
-                                Folder(*id),
-                                tile()
-                                    .child(icon(SAVE, style.section, || ACCENT.rgba()))
-                                    .child(
-                                        view()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(label(name.clone(), style.body, PRIMARY))
-                                            .child(label(
-                                                format!("{count} 个视频"),
-                                                style.meta,
-                                                MUTED,
-                                            )),
-                                    ),
-                                name.clone(),
-                            )
-                        })
-                        .collect(),
-                )
+            .child(dynamic(move || {
+                folders.with(|items| {
+                    (!items.is_empty()).then(|| {
+                        section(
+                            "收藏夹",
+                            AllFolders,
+                            items
+                                .iter()
+                                .map(|(id, name, count)| {
+                                    wrap(
+                                        Folder(*id),
+                                        tile()
+                                            .child(icon(SAVE, style.section, || ACCENT.rgba()))
+                                            .child(
+                                                view()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .child(label(name.clone(), style.body, PRIMARY))
+                                                    .child(label(
+                                                        format!("{count} 个视频"),
+                                                        style.meta,
+                                                        MUTED,
+                                                    )),
+                                            ),
+                                        name.clone(),
+                                    )
+                                })
+                                .collect(),
+                        )
+                    })
+                })
             }))
-            .child((!self.following.is_empty()).then(|| {
-                section(
-                    "我的关注",
-                    AllFollowing,
-                    self.following
-                        .iter()
-                        .map(|(id, name, avatar)| {
-                            wrap(
-                                Creator(*id),
-                                tile()
-                                    .child(UserCard::avatar(avatar.clone(), style.body * 2.6))
-                                    .child(
-                                        label(name.clone(), style.body, PRIMARY).flex_1().min_w_0(),
-                                    ),
-                                name.clone(),
-                            )
-                        })
-                        .collect(),
-                )
+            .child(dynamic(move || {
+                following.with(|items| {
+                    (!items.is_empty()).then(|| {
+                        section(
+                            "我的关注",
+                            AllFollowing,
+                            items
+                                .iter()
+                                .map(|(id, name, avatar)| {
+                                    wrap(
+                                        Creator(*id),
+                                        tile()
+                                            .child(preview_avatar(
+                                                avatar.clone(),
+                                                style.body * 2.6,
+                                                bounds,
+                                            ))
+                                            .child(
+                                                label(name.clone(), style.body, PRIMARY)
+                                                    .flex_1()
+                                                    .min_w_0(),
+                                            ),
+                                        name.clone(),
+                                    )
+                                })
+                                .collect(),
+                        )
+                    })
+                })
             }))
     }
+}
+
+fn preview_avatar(
+    source: Option<String>,
+    size: f32,
+    viewport: Option<Signal<Option<Bounds<Points>>>>,
+) -> View {
+    let Some(viewport) = viewport.filter(|_| source.is_some()) else {
+        return UserCard::avatar(source, size);
+    };
+    let target = element_ref();
+    let position = signal(None);
+    let ready = signal(false);
+    nsh_core::element::watch_measure(
+        move || {
+            if ready.get_untracked() {
+                None
+            } else {
+                target.node()
+            }
+        },
+        move |m, _| position.set(Some(m.page)),
+    );
+    effect(move || {
+        if !ready.get()
+            && let (Some(area), Some(at)) = (viewport.get(), position.get())
+            && at.y.0 < area.origin.y.0 + area.size.height.0
+            && at.y.0 + size > area.origin.y.0
+            && at.x.0 < area.origin.x.0 + area.size.width.0 + size
+            && at.x.0 + size > area.origin.x.0
+        {
+            ready.set(true);
+        }
+    });
+    let url = stored(source);
+    UserCard::reactive_avatar(
+        move || if ready.get() { url.get() } else { None },
+        move || size,
+    )
+    .element_ref(&target)
 }

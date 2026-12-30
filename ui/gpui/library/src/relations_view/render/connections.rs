@@ -379,7 +379,6 @@ impl RelationsView {
             return self.connection_badge("已拉黑", false).into_any_element();
         }
         if staged.is_some() || !relation.follows() {
-            let label = if panel == Panel::Fans { "回关" } else { "关注" };
             return column()
                 .items_end()
                 .gap_0()
@@ -388,8 +387,11 @@ impl RelationsView {
                         .small()
                         .compact()
                         .secondary()
-                        .icon(IconName::Plus)
-                        .label(label)
+                        .label(if panel == Panel::Fans {
+                            "+ 回关"
+                        } else {
+                            ui_core::space::FOLLOW_LABEL
+                        })
                         .disabled(staged == Some(true) || (staged.is_none() && busy))
                         .when(staged == Some(false), |button| button.tooltip("撤销取消关注"))
                         .on_click(cx.listener(move |view, _, _, cx| {

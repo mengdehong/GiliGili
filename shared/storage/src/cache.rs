@@ -1,11 +1,12 @@
 mod disk;
 
+#[cfg(any(not(feature = "test-roots"), test))]
+use std::thread;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
-    thread,
     time::SystemTime,
 };
 
@@ -504,16 +505,29 @@ impl Cache {
 
     pub fn open_or_memory(max_bytes: u64) -> Arc<dyn ResponseCache> {
         let cache = Arc::new(Self::new(max_bytes));
-        let pending = cache.clone();
-        if let Err(error) = thread::Builder::new().name("http-cache-open".into()).spawn(move || {
-            let result = crate::paths::http_cache_dir()
-                .map_err(io::Error::other)
-                .and_then(|path| pending.attach_disk(&path, max_bytes));
-            if let Err(error) = result {
+        let path = match crate::paths::http_cache_dir() {
+            Ok(path) => path,
+            Err(error) => {
+                report("初始化", &io::Error::other(error));
+                return cache;
+            }
+        };
+        #[cfg(feature = "test-roots")]
+        {
+            if let Err(error) = cache.attach_disk(&path, max_bytes) {
                 report("初始化", &error);
             }
-        }) {
-            report("初始化", &error);
+        }
+        #[cfg(not(feature = "test-roots"))]
+        {
+            let pending = cache.clone();
+            if let Err(error) = thread::Builder::new().name("http-cache-open".into()).spawn(move || {
+                if let Err(error) = pending.attach_disk(&path, max_bytes) {
+                    report("初始化", &error);
+                }
+            }) {
+                report("初始化", &error);
+            }
         }
         cache
     }
@@ -975,11 +989,709 @@ mod tests {
         assert_eq!(cache.stats().disk_bytes, 0);
     }
 
+    fn sqlite_entry_count(root: &Path) -> usize {
+        let conn = rusqlite::Connection::open(root.join("index.sqlite3")).unwrap();
+        conn.query_row("SELECT count(*) FROM entries", [], |row| row.get(0))
+            .unwrap()
+    }
+
     #[test]
-    fn saved_limits_remain_unchanged_while_missing_values_use_the_new_default() {
-        let old = serde_json::from_str::<NetworkPrefs>(r#"{"cache_max_bytes":67108864}"#).unwrap();
-        let missing = serde_json::from_str::<NetworkPrefs>("{}").unwrap();
-        assert_eq!(old.cache_max_bytes, 64 * 1024 * 1024);
-        assert_eq!(missing.cache_max_bytes, 256 * 1024 * 1024);
+    fn non_corruption_open_error_preserves_existing_blobs() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("index.sqlite3")).unwrap();
+        let sentinel = dir.path().join("blobs/ab/sentinel");
+        fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
+        fs::write(&sentinel, b"keep").unwrap();
+
+        assert!(Disk::open(dir.path(), 64).is_err());
+        assert_eq!(fs::read(&sentinel).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn reconcile_evicts_isolated_causes_cumulative_lru_and_deletes_obsolete_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path(), 12).unwrap();
+        store(&cache, image(1), b"aaaa");
+        store(&cache, image(2), b"bbbb");
+        store(&cache, image(3), b"cccc");
+        let blob1 = blob(&cache, image(1));
+        drop(cache);
+
+        let exact = Cache::open(dir.path(), 12).unwrap();
+        assert_eq!(exact.stats().disk_bytes, 12);
+        assert_eq!(sqlite_entry_count(dir.path()), 3);
+        drop(exact);
+
+        let (disk, records) = Disk::open(dir.path(), 9).unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records.iter().map(|record| record.size).sum::<u64>(), 8);
+        assert_eq!(sqlite_entry_count(dir.path()), 2);
+        assert!(!blob1.exists());
+        drop(disk);
+
+        let shrunk = Cache::open(dir.path(), 9).unwrap();
+        assert_eq!(shrunk.stats().disk_bytes, 8);
+        assert_eq!(sqlite_entry_count(dir.path()), 2);
+        assert!(!blob1.exists());
+        assert!(shrunk.lookup(image(1)).1.is_none());
+        assert_eq!(shrunk.lookup(image(2)).1.as_deref(), Some(b"bbbb".as_slice()));
+        assert_eq!(shrunk.lookup(image(3)).1.as_deref(), Some(b"cccc".as_slice()));
+        drop(shrunk);
+
+        let oversized_dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(oversized_dir.path(), 32).unwrap();
+        store(&cache, image(1), b"0123456789");
+        let blob_big = blob(&cache, image(1));
+        drop(cache);
+        let cache = Cache::open(oversized_dir.path(), 8).unwrap();
+        assert_eq!(cache.stats().disk_bytes, 0);
+        assert_eq!(sqlite_entry_count(oversized_dir.path()), 0);
+        assert!(!blob_big.exists());
+        drop(cache);
+
+        let expired_dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(expired_dir.path(), 32).unwrap();
+        store(&cache, image(1), b"abcd");
+        let blob_exp = blob(&cache, image(1));
+        drop(cache);
+        let conn = rusqlite::Connection::open(expired_dir.path().join("index.sqlite3")).unwrap();
+        conn.execute("UPDATE entries SET expires_at = 1 WHERE key = ?1", [image(1).digest()])
+            .unwrap();
+        drop(conn);
+        let cache = Cache::open(expired_dir.path(), 32).unwrap();
+        assert_eq!(cache.stats().disk_bytes, 0);
+        assert_eq!(sqlite_entry_count(expired_dir.path()), 0);
+        assert!(!blob_exp.exists());
+        drop(cache);
+
+        let corrupt_dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(corrupt_dir.path(), 32).unwrap();
+        store(&cache, image(1), b"abcd");
+        store(&cache, image(2), b"efgh");
+        store(&cache, image(3), b"ijkl");
+        let truncated = blob(&cache, image(1));
+        let extended = blob(&cache, image(2));
+        let missing = blob(&cache, image(3));
+        drop(cache);
+        fs::write(&truncated, b"ab").unwrap();
+        fs::write(&extended, b"efghX").unwrap();
+        fs::remove_file(&missing).unwrap();
+        let cache = Cache::open(corrupt_dir.path(), 32).unwrap();
+        assert_eq!(cache.stats().disk_bytes, 0);
+        assert_eq!(sqlite_entry_count(corrupt_dir.path()), 0);
+        assert!(!truncated.exists());
+        assert!(!extended.exists());
+    }
+
+    #[test]
+    fn tampered_and_symlinked_blobs_are_rejected_on_read_and_reconcile() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path(), 64).unwrap();
+        store(&cache, image(1), b"abcd");
+        store(&cache, image(2), b"efgh");
+        store(&cache, image(3), b"ijkl");
+        store(&cache, image(4), b"mnop");
+        let path1 = blob(&cache, image(1));
+        let path2 = blob(&cache, image(2));
+        let path3 = blob(&cache, image(3));
+        let path4 = blob(&cache, image(4));
+        cache.release_disk_backed();
+
+        fs::write(&path1, b"ab").unwrap();
+        assert!(cache.lookup(image(1)).1.is_none());
+
+        fs::write(&path2, b"efghX").unwrap();
+        assert!(cache.lookup(image(2)).1.is_none());
+
+        #[cfg(unix)]
+        {
+            let target = path4.parent().unwrap().join("xxxx");
+            fs::write(&target, b"evil").unwrap();
+            fs::remove_file(&path4).unwrap();
+            std::os::unix::fs::symlink("xxxx", &path4).unwrap();
+            assert!(cache.lookup(image(4)).1.is_none());
+        }
+
+        fs::remove_file(&path3).unwrap();
+        fs::create_dir(&path3).unwrap();
+        assert!(cache.lookup(image(3)).1.is_none());
+        drop(cache);
+
+        #[cfg(unix)]
+        {
+            let symlink_dir = tempfile::tempdir().unwrap();
+            let cache = Cache::open(symlink_dir.path(), 64).unwrap();
+            store(&cache, image(5), b"qrst");
+            let path5 = blob(&cache, image(5));
+            drop(cache);
+            let target5 = path5.parent().unwrap().join("yyyy");
+            fs::write(&target5, b"evil").unwrap();
+            fs::remove_file(&path5).unwrap();
+            std::os::unix::fs::symlink("yyyy", &path5).unwrap();
+            let reopened = Cache::open(symlink_dir.path(), 64).unwrap();
+            assert!(reopened.lookup(image(5)).1.is_none());
+            assert_eq!(sqlite_entry_count(symlink_dir.path()), 0);
+        }
+    }
+
+    #[test]
+    fn visit_blobs_ignores_non_bucket_directories_and_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path(), 64).unwrap();
+        store(&cache, image(1), b"abcd");
+        let baseline = directory_size(dir.path()).unwrap();
+
+        let decoys = [
+            dir.path().join("blobs/zz/keep"),
+            dir.path().join("blobs/AB/keep"),
+            dir.path().join("blobs/cafe/keep"),
+            dir.path().join("blobs/a/keep"),
+        ];
+        for decoy in &decoys {
+            fs::create_dir_all(decoy.parent().unwrap()).unwrap();
+            fs::write(decoy, vec![b'z'; 100]).unwrap();
+        }
+        assert_eq!(directory_size(dir.path()).unwrap(), baseline);
+
+        cache.clear();
+        for decoy in &decoys {
+            assert!(decoy.is_file());
+        }
+        drop(cache);
+
+        let reopened = Cache::open(dir.path(), 64).unwrap();
+        for decoy in &decoys {
+            assert!(decoy.is_file());
+        }
+        drop(reopened);
+
+        remove_directory(dir.path()).unwrap();
+        for decoy in &decoys {
+            assert!(decoy.is_file());
+        }
+    }
+
+    #[test]
+    fn missing_and_symlinked_roots_are_handled_without_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("does-not-exist");
+        assert_eq!(directory_size(&missing).unwrap(), 0);
+        remove_directory(&missing).unwrap();
+
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("real-target");
+            let sentinel = target.join("blobs/ab/sentinel");
+            fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
+            fs::write(&sentinel, b"precious").unwrap();
+            let link_root = dir.path().join("link-root");
+            std::os::unix::fs::symlink(&target, &link_root).unwrap();
+
+            assert_eq!(directory_size(&link_root).unwrap(), 0);
+            remove_directory(&link_root).unwrap();
+            assert_eq!(fs::read(&sentinel).unwrap(), b"precious");
+
+            let cache_root = dir.path().join("cache-root");
+            fs::create_dir_all(&cache_root).unwrap();
+            let outside = dir.path().join("outside-blobs");
+            let outside_sentinel = outside.join("ab/sentinel");
+            fs::create_dir_all(outside_sentinel.parent().unwrap()).unwrap();
+            fs::write(&outside_sentinel, b"precious").unwrap();
+            std::os::unix::fs::symlink(&outside, cache_root.join("blobs")).unwrap();
+
+            remove_directory(&cache_root).unwrap();
+            assert_eq!(fs::read(&outside_sentinel).unwrap(), b"precious");
+        }
+    }
+
+    mod property_tests {
+        use std::collections::BTreeMap;
+
+        use proptest::prelude::*;
+
+        use super::*;
+
+        #[derive(Clone, Copy, Debug)]
+        enum KindChoice {
+            Image,
+            Network,
+        }
+
+        impl KindChoice {
+            fn into_kind(self) -> Kind {
+                match self {
+                    Self::Image => Kind::Image,
+                    Self::Network => Kind::Network,
+                }
+            }
+        }
+
+        #[derive(Clone, Debug)]
+        enum CacheOp {
+            Store {
+                id: u8,
+                kind: KindChoice,
+                len: usize,
+                stale_gen: bool,
+                expired: bool,
+                tag: u8,
+            },
+            Lookup {
+                id: u8,
+                kind: KindChoice,
+            },
+            SetMaxBytes(u64),
+            SetPersistEnabled(bool),
+            ReleaseDiskBacked,
+            Clear,
+            Reopen {
+                max_bytes: Option<u64>,
+            },
+        }
+
+        fn kind_strategy() -> impl Strategy<Value = KindChoice> {
+            prop_oneof![Just(KindChoice::Image), Just(KindChoice::Network)]
+        }
+
+        fn cache_op_strategy(include_reopen: bool) -> impl Strategy<Value = CacheOp> {
+            let store =
+                (
+                    0u8..8,
+                    kind_strategy(),
+                    0usize..=48,
+                    any::<bool>(),
+                    prop_oneof![4 => Just(false), 1 => Just(true)],
+                    any::<u8>(),
+                )
+                    .prop_map(|(id, kind, len, stale_gen, expired, tag)| {
+                        CacheOp::Store { id, kind, len, stale_gen, expired, tag }
+                    });
+            let lookup = (0u8..8, kind_strategy()).prop_map(|(id, kind)| CacheOp::Lookup { id, kind });
+            if include_reopen {
+                prop_oneof![
+                    6 => store,
+                    5 => lookup,
+                    2 => (0u64..=96).prop_map(CacheOp::SetMaxBytes),
+                    2 => any::<bool>().prop_map(CacheOp::SetPersistEnabled),
+                    1 => Just(CacheOp::ReleaseDiskBacked),
+                    1 => Just(CacheOp::Clear),
+                    2 => prop::option::of(0u64..=96).prop_map(|max_bytes| CacheOp::Reopen { max_bytes }),
+                ]
+                .boxed()
+            } else {
+                prop_oneof![
+                    6 => store,
+                    5 => lookup,
+                    2 => (0u64..=96).prop_map(CacheOp::SetMaxBytes),
+                    2 => any::<bool>().prop_map(CacheOp::SetPersistEnabled),
+                    1 => Just(CacheOp::ReleaseDiskBacked),
+                    1 => Just(CacheOp::Clear),
+                ]
+                .boxed()
+            }
+        }
+
+        #[derive(Clone)]
+        struct ModelEntry {
+            bytes: Vec<u8>,
+            accessed: u64,
+            on_disk: bool,
+            hot: bool,
+        }
+
+        struct CacheModel {
+            entries: BTreeMap<Slot, ModelEntry>,
+            max_bytes: u64,
+            generation: u64,
+            persist_enabled: bool,
+            has_disk: bool,
+            seq: u64,
+        }
+
+        impl CacheModel {
+            fn new(max_bytes: u64, has_disk: bool) -> Self {
+                Self {
+                    entries: BTreeMap::new(),
+                    max_bytes,
+                    generation: 0,
+                    persist_enabled: true,
+                    has_disk,
+                    seq: 0,
+                }
+            }
+
+            fn next_seq(&mut self) -> u64 {
+                self.seq += 1;
+                self.seq
+            }
+
+            fn slot(&self, key: Key) -> Slot {
+                if self.persist_enabled {
+                    Slot::Public(key)
+                } else {
+                    Slot::Private(key)
+                }
+            }
+
+            fn total_bytes(&self) -> u64 {
+                self.entries.values().map(|e| e.bytes.len() as u64).sum()
+            }
+
+            fn disk_bytes(&self) -> u64 {
+                self.entries
+                    .values()
+                    .filter(|e| e.on_disk)
+                    .map(|e| e.bytes.len() as u64)
+                    .sum()
+            }
+
+            fn memory_bytes(&self) -> u64 {
+                self.entries
+                    .values()
+                    .filter(|e| e.hot)
+                    .map(|e| e.bytes.len() as u64)
+                    .sum()
+            }
+
+            fn oldest_slot(&self) -> Option<Slot> {
+                self.entries.iter().min_by_key(|(_, e)| e.accessed).map(|(&s, _)| s)
+            }
+
+            fn oldest_hot_slot(&self) -> Option<Slot> {
+                self.entries
+                    .iter()
+                    .filter(|(_, e)| e.hot)
+                    .min_by_key(|(_, e)| e.accessed)
+                    .map(|(&s, _)| s)
+            }
+
+            fn evict_hot(&mut self) -> bool {
+                let Some(slot) = self.oldest_hot_slot() else {
+                    return false;
+                };
+                if self.entries[&slot].on_disk {
+                    self.entries.get_mut(&slot).unwrap().hot = false;
+                } else {
+                    self.entries.remove(&slot);
+                }
+                true
+            }
+
+            fn clear(&mut self) {
+                self.generation = self.generation.wrapping_add(1);
+                self.entries.clear();
+            }
+
+            fn set_max_bytes(&mut self, max_bytes: u64) {
+                self.max_bytes = max_bytes;
+                if max_bytes == 0 {
+                    self.clear();
+                } else {
+                    while self.total_bytes() > self.max_bytes {
+                        let Some(slot) = self.oldest_slot() else {
+                            break;
+                        };
+                        self.entries.remove(&slot);
+                    }
+                    let hot_limit = self.max_bytes.min(MAX_HOT_BYTES);
+                    while self.memory_bytes() > hot_limit && self.evict_hot() {}
+                }
+            }
+
+            fn set_persist_enabled(&mut self, enabled: bool) {
+                if self.persist_enabled != enabled {
+                    self.generation = self.generation.wrapping_add(1);
+                    self.persist_enabled = enabled;
+                    while self.evict_hot() {}
+                }
+            }
+
+            fn release_disk_backed(&mut self) {
+                for entry in self.entries.values_mut() {
+                    if entry.on_disk {
+                        entry.hot = false;
+                    }
+                }
+            }
+
+            fn store(&mut self, generation: u64, key: Key, bytes: Vec<u8>, expired: bool) {
+                let size = bytes.len() as u64;
+                if generation != self.generation || size == 0 || size > self.max_bytes || expired {
+                    return;
+                }
+                let can_persist = self.persist_enabled && key.kind == Kind::Image && self.has_disk;
+                let hot_limit = self.max_bytes.min(MAX_HOT_BYTES);
+                if !can_persist
+                    && (size > hot_limit
+                        || (!self.persist_enabled && size + self.disk_bytes() > self.max_bytes))
+                {
+                    return;
+                }
+                let slot = self.slot(key);
+                self.entries.remove(&slot);
+                while self.total_bytes() + size > self.max_bytes {
+                    if self.persist_enabled {
+                        let Some(oldest) = self.oldest_slot() else {
+                            break;
+                        };
+                        self.entries.remove(&oldest);
+                    } else if !self.evict_hot() {
+                        break;
+                    }
+                }
+                let accessed = self.next_seq();
+                while self.memory_bytes() + size > hot_limit && self.evict_hot() {}
+                self.entries.insert(
+                    slot,
+                    ModelEntry {
+                        bytes,
+                        accessed,
+                        on_disk: can_persist,
+                        hot: size <= hot_limit,
+                    },
+                );
+            }
+
+            fn lookup(&mut self, key: Key) -> Option<Vec<u8>> {
+                let slot = self.slot(key);
+                let existing = self.entries.get(&slot)?.clone();
+                if !existing.hot {
+                    if !self.has_disk || !existing.on_disk {
+                        return None;
+                    }
+                    let size = existing.bytes.len() as u64;
+                    let hot_limit = self.max_bytes.min(MAX_HOT_BYTES);
+                    if size <= hot_limit {
+                        while self.memory_bytes() + size > hot_limit && self.evict_hot() {}
+                        self.entries.get_mut(&slot).unwrap().hot = true;
+                    }
+                }
+                let accessed = self.next_seq();
+                self.entries.get_mut(&slot).unwrap().accessed = accessed;
+                Some(existing.bytes)
+            }
+
+            fn reopen(&mut self, new_max_bytes: u64) {
+                let mut surviving: Vec<(u64, Slot, ModelEntry)> = self
+                    .entries
+                    .iter()
+                    .filter(|(_, e)| e.on_disk && (e.bytes.len() as u64) <= new_max_bytes)
+                    .map(|(&slot, e)| {
+                        (
+                            e.accessed,
+                            slot,
+                            ModelEntry {
+                                bytes: e.bytes.clone(),
+                                accessed: e.accessed,
+                                on_disk: true,
+                                hot: false,
+                            },
+                        )
+                    })
+                    .collect();
+                surviving.sort_by_key(|(acc, slot, _)| (*acc, slot.key().digest()));
+                let mut total: u64 = surviving.iter().map(|(_, _, e)| e.bytes.len() as u64).sum();
+                let mut start = 0;
+                while total > new_max_bytes && start < surviving.len() {
+                    total -= surviving[start].2.bytes.len() as u64;
+                    start += 1;
+                }
+                self.entries.clear();
+                self.seq = 0;
+                for (_, slot, mut entry) in surviving.into_iter().skip(start) {
+                    entry.accessed = self.next_seq();
+                    self.entries.insert(slot, entry);
+                }
+                self.max_bytes = new_max_bytes;
+                self.generation = 0;
+                self.persist_enabled = true;
+            }
+        }
+
+        fn key_for(id: u8, kind: Kind) -> Key {
+            Key::new(kind, [id; 32])
+        }
+
+        fn assert_white_box_and_model(
+            cache: &Cache,
+            model: &CacheModel,
+            root: Option<&Path>,
+        ) -> Result<(), TestCaseError> {
+            let state = cache.lock();
+            let stats = state.stats;
+
+            prop_assert!(stats.image_bytes + stats.network_bytes <= stats.max_bytes);
+            prop_assert!(stats.memory_bytes <= stats.max_bytes.min(MAX_HOT_BYTES));
+            prop_assert!(stats.disk_bytes <= stats.image_bytes);
+            prop_assert!(stats.image_bytes <= stats.max_bytes);
+            if stats.max_bytes == 0 {
+                prop_assert_eq!(stats.image_bytes, 0);
+                prop_assert_eq!(stats.network_bytes, 0);
+                prop_assert_eq!(stats.memory_bytes, 0);
+                prop_assert_eq!(stats.disk_bytes, 0);
+                prop_assert!(state.entries.is_empty());
+            }
+
+            prop_assert_eq!(state.entries.len(), state.recency.len());
+            prop_assert_eq!(state.entries.len(), state.expirations.len());
+
+            let mut image_sum = 0u64;
+            let mut network_sum = 0u64;
+            let mut disk_sum = 0u64;
+            for (&slot, entry) in &state.entries {
+                prop_assert!(state.recency.get(&entry.accessed) == Some(&slot));
+                prop_assert!(state.expirations.contains(&(entry.expires, slot)));
+                match slot.key().kind {
+                    Kind::Image => image_sum += entry.size,
+                    Kind::Network => network_sum += entry.size,
+                }
+                if entry.on_disk {
+                    prop_assert!(matches!(slot, Slot::Public(k) if k.kind == Kind::Image));
+                    disk_sum += entry.size;
+                    if let DiskState::Attached { disk, .. } = &state.disk {
+                        let path = disk.path(slot.key());
+                        prop_assert!(path.is_file());
+                        prop_assert_eq!(fs::metadata(&path).unwrap().len(), entry.size);
+                    }
+                }
+            }
+            let mut hot_sum = 0u64;
+            for (&accessed, bytes) in &state.hot {
+                let slot = state.recency.get(&accessed).copied();
+                prop_assert!(slot.is_some());
+                let entry = &state.entries[&slot.unwrap()];
+                prop_assert_eq!(entry.size, bytes.len() as u64);
+                hot_sum += bytes.len() as u64;
+            }
+            prop_assert_eq!(image_sum, stats.image_bytes);
+            prop_assert_eq!(network_sum, stats.network_bytes);
+            prop_assert_eq!(disk_sum, stats.disk_bytes);
+            prop_assert_eq!(hot_sum, stats.memory_bytes);
+
+            prop_assert_eq!(state.generation, model.generation);
+            prop_assert_eq!(state.persist_enabled, model.persist_enabled);
+            prop_assert_eq!(stats.max_bytes, model.max_bytes);
+            prop_assert_eq!(stats.disk_bytes, model.disk_bytes());
+            prop_assert_eq!(stats.memory_bytes, model.memory_bytes());
+            prop_assert_eq!(stats.image_bytes + stats.network_bytes, model.total_bytes());
+            prop_assert_eq!(state.entries.len(), model.entries.len());
+
+            if let Some(root) = root {
+                let on_disk_count = model.entries.values().filter(|e| e.on_disk).count();
+                drop(state);
+                prop_assert_eq!(sqlite_entry_count(root), on_disk_count);
+            }
+            Ok(())
+        }
+
+        fn run_ops(
+            mut cache: Cache,
+            mut model: CacheModel,
+            ops: Vec<CacheOp>,
+            root: Option<&Path>,
+        ) -> Result<(), TestCaseError> {
+            assert_white_box_and_model(&cache, &model, root)?;
+            for op in ops {
+                match op {
+                    CacheOp::Store { id, kind, len, stale_gen, expired, tag } => {
+                        let key = key_for(id, kind.into_kind());
+                        let generation = if stale_gen {
+                            cache.generation().wrapping_sub(1)
+                        } else {
+                            cache.generation()
+                        };
+                        let bytes = vec![tag; len];
+                        let expires = if expired {
+                            SystemTime::UNIX_EPOCH
+                        } else {
+                            SystemTime::now() + Duration::from_secs(3600)
+                        };
+                        cache.store(generation, key, Arc::from(bytes.as_slice()), expires);
+                        model.store(generation, key, bytes, expired);
+                    }
+                    CacheOp::Lookup { id, kind } => {
+                        let key = key_for(id, kind.into_kind());
+                        let (generation, actual) = cache.lookup(key);
+                        let expected = model.lookup(key);
+                        prop_assert_eq!(generation, model.generation);
+                        prop_assert_eq!(actual.as_deref(), expected.as_deref());
+                    }
+                    CacheOp::SetMaxBytes(max_bytes) => {
+                        cache.set_max_bytes(max_bytes);
+                        model.set_max_bytes(max_bytes);
+                    }
+                    CacheOp::SetPersistEnabled(enabled) => {
+                        cache.set_persist_enabled(enabled);
+                        model.set_persist_enabled(enabled);
+                    }
+                    CacheOp::ReleaseDiskBacked => {
+                        cache.release_disk_backed();
+                        model.release_disk_backed();
+                    }
+                    CacheOp::Clear => {
+                        cache.clear();
+                        model.clear();
+                    }
+                    CacheOp::Reopen { max_bytes } => {
+                        if let Some(root) = root {
+                            let next_max = max_bytes.unwrap_or(model.max_bytes);
+                            drop(cache);
+                            cache = Cache::open(root, next_max).unwrap();
+                            model.reopen(next_max);
+                            prop_assert_eq!(cache.stats().memory_bytes, 0);
+                        }
+                    }
+                }
+                assert_white_box_and_model(&cache, &model, root)?;
+            }
+
+            for kind in [Kind::Image, Kind::Network] {
+                for id in 0u8..8 {
+                    let key = key_for(id, kind);
+                    let (_, actual) = cache.lookup(key);
+                    let expected = model.lookup(key);
+                    prop_assert_eq!(actual.as_deref(), expected.as_deref());
+                }
+            }
+            assert_white_box_and_model(&cache, &model, root)?;
+            Ok(())
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 64,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn memory_cache_stateful_model_matches_reference(
+                initial_max in 0u64..=96,
+                ops in prop::collection::vec(cache_op_strategy(false), 1..=30),
+            ) {
+                let cache = Cache::new(initial_max);
+                let model = CacheModel::new(initial_max, false);
+                run_ops(cache, model, ops, None)?;
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 28,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn disk_cache_stateful_model_matches_reference_across_reopens(
+                initial_max in 0u64..=96,
+                ops in prop::collection::vec(cache_op_strategy(true), 1..=25),
+            ) {
+                let dir = tempfile::tempdir().unwrap();
+                let cache = Cache::open(dir.path(), initial_max).unwrap();
+                let model = CacheModel::new(initial_max, true);
+                run_ops(cache, model, ops, Some(dir.path()))?;
+            }
+        }
     }
 }

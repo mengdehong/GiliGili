@@ -251,6 +251,69 @@ pub fn bili_image_host(url: &Url) -> bool {
         .is_some_and(|host| host == "hdslb.com" || host.ends_with(".hdslb.com"))
 }
 
+fn cover_dimensions(size: CoverSize) -> (u16, u16) {
+    const VIDEO_WIDTHS: &[u16] = &[
+        96, 112, 128, 144, 160, 176, 192, 224, 256, 288, 320, 384, 448, 512, 576, 640, 704, 768, 864,
+        960, 1088, 1216, 1360, 1536,
+    ];
+    const POSTER_WIDTHS: &[u16] = &[
+        96, 108, 120, 144, 168, 192, 216, 240, 288, 336, 360, 432, 504, 576, 648, 720, 816, 912, 1020,
+        1152, 1296, 1440, 1536,
+    ];
+    let (width, height) = (size.width.get(), size.height.get());
+    if width < 96 {
+        return (width, height);
+    }
+    if width == height {
+        let step = if width < 192 { 8 } else { 16 };
+        let side = width.checked_next_multiple_of(step).unwrap_or(width);
+        return (side, side);
+    }
+    let (widths, x, y) = if size.is_video() {
+        (VIDEO_WIDTHS, 16, 9)
+    } else if (u32::from(width) * 4).abs_diff(u32::from(height) * 3) <= 5 {
+        (POSTER_WIDTHS, 3, 4)
+    } else {
+        return (width, height);
+    };
+    widths
+        .iter()
+        .map(|&w| (w, w / x * y))
+        .find(|&(w, h)| w >= width && h >= height)
+        .unwrap_or((width, height))
+}
+
+pub fn sized_cover_url(url: &str, size: CoverSize) -> Option<Url> {
+    let (width, height) = cover_dimensions(size);
+    Some(resize_cover_url(image_url(url)?, &format!("{width}w_{height}h_1c")))
+}
+
+pub fn width_cover_url(url: &str, width: NonZeroU16) -> Option<Url> {
+    Some(resize_cover_url(original_image_url(url)?, &format!("{width}w")))
+}
+
+fn resize_cover_url(mut url: Url, resize: &str) -> Url {
+    let path = url.path();
+    let path = path
+        .split_once('@')
+        .and_then(|(original, suffix)| {
+            let dimensions = suffix.strip_suffix("_1c.webp")?;
+            let (width, height) = dimensions.split_once("w_")?;
+            width.parse::<NonZeroU16>().ok()?;
+            height.strip_suffix('h')?.parse::<NonZeroU16>().ok()?;
+            Some(original)
+        })
+        .unwrap_or(path);
+    let is_image = path.ends_with(".jpg")
+        || path.ends_with(".jpeg")
+        || path.ends_with(".png")
+        || path.ends_with(".webp");
+    if bili_image_host(&url) && is_image && !path.contains('@') && url.query().is_none() {
+        url.set_path(&format!("{path}@{resize}.webp"));
+    }
+    url
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CoverSize {
     pub width: NonZeroU16,
@@ -305,4 +368,98 @@ pub trait Catalog: Assets {
     fn set_cache_max_bytes(&self, max_bytes: u64);
     fn set_persist_enabled(&self, enabled: bool);
     fn user_agent(&self) -> &'static str;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CoverSize, NonZeroU16, original_image_url, sized_cover_url, width_cover_url};
+
+    fn cover_size(width: u16, height: u16) -> CoverSize {
+        CoverSize {
+            width: width.try_into().unwrap(),
+            height: height.try_into().unwrap(),
+        }
+    }
+
+    #[test]
+    fn nearby_cover_sizes_share_cdn_requests_without_changing_crops() {
+        let cover = "//i0.hdslb.com/cover.jpg";
+        let request = |width, height| sized_cover_url(cover, cover_size(width, height)).unwrap();
+        for (width, height) in [(384, 512), (398, 529), (423, 564), (432, 576)] {
+            assert_eq!(request(width, height).path(), "/cover.jpg@432w_576h_1c.webp");
+        }
+        assert_ne!(request(433, 577), request(432, 576));
+        assert_eq!(request(433, 244), request(434, 244));
+        assert_eq!(request(192, 109), request(193, 109));
+        assert_eq!(request(575, 323), request(576, 324));
+        assert_eq!(request(612, 345), request(640, 360));
+        for side in 369..=384 {
+            assert_eq!(request(side, side), request(384, 384));
+        }
+        assert_ne!(request(385, 385), request(384, 384));
+        assert_eq!(request(376, 375).path(), "/cover.jpg@376w_375h_1c.webp");
+        assert_eq!(request(384, 384).path(), "/cover.jpg@384w_384h_1c.webp");
+        assert_eq!(request(384, 480).path(), "/cover.jpg@384w_480h_1c.webp");
+    }
+
+    #[test]
+    fn display_sizes_replace_prior_cover_crops_without_rewriting_other_transforms() {
+        let cover = "//i0.hdslb.com/cover.jpg@300w_400h_1c.webp";
+        assert_eq!(
+            sized_cover_url(cover, cover_size(240, 320)).unwrap().as_str(),
+            "https://i0.hdslb.com/cover.jpg@240w_320h_1c.webp"
+        );
+        for url in [
+            "https://i0.hdslb.com/cover.jpg@300w_400h_1c.webp?token=fixture",
+            "https://example.com/cover.jpg@300w_400h_1c.webp",
+            "https://i0.hdslb.com/cover.jpg@other.webp",
+        ] {
+            assert_eq!(sized_cover_url(url, cover_size(240, 320)).unwrap().as_str(), url);
+        }
+    }
+
+    #[test]
+    fn uses_the_original_bilibili_image_for_cover_exports() {
+        assert_eq!(
+            original_image_url("//i0.hdslb.com/bfs/archive/cover.jpg@640w_360h_1c.webp")
+                .unwrap()
+                .as_str(),
+            "https://i0.hdslb.com/bfs/archive/cover.jpg"
+        );
+        for url in [
+            "https://i0.hdslb.com/bfs/archive/cover.jpg@640w.webp?token=fixture",
+            "https://example.com/cover.jpg@640w.webp",
+        ] {
+            assert_eq!(original_image_url(url).unwrap().as_str(), url);
+        }
+    }
+
+    #[test]
+    fn width_cover_resizes_static_images_and_preserves_gif_animations() {
+        let width = NonZeroU16::new(128).unwrap();
+        assert_eq!(
+            width_cover_url("//i0.hdslb.com/bfs/emote/smile.png", width)
+                .unwrap()
+                .as_str(),
+            "https://i0.hdslb.com/bfs/emote/smile.png@128w.webp"
+        );
+        assert_eq!(
+            width_cover_url("https://i0.hdslb.com/bfs/emote/sticker.webp", width)
+                .unwrap()
+                .as_str(),
+            "https://i0.hdslb.com/bfs/emote/sticker.webp@128w.webp"
+        );
+        assert_eq!(
+            width_cover_url("https://i0.hdslb.com/bfs/emote/animated.gif", width)
+                .unwrap()
+                .as_str(),
+            "https://i0.hdslb.com/bfs/emote/animated.gif"
+        );
+        assert_eq!(
+            sized_cover_url("//i0.hdslb.com/bfs/face/user.jpg", cover_size(128, 128))
+                .unwrap()
+                .as_str(),
+            "https://i0.hdslb.com/bfs/face/user.jpg@128w_128h_1c.webp"
+        );
+    }
 }

@@ -306,68 +306,55 @@ fn expand_member_dirs(workspace_dir: &Path, pattern: &str) -> Result<Vec<PathBuf
     }
 }
 
-fn workspace_inherited_packages(manifest_path: &Path) -> Result<Vec<String>> {
+fn workspace_versions(manifest_path: &Path, version: &str) -> Result<BTreeMap<String, String>> {
     let manifest = fs::read_to_string(manifest_path)
         .with_context(|| format!("Reading {}", manifest_path.display()))?;
     let base = manifest_path.parent().context("Missing manifest directory")?;
-    let mut names = Vec::new();
+    let mut versions = BTreeMap::new();
     for member in parse_workspace_members(&manifest)? {
         for dir in expand_member_dirs(base, &member)? {
-            let member_manifest = dir.join("Cargo.toml");
-            let text = fs::read_to_string(&member_manifest)
-                .with_context(|| format!("Reading {}", member_manifest.display()))?;
-            let mut in_pkg = false;
-            let mut name = None;
-            let mut inherits_version = false;
-            for raw in text.lines() {
-                let line = raw.split('#').next().unwrap_or("").trim();
-                if line.starts_with('[') && line.ends_with(']') {
-                    in_pkg = line == "[package]";
-                    continue;
+            let path = dir.join("Cargo.toml");
+            let text =
+                fs::read_to_string(&path).with_context(|| format!("Reading {}", path.display()))?;
+            let name = read_toml_section_value(&text, "[package]", "name")?;
+            let mut in_package = false;
+            let inherited = text.lines().any(|line| {
+                let line = line.split('#').next().unwrap_or("").trim();
+                if line.starts_with('[') {
+                    in_package = line == "[package]";
                 }
-                if !in_pkg {
-                    continue;
-                }
-                if let Some((k, v)) = line.split_once('=') {
-                    match k.trim() {
-                        "name" => {
-                            name = v
-                                .trim()
-                                .strip_prefix('"')
-                                .and_then(|s| s.strip_suffix('"'))
-                                .map(str::to_owned);
-                        }
-                        "version.workspace" if v.trim() == "true" => {
-                            inherits_version = true;
-                        }
-                        "version" if v.trim().contains("workspace") && v.trim().contains("true") => {
-                            inherits_version = true;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            if inherits_version {
-                names.push(name.with_context(|| {
-                    format!("Missing [package].name in {}", member_manifest.display())
-                })?);
-            }
+                in_package
+                    && line.split_once('=').is_some_and(|(key, value)| match key.trim() {
+                        "version.workspace" => value.trim() == "true",
+                        "version" => value.contains("workspace") && value.contains("true"),
+                        _ => false,
+                    })
+            });
+            let package_version = if inherited {
+                version.to_owned()
+            } else {
+                read_toml_section_value(&text, "[package]", "version")?
+            };
+            versions.insert(name, package_version);
         }
     }
-    names.sort();
-    names.dedup();
-    Ok(names)
+    Ok(versions)
 }
 
-fn shared_packages(root: &Path) -> Result<Vec<String>> {
-    let mut names = Vec::new();
+fn shared_versions(
+    root: &Path,
+    versions: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>> {
+    let mut shared = BTreeMap::new();
     for dir in expand_member_dirs(root, "shared/*")? {
         let text = fs::read_to_string(dir.join("Cargo.toml"))?;
         let name = read_toml_section_value(&text, "[package]", "name")?;
-        names.push(name);
+        let version = versions
+            .get(&name)
+            .with_context(|| format!("Missing workspace package {name}"))?;
+        shared.insert(name, version.clone());
     }
-    names.sort();
-    Ok(names)
+    Ok(shared)
 }
 
 fn parse_local_lock_versions(lock: &str) -> Result<BTreeMap<String, Vec<String>>> {
@@ -650,33 +637,19 @@ pub fn check_in(root: &Path, strict: bool) -> Result<()> {
     let root_version_str = read_workspace_version(&root.join("Cargo.toml"))?;
     let root_version = ReleaseVersion::parse(&root_version_str)?;
 
-    let root_packages = workspace_inherited_packages(&root.join("Cargo.toml"))?;
-    let root_expected: BTreeMap<_, _> = root_packages
-        .into_iter()
-        .map(|name| (name, root_version_str.clone()))
-        .collect();
+    let root_expected = workspace_versions(&root.join("Cargo.toml"), &root_version_str)?;
     verify_lockfile(&root.join("Cargo.lock"), &root_expected, true)?;
 
     let mobile_manifest = root.join("apps/mobile/Cargo.toml");
     let mobile_version_str = read_workspace_version(&mobile_manifest)?;
-    let mobile_packages = workspace_inherited_packages(&mobile_manifest)?;
-    let shared = shared_packages(root)?;
-
-    let mut mobile_lock_expected: BTreeMap<String, String> = mobile_packages
-        .into_iter()
-        .map(|name| (name, mobile_version_str.clone()))
-        .collect();
-    for name in &shared {
-        mobile_lock_expected.insert(name.clone(), root_version_str.clone());
-    }
+    let shared = shared_versions(root, &root_expected)?;
+    let mut mobile_lock_expected = workspace_versions(&mobile_manifest, &mobile_version_str)?;
+    mobile_lock_expected.extend(shared.clone());
     let widgets_version = read_package_version(&root.join("ui/nsh/widgets/Cargo.toml"))?;
     mobile_lock_expected.insert("ui-nsh-widgets".into(), widgets_version);
     verify_lockfile(&root.join("apps/mobile/Cargo.lock"), &mobile_lock_expected, false)?;
 
-    let mut mpv_lock_expected: BTreeMap<String, String> = shared
-        .into_iter()
-        .map(|name| (name, root_version_str.clone()))
-        .collect();
+    let mut mpv_lock_expected = shared;
     let mpv_version = read_package_version(&root.join("apps/mobile/mpv/Cargo.toml"))?;
     mpv_lock_expected.insert("gili-mpv".into(), mpv_version);
     verify_lockfile(&root.join("apps/mobile/mpv/Cargo.lock"), &mpv_lock_expected, false)?;
@@ -726,11 +699,7 @@ pub fn sync_in(root: &Path, target: Option<&str>, desktop_only_if_legacy: bool) 
         fs::write(&root_manifest_path, updated)?;
     }
 
-    let root_packages = workspace_inherited_packages(&root_manifest_path)?;
-    let root_map: BTreeMap<_, _> = root_packages
-        .into_iter()
-        .map(|name| (name, version_str.clone()))
-        .collect();
+    let root_map = workspace_versions(&root_manifest_path, &version_str)?;
     let root_lock_path = root.join("Cargo.lock");
     let root_lock = fs::read_to_string(&root_lock_path)?;
     fs::write(&root_lock_path, rewrite_lock_versions(&root_lock, &root_map, true)?)?;
@@ -739,21 +708,15 @@ pub fn sync_in(root: &Path, target: Option<&str>, desktop_only_if_legacy: bool) 
         return Ok(());
     }
 
-    let shared = shared_packages(root)?;
+    let shared = shared_versions(root, &root_map)?;
     let mobile_manifest_path = root.join("apps/mobile/Cargo.toml");
     let mobile_manifest = fs::read_to_string(&mobile_manifest_path)?;
     let mobile_updated =
         replace_toml_section_version(&mobile_manifest, "[workspace.package]", &version_str)?;
     fs::write(&mobile_manifest_path, mobile_updated)?;
 
-    let mobile_packages = workspace_inherited_packages(&mobile_manifest_path)?;
-    let mut mobile_lock_map: BTreeMap<String, String> = mobile_packages
-        .into_iter()
-        .map(|name| (name, version_str.clone()))
-        .collect();
-    for name in &shared {
-        mobile_lock_map.insert(name.clone(), version_str.clone());
-    }
+    let mut mobile_lock_map = workspace_versions(&mobile_manifest_path, &version_str)?;
+    mobile_lock_map.extend(shared.clone());
     let mobile_lock_path = root.join("apps/mobile/Cargo.lock");
     let mobile_lock = fs::read_to_string(&mobile_lock_path)?;
     fs::write(
@@ -761,11 +724,12 @@ pub fn sync_in(root: &Path, target: Option<&str>, desktop_only_if_legacy: bool) 
         rewrite_lock_versions(&mobile_lock, &mobile_lock_map, false)?,
     )?;
 
-    let mpv_lock_map: BTreeMap<String, String> =
-        shared.into_iter().map(|name| (name, version_str.clone())).collect();
     let mpv_lock_path = root.join("apps/mobile/mpv/Cargo.lock");
     let mpv_lock = fs::read_to_string(&mpv_lock_path)?;
-    fs::write(&mpv_lock_path, rewrite_lock_versions(&mpv_lock, &mpv_lock_map, false)?)?;
+    let updated = rewrite_lock_versions(&mpv_lock, &shared, false)?;
+    if updated != mpv_lock {
+        fs::write(&mpv_lock_path, updated)?;
+    }
 
     let gradle_path = root.join("apps/android/app/build.gradle");
     let gradle = fs::read_to_string(&gradle_path)?;
@@ -869,12 +833,12 @@ mod tests {
         )?;
         fs::write(
             root.join("shared/media-core/Cargo.toml"),
-            "[package]\nname = \"media-core\"\nversion.workspace = true\n",
+            "[package]\nname = \"media-core\"\nversion = \"0.1.0\"\n",
         )?;
         fs::write(
             root.join("Cargo.lock"),
             format!(
-                "[[package]]\nname = \"giligili\"\nversion = \"{root_ver}\"\n\n[[package]]\nname = \"app-core\"\nversion = \"{root_ver}\"\n\n[[package]]\nname = \"media-core\"\nversion = \"{root_ver}\"\n\n[[package]]\nname = \"vendor\"\nversion = \"0.0.2\"\n"
+                "[[package]]\nname = \"giligili\"\nversion = \"{root_ver}\"\n\n[[package]]\nname = \"app-core\"\nversion = \"{root_ver}\"\n\n[[package]]\nname = \"media-core\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"vendor\"\nversion = \"0.0.2\"\n"
             ),
         )?;
 
@@ -913,9 +877,7 @@ mod tests {
         )?;
         fs::write(
             root.join("apps/mobile/mpv/Cargo.lock"),
-            format!(
-                "[[package]]\nname = \"gili-mpv\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"media-core\"\nversion = \"{root_ver}\"\n"
-            ),
+            "[[package]]\nname = \"gili-mpv\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"media-core\"\nversion = \"0.1.0\"\n",
         )?;
 
         fs::write(
@@ -968,6 +930,7 @@ mod tests {
 
         let dir = create_fixture("0.1.24", "0.2.0-dev", "0.2.0-dev", "0.2.0")?;
         let root = dir.path();
+        let mpv_lock = fs::read(root.join("apps/mobile/mpv/Cargo.lock"))?;
         preview_in(root, "0.2.0-preview.5")?;
         check_in(root, true)?;
         assert_eq!(
@@ -980,13 +943,7 @@ mod tests {
         assert_eq!(read_apple_plist(&plist)?, ("0.2.0".into(), 2));
         assert_eq!(read_package_version(&root.join("apps/mobile/mpv/Cargo.toml"))?, "0.1.0");
         assert_eq!(read_package_version(&root.join("ui/nsh/widgets/Cargo.toml"))?, "0.1.0");
-        assert!(
-            fs::read_to_string(root.join("apps/mobile/mpv/Cargo.lock"))?.contains("version = \"0.1.0\"")
-        );
-        assert!(
-            fs::read_to_string(root.join("apps/mobile/mpv/Cargo.lock"))?
-                .contains("version = \"0.2.0-preview.5\"")
-        );
+        assert_eq!(fs::read(root.join("apps/mobile/mpv/Cargo.lock"))?, mpv_lock);
 
         sync_in(root, Some("0.2.0"), false)?;
         check_in(root, false)?;

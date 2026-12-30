@@ -5,10 +5,10 @@ use ui_core::{
     services::DataWork,
 };
 use crate::{
-    Card, LocalHistory, SettingsView,
-    controls::{toggle_chip, toggle_group},
+    Card, LocalHistory, SettingsView, content,
+    controls::{multi_select, toggle_segment},
     ui::{
-        Palette,
+        self, Palette,
         settings::{SettingRow, hint, row_inset, settings_switch},
     },
 };
@@ -149,18 +149,19 @@ impl SettingsView {
             );
         }
         if modules {
+            let options = saved.modules.iter().map(|&(module, enabled)| {
+                let name = label(module);
+                toggle_segment(name, name, format!("显示{name}"), enabled, palette, cx).configure(
+                    |button| {
+                        button.flex_1().px(ui::rem(2.)).disabled(busy).on_click(cx.listener(
+                            move |view, _, _, cx| view.set_search_option(Some(module), !enabled, cx),
+                        ))
+                    },
+                )
+            });
             push(
                 MODULES,
-                toggle_group()
-                    .children(saved.modules.iter().map(|&(module, enabled)| {
-                        let name = label(module);
-                        toggle_chip(name, name, format!("显示{name}"), enabled, palette)
-                            .disabled(busy)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.set_search_option(Some(module), !enabled, cx)
-                            }))
-                    }))
-                    .into_any_element(),
+                multi_select(options, cx).w(content::CONTROL_WIDTH).into_any_element(),
             );
         }
         rows

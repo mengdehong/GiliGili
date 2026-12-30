@@ -478,7 +478,7 @@ impl Album {
                         [
                             ("已关注", None),
                             ("直播中", Some(palette.danger)),
-                            ("主账号", Some(palette.info)),
+                            ("主账号", Some(palette.author_badge)),
                             ("已完成", Some(palette.success)),
                             ("限时", Some(palette.warning)),
                         ]

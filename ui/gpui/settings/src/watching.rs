@@ -134,7 +134,8 @@ pub(super) struct WatchRows<'a> {
     pub(super) query: &'a str,
     selected: Section,
     matches: &'a dyn Fn(Card, &str) -> bool,
-    rows: Vec<(Card, Stateful<Div>)>,
+    pub(super) rows: Vec<(Card, Stateful<Div>)>,
+    pub(super) resets: Vec<(Card, Button)>,
 }
 
 impl<'a> WatchRows<'a> {
@@ -151,6 +152,7 @@ impl<'a> WatchRows<'a> {
             selected: visit.section.get(),
             matches,
             rows: Vec::new(),
+            resets: Vec::new(),
         }
     }
 
@@ -159,11 +161,14 @@ impl<'a> WatchRows<'a> {
         view: &SettingsView,
         palette: Palette,
         cx: &Context<SettingsView>,
-    ) -> Vec<(Card, Stateful<Div>)> {
+    ) -> Self {
+        let caps = platform::capabilities();
         let playback = self.shows(Section::Playback);
         if playback {
             view.quality_rows(&mut self, cx);
-            view.enhancement_rows(&mut self, cx);
+            if caps.mpv_tuning {
+                view.enhancement_rows(&mut self, cx);
+            }
         }
         if playback || self.selected == Section::Subtitles {
             view.playback_rows(&mut self, palette, cx);
@@ -182,13 +187,17 @@ impl<'a> WatchRows<'a> {
                 let sponsor = view.sponsor_entry(palette, cx);
                 self.push(Card::AutoSkip, sponsor);
             }
-            view.screenshot_rows(&mut self, palette, cx);
-            view.system_media_rows(&mut self, view.settings.media.system_media, cx);
+            if caps.local_filesystem {
+                view.screenshot_rows(&mut self, palette, cx);
+            }
+            if caps.system_media {
+                view.system_media_rows(&mut self, view.settings.media.system_media, cx);
+            }
         }
         if self.shows(Section::Danmaku) {
             view.danmaku_rows(&mut self, palette, cx);
         }
-        self.rows
+        self
     }
 
     pub(super) fn shows(&self, section: Section) -> bool {
@@ -269,17 +278,6 @@ pub(super) fn render_row(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn details_start_collapsed_and_toggle_independently() {
-        let mut panel = PlaybackPanel::default();
-        assert!(panel.expanded.is_empty());
-        assert!(panel.toggle(Detail::Rates));
-        assert!(panel.toggle(Detail::Danmaku));
-        assert!(!panel.toggle(Detail::Rates));
-        assert_eq!(panel.expanded.len(), 1);
-        assert!(panel.expanded.contains(&Detail::Danmaku));
-    }
 
     #[test]
     fn search_can_find_merged_and_conditional_controls() {

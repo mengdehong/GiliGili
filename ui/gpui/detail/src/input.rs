@@ -1,5 +1,6 @@
 use ui_kit::ui::player::overlay::PlayerControls;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use ui_core::time::Instant;
 
 use gpui_kit::{
     Along, Axis, Context, KeyContext, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, Task,

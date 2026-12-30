@@ -1,0 +1,11 @@
+mod appearance_layout;
+mod bangumi;
+mod bottom_bar;
+mod favorites;
+mod foundation_tier0;
+mod input;
+mod messages;
+mod mine;
+mod playback_network;
+mod search_results;
+mod social;

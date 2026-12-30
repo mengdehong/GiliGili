@@ -1,6 +1,17 @@
-use std::{collections::BTreeSet, fs, io::Write, num::NonZeroU64};
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::Write;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    num::NonZeroU64,
+};
 
-use app_core::{accounts::Purpose, links::SpaceLink};
+use app_core::{
+    RequestError,
+    accounts::Purpose,
+    history::{BlockedAuthor, BlockedCreators},
+    links::SpaceLink,
+};
 use gpui_kit::{
     Anchor, ClipboardItem, Context, Div, Entity, PathPromptOptions, ScrollHandle, Stateful,
     Subscription, Task, Window,
@@ -16,6 +27,7 @@ use gpui_kit::{
     prelude::*,
     rems, rgb,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use tempfile::NamedTempFile;
 
 use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
@@ -23,8 +35,10 @@ use ui_library::user_card::{UserCard, UserCardGrid, UserSelection};
 
 use ui_core::{
     accounts::{AccountChanges, numeric_uid},
+    feed::LocalBlocks,
     preferences::changes::{DataRestored, SearchSettingsChanged},
     services::DataWork,
+    snapshot::Read,
 };
 use crate::{
     LocalHistory, MainView,
@@ -63,6 +77,7 @@ enum PlatformList {
 
 pub(crate) struct Blacklist {
     tab: Tab,
+    local_labels: Read<BlockedCreators>,
     input: Entity<InputState>,
     search_input: Entity<InputState>,
     search_error: Option<String>,
@@ -94,6 +109,7 @@ impl Blacklist {
             search_input,
             search_error: None,
             tab: Tab::Local,
+            local_labels: Read::Idle,
             input,
             notice: None,
             selection: UserSelection::default(),
@@ -153,6 +169,7 @@ impl MainView {
         match tab {
             BlacklistTab::Local => {
                 self.blacklist.tab = Tab::Local;
+                self.enter_local_blacklist(cx);
                 cx.notify();
             }
             BlacklistTab::Search => {
@@ -161,6 +178,56 @@ impl MainView {
             }
             BlacklistTab::Platform => self.show_platform_blacklist(window, cx),
         }
+    }
+
+    pub(crate) fn enter_local_blacklist(&mut self, cx: &mut Context<Self>) {
+        if self.blacklist.tab() != BlacklistTab::Local {
+            return;
+        }
+        if !matches!(self.blacklist.local_labels, Read::Idle) {
+            return;
+        }
+        self.load_local_blacklist_labels(cx);
+    }
+
+    pub(crate) fn sync_local_blacklist_labels(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.history.current(), Route::List(Page::Mine(MineTab::Blacklist), _))
+            && self.blacklist.tab() == BlacklistTab::Local
+        {
+            self.load_local_blacklist_labels(cx);
+        } else {
+            self.blacklist.local_labels = Read::Idle;
+        }
+    }
+
+    fn load_local_blacklist_labels(&mut self, cx: &mut Context<Self>) {
+        if let Some(error) = self.home_feeds.local_blocks.error() {
+            self.blacklist.local_labels = Read::Failed(RequestError::Retryable(error.to_owned()));
+            cx.notify();
+            return;
+        }
+        if self.home_feeds.local_blocks.uids().is_empty() {
+            self.blacklist.local_labels = Read::Ready(BTreeMap::new());
+            cx.notify();
+            return;
+        }
+        let api = crate::application(cx);
+        let task = cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    api.history()
+                        .and_then(|store| store.blocked_creators().map_err(|error| error.to_string()))
+                        .map_err(RequestError::Retryable)
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.blacklist.local_labels = result.into();
+                cx.notify();
+            });
+        });
+        self.blacklist.local_labels = Read::Loading { _task: task };
+        cx.notify();
     }
 
     pub(crate) fn refresh_blacklist_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -267,7 +334,7 @@ impl MainView {
                     })),
                 );
             if let Some(bar) = self.blacklist.selection.batch_bar(
-                self.home_feeds.local_blocks.keys().copied(),
+                self.local_blacklist_uids(),
                 busy,
                 palette,
                 |view| &mut view.blacklist.selection,
@@ -291,13 +358,33 @@ impl MainView {
                 if self.blacklist.selection.is_active() {
                     feedback = self.local_blacklist_feedback(palette);
                 }
-                self.blocked_users(
-                    self.home_feeds.local_blocks.keys().copied().collect(),
-                    width,
-                    palette,
-                    window,
-                    cx,
-                )
+                match &self.blacklist.local_labels {
+                    Read::Ready(creators) => self.blocked_users(
+                        creators.keys().copied().collect(),
+                        width,
+                        palette,
+                        window,
+                        cx,
+                    ),
+                    Read::Idle | Read::Loading { .. } => {
+                        div().h_full().child(ui::notice(palette, "正在加载本地黑名单…", None))
+                    }
+                    Read::Failed(error) => {
+                        let detail = error.to_string();
+                        ui::status(palette, ui::Notice::Error, "无法读取本地黑名单", Some(&detail))
+                            .child(ui::button("retry-local-blocks", "重试", true).on_click(cx.listener(
+                                |view, _, _, cx| {
+                                    if view.home_feeds.local_blocks.error().is_some() {
+                                        view.blacklist.local_labels = Read::Idle;
+                                        LocalBlocks::reload(cx);
+                                        cx.notify();
+                                    } else {
+                                        view.load_local_blacklist_labels(cx);
+                                    }
+                                },
+                            )))
+                    }
+                }
             }
             Tab::Search(result) => {
                 let busy = DataWork::busy(cx);
@@ -553,7 +640,11 @@ impl MainView {
         let name = if search {
             &uid_label
         } else {
-            self.home_feeds.local_blocks.get(&uid).unwrap_or(&uid_label)
+            self.blacklist
+                .local_labels
+                .ready()
+                .and_then(|creators| creators.get(&uid))
+                .unwrap_or(&uid_label)
         };
         let card = UserCard::new(("blocked-user", uid.get()), name.to_owned(), palette)
             .when(name != &uid_label, |card| card.subtitle(uid_label));
@@ -605,14 +696,14 @@ impl MainView {
             let _ = view.update(cx, |view, cx| {
                 view.blacklist.dialog = None;
                 if confirmed && view.blacklist.tab() == BlacklistTab::Local {
-                    let result = cx.global::<LocalHistory>().store().and_then(|store| {
-                        store.unblock_authors(&targets).map_err(|error| error.to_string())
-                    });
+                    let result = LocalBlocks::unblock_many(&targets, cx);
                     view.blacklist.notice = Some(match result {
                         Ok(removed) => {
                             view.blacklist.selection.retain(|uid| !targets.contains(uid));
-                            view.home_feeds.local_blocks.retain(|uid, _| !targets.contains(uid));
-                            view.refresh_local_blocks(cx);
+                            view.home_feeds.local_blocks = LocalBlocks::current(cx);
+                            if let Read::Ready(creators) = &mut view.blacklist.local_labels {
+                                creators.retain(|uid, _| !targets.contains(uid));
+                            }
                             format!("已解除 {removed} 位用户的本地屏蔽")
                         }
                         Err(error) => format!("无法批量解除本地屏蔽。{error}"),
@@ -625,13 +716,14 @@ impl MainView {
     }
 
     fn remove_local_block(&mut self, uid: NonZeroU64, cx: &mut Context<Self>) {
-        let result = cx
-            .global::<LocalHistory>()
-            .store()
-            .and_then(|store| store.unblock_author(uid).map_err(|error| error.to_string()));
+        let result = LocalBlocks::unblock(uid, cx);
         self.blacklist.notice = match result {
             Ok(()) => {
-                self.refresh_local_blocks(cx);
+                self.blacklist.selection.retain(|selected| *selected != uid);
+                self.home_feeds.local_blocks = LocalBlocks::current(cx);
+                if let Read::Ready(creators) = &mut self.blacklist.local_labels {
+                    creators.remove(&uid);
+                }
                 None
             }
             Err(error) => Some(format!("无法解除本地屏蔽。{error}")),
@@ -655,14 +747,20 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> bool {
         let result = parsed.and_then(|uids| {
-            cx.global::<LocalHistory>()
-                .store()?
-                .import_blocked_authors(&uids)
-                .map_err(|error| format!("无法保存本地黑名单。{error}"))
+            let added = LocalBlocks::import(&uids, cx)
+                .map_err(|error| format!("无法保存本地黑名单。{error}"))?;
+            Ok((added, uids))
         });
         match result {
-            Ok(added) => {
-                self.refresh_local_blocks(cx);
+            Ok((added, uids)) => {
+                self.home_feeds.local_blocks = LocalBlocks::current(cx);
+                if let Read::Ready(creators) = &mut self.blacklist.local_labels {
+                    for uid in uids {
+                        creators
+                            .entry(uid)
+                            .or_insert_with(|| BlockedAuthor::format_label(uid, ""));
+                    }
+                }
                 self.blacklist.notice = None;
                 window.push_notification(format!("本地黑名单已添加 {added} 个 UID"), cx);
                 cx.notify();
@@ -712,58 +810,77 @@ impl MainView {
         cx.notify();
     }
 
+    fn local_blacklist_uids(&self) -> Vec<NonZeroU64> {
+        if let Some(creators) = self.blacklist.local_labels.ready() {
+            creators.keys().copied().collect()
+        } else {
+            let mut uids: Vec<_> = self.home_feeds.local_blocks.uids().iter().copied().collect();
+            uids.sort_unstable();
+            uids
+        }
+    }
+
     fn blacklist_json(&self) -> Result<String, String> {
-        let uids: Vec<_> = self.home_feeds.local_blocks.keys().copied().collect();
+        let uids = self.local_blacklist_uids();
         serde_json::to_string(&uids).map_err(|error| format!("无法导出黑名单。{error}"))
     }
 
     fn export_blacklist_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let json = match self.blacklist_json() {
-            Ok(json) => json,
-            Err(error) => {
-                self.blacklist.notice = Some(error);
-                cx.notify();
-                return;
-            }
-        };
-        let directory = dirs::download_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(std::env::temp_dir);
-        let prompt = cx.prompt_for_new_path(&directory, Some("blackMids.json"));
-        self.blacklist.dialog = Some(cx.spawn_in(window, async move |view, cx| {
-            let result = match prompt.await {
-                Ok(Ok(Some(path))) => Some(
-                    cx.background_executor()
-                        .spawn(async move {
-                            let write = || -> std::io::Result<()> {
-                                let mut file =
-                                    NamedTempFile::new_in(path.parent().unwrap_or(&directory))?;
-                                file.write_all(json.as_bytes())?;
-                                file.persist(path).map_err(|error| error.error)?;
-                                Ok(())
-                            };
-                            write().map_err(|error| format!("无法导出黑名单文件。{error}"))
-                        })
-                        .await,
-                ),
-                Ok(Ok(None)) => None,
-                Ok(Err(error)) => Some(Err(format!("无法打开文件保存窗口。{error}"))),
-                Err(_) => Some(Err("文件保存窗口已关闭。".into())),
-            };
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.blacklist.dialog = None;
-                match result {
-                    Some(Ok(())) => {
-                        view.blacklist.notice = None;
-                        window.push_notification("已导出本地黑名单", cx);
-                    }
-                    Some(Err(error)) => view.blacklist.notice = Some(error),
-                    None => {}
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = window;
+            self.blacklist.notice = Some("Web 端不支持直接导出本地文件，可使用复制黑名单。".into());
+            cx.notify();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let json = match self.blacklist_json() {
+                Ok(json) => json,
+                Err(error) => {
+                    self.blacklist.notice = Some(error);
+                    cx.notify();
+                    return;
                 }
-                cx.notify();
-            });
-        }));
-        cx.notify();
+            };
+            let directory = dirs::download_dir()
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(std::env::temp_dir);
+            let prompt = cx.prompt_for_new_path(&directory, Some("blackMids.json"));
+            self.blacklist.dialog = Some(cx.spawn_in(window, async move |view, cx| {
+                let result = match prompt.await {
+                    Ok(Ok(Some(path))) => Some(
+                        cx.background_executor()
+                            .spawn(async move {
+                                let write = || -> std::io::Result<()> {
+                                    let mut file =
+                                        NamedTempFile::new_in(path.parent().unwrap_or(&directory))?;
+                                    file.write_all(json.as_bytes())?;
+                                    file.persist(path).map_err(|error| error.error)?;
+                                    Ok(())
+                                };
+                                write().map_err(|error| format!("无法导出黑名单文件。{error}"))
+                            })
+                            .await,
+                    ),
+                    Ok(Ok(None)) => None,
+                    Ok(Err(error)) => Some(Err(format!("无法打开文件保存窗口。{error}"))),
+                    Err(_) => Some(Err("文件保存窗口已关闭。".into())),
+                };
+                let _ = view.update_in(cx, |view, window, cx| {
+                    view.blacklist.dialog = None;
+                    match result {
+                        Some(Ok(())) => {
+                            view.blacklist.notice = None;
+                            window.push_notification("已导出本地黑名单", cx);
+                        }
+                        Some(Err(error)) => view.blacklist.notice = Some(error),
+                        None => {}
+                    }
+                    cx.notify();
+                });
+            }));
+            cx.notify();
+        }
     }
 }
 

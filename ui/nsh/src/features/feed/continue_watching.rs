@@ -4,8 +4,8 @@ use crate::kit::{
     focus::{reveal_focused, shows_focus},
     media::{TileState, Video, VideoCover, VideoTile},
 };
-use mobile_client::continue_watching::{self as source, Item, LocalData, RemoteData, ResumeAction};
-use std::time::Instant;
+use nsh_client::continue_watching::{self as source, Item, LocalData, RemoteData, ResumeAction};
+use nsh_core::time::{Instant, now};
 
 #[derive(Clone, Copy)]
 pub(super) struct ContinueWatching {
@@ -136,14 +136,13 @@ impl ContinueWatching {
                 Err(error) => log::warn!("continue watching local: {}", error.diagnostic()),
             }
         });
-        if !shell.secure_storage {
+        if !shell.caps.secure_storage {
             return;
         }
         if !force_remote
-            && self
-                .remote_loaded
-                .get()
-                .is_some_and(|t| t.elapsed() < app_core::snapshots::FOLLOW_POLICY.fresh_for)
+            && self.remote_loaded.get().is_some_and(|t| {
+                now().saturating_duration_since(t) < app_core::snapshots::FOLLOW_POLICY.fresh_for
+            })
         {
             return;
         }
@@ -157,7 +156,7 @@ impl ContinueWatching {
                 }
                 match result {
                     Ok(data) => {
-                        self.remote_loaded.replace(Some(Instant::now()));
+                        self.remote_loaded.replace(Some(now()));
                         self.remote.replace(Some(data));
                         self.recompute(b);
                     }
@@ -321,7 +320,7 @@ impl ContinueWatching {
                             .scrollbar(false)
                             .test_id("continue-watching")
                             .w_full()
-                            .h(move || px(geo.get().estimated - geo.get().metrics.title_line()))
+                            .h(move || px(geo.get().estimated - geo.get().metrics.title_line))
                             .on_scroll_drag_start(move |_: &Point<Points>| {
                                 b.shell.note_touch_input()
                             })
@@ -447,7 +446,7 @@ mod tests {
                 Load::Open,
             );
             b.continue_watching.apply_items(b, sample_items());
-            on_host_event("giligili.key", move |value| {
+            crate::host::on_event(crate::host::KEY, move |value| {
                 let key = value.as_str().unwrap();
                 if key == "reorder" {
                     let mut list = sample_items();
@@ -479,9 +478,11 @@ mod tests {
         })
     }
 
-    fn start_tv(device_kind: &str, os: Os) -> Result<(tempfile::TempDir, Headless), String> {
-        let private = tempfile::tempdir().unwrap();
-        let dir = private.path();
+    fn start_tv(
+        device_kind: &str,
+        os: Os,
+    ) -> Result<(mobile_client::IsolatedProcessGuard, Headless), String> {
+        let private = crate::fixture_root();
         let root = windowed_root::<TvHomePage>()
             .app_id("io.github.giligili.tvhome")
             .capabilities_json(
@@ -493,15 +494,16 @@ mod tests {
             width: px(960.),
             height: px(540.),
         };
-        cfg.support_dir = Some(dir.join("runtime"));
-        cfg.data_dir = Some(dir.join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         let launch = json!({
             "tv": true,
             "device_kind": device_kind,
             "smallest_width_dp": 540,
             "secure_storage": false,
-            "files": crate::fixture_storage().join("files"),
-            "cache": crate::fixture_storage().join("cache")
+            "offline_replay": true,
+            "files": private.files(),
+            "cache": private.cache()
         });
         cfg.host.send("giligili.environment", launch).unwrap();
         cfg.host

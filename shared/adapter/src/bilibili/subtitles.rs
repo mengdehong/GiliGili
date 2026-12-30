@@ -1,48 +1,72 @@
 mod bcc;
 
-use std::{num::NonZeroU64, time::Duration};
+use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
-use app_core::subtitles::{OnlineTrack, SubtitleFormat, Subtitles};
+use app_core::{
+    network::NetworkFailure,
+    subtitles::{OnlineTrack, SubtitleFormat, Subtitles},
+};
 use http::{HeaderValue, header};
 use prost::Message;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use super::{Api, Request, RequestError, SITE, grpc, http_error, image_url, links::Bvid};
+use super::{
+    Api, Request, RequestError, SITE, cache, grpc, http_error, image_url, links::Bvid,
+    network::HttpError, signing,
+};
 use crate::bilibili::network::ResponseRead;
 
 const DM_VIEW: &str = "https://app.bilibili.com/bilibili.community.service.dm.v1.DM/DmView";
 const BODY_LIMIT: u64 = app_core::subtitles::MAX_TRACK_BYTES as u64;
 
 impl Api {
-    pub(super) fn play_info(
+    pub(super) fn cached_play_info(
         &self,
         bvid: &Bvid,
         cid: NonZeroU64,
         referer: &str,
         cookie: Option<&HeaderValue>,
         timeout: Option<Duration>,
-    ) -> Result<WirePlayInfo, RequestError> {
-        let mut request = self.envelope_request(
-            "/x/player/v2",
-            referer,
-            [("bvid", bvid.as_str()), ("cid", &cid.to_string())],
-            cookie,
-        );
-        if let Some(timeout) = timeout {
-            request = request.timeout(timeout);
+    ) -> Result<Arc<WirePlayInfo>, RequestError> {
+        if app_core::network::ReadContext::current().cancelled() {
+            return Err(http_error(HttpError::Cancelled));
         }
-        self.read_play_info(request, cid)
+        let key = cache::PlayInfoKey::new(bvid, cid, cookie, self.cache.generation());
+        let api = self.clone();
+        let bvid = bvid.clone();
+        let referer = referer.to_owned();
+        let cookie = cookie.cloned();
+        self.play_infos.get(
+            key,
+            timeout,
+            || RequestError::Network(NetworkFailure::Timeout),
+            move || api.fetch_play_info(&bvid, cid, &referer, cookie.as_ref()).map(Arc::new),
+        )
     }
 
-    pub(super) fn subtitle_info(
+    fn fetch_play_info(
         &self,
         bvid: &Bvid,
         cid: NonZeroU64,
         referer: &str,
         cookie: Option<&HeaderValue>,
     ) -> Result<WirePlayInfo, RequestError> {
-        let request = self.signed_player_request(bvid, cid, referer, cookie)?;
+        let request =
+            match self.sign_wbi_query([("bvid", bvid.to_string()), ("cid", cid.to_string())], cookie) {
+                Ok(query) => self.envelope_request("/x/player/wbi/v2", referer, query, cookie),
+                Err(signing::WbiError::MissingKeys | signing::WbiError::Rejected(..))
+                    if cookie.is_none() =>
+                {
+                    self.envelope_request(
+                        "/x/player/v2",
+                        referer,
+                        [("bvid", bvid.as_str()), ("cid", &cid.to_string())],
+                        None,
+                    )
+                }
+                Err(error) => return Err(error.into()),
+            };
         self.read_play_info(request, cid)
     }
 
@@ -81,11 +105,11 @@ impl Api {
 
     pub(super) fn tracks_from_info(
         &self,
-        info: &mut WirePlayInfo,
+        info: &WirePlayInfo,
         aid: Option<NonZeroU64>,
         referer: &str,
     ) -> Result<Vec<OnlineTrack>, RequestError> {
-        let tracks: Vec<_> = info.take_subtitles().collect();
+        let tracks = info.subtitles();
         if tracks.is_empty()
             && info.login_mid.unwrap_or_default() == 0
             && let Some(aid) = info.aid.or(aid)
@@ -119,7 +143,7 @@ impl Api {
             .subtitle
             .into_iter()
             .flat_map(|set| set.subtitles)
-            .filter_map(WireSubtitle::into_track)
+            .filter_map(|subtitle| subtitle.to_track())
             .collect())
     }
 }
@@ -127,9 +151,10 @@ impl Api {
 #[derive(Deserialize)]
 pub(super) struct WirePlayInfo {
     aid: Option<NonZeroU64>,
-    cid: NonZeroU64,
-    login_mid: Option<u64>,
-    last_play_cid: Option<u64>,
+    pub(super) cid: NonZeroU64,
+    pub(super) login_mid: Option<u64>,
+    pub(super) last_play_cid: Option<u64>,
+    pub(super) last_play_time: Option<i64>,
     subtitle: Option<WireSubtitles>,
     #[serde(default)]
     pub(super) view_points: serde_json::Value,
@@ -137,13 +162,14 @@ pub(super) struct WirePlayInfo {
 }
 
 impl WirePlayInfo {
-    pub(super) fn take_subtitles(&mut self) -> impl Iterator<Item = OnlineTrack> + use<> {
+    pub(super) fn subtitles(&self) -> Vec<OnlineTrack> {
         self.subtitle
-            .take()
-            .and_then(|set| set.subtitles)
-            .unwrap_or_default()
+            .as_ref()
+            .and_then(|set| set.subtitles.as_ref())
             .into_iter()
-            .filter_map(WireSubtitle::into_track)
+            .flatten()
+            .filter_map(WireSubtitle::to_track)
+            .collect()
     }
 }
 
@@ -188,16 +214,17 @@ struct WireSubtitle {
 }
 
 impl WireSubtitle {
-    fn into_track(self) -> Option<OnlineTrack> {
+    fn to_track(&self) -> Option<OnlineTrack> {
         let url = image_url(self.subtitle_url.as_deref()?)?;
         let automatic =
             self.kind == Some(1) || self.lan.as_deref().is_some_and(|lan| lan.starts_with("ai-"));
         let label = self
             .lan_doc
+            .as_deref()
             .filter(|label| !label.is_empty())
-            .or(self.lan.filter(|label| !label.is_empty()))
-            .unwrap_or_else(|| "字幕".into());
-        let (label, automatic) = app_core::subtitles::track_label(&label, automatic);
+            .or_else(|| self.lan.as_deref().filter(|label| !label.is_empty()))
+            .unwrap_or("字幕");
+        let (label, automatic) = app_core::subtitles::track_label(label, automatic);
         Some(OnlineTrack::new(label.to_owned(), automatic, url))
     }
 }
@@ -211,8 +238,8 @@ impl Subtitles for Api {
         cookie: Option<&HeaderValue>,
     ) -> Result<Vec<OnlineTrack>, RequestError> {
         let referer = format!("{SITE}video/{bvid}/");
-        let mut info = self.subtitle_info(bvid, cid, &referer, cookie)?;
-        self.tracks_from_info(&mut info, aid, &referer)
+        let info = self.cached_play_info(bvid, cid, &referer, cookie, None)?;
+        self.tracks_from_info(&info, aid, &referer)
     }
 
     fn last_watched_part(
@@ -222,7 +249,8 @@ impl Subtitles for Api {
         cookie: &HeaderValue,
     ) -> Result<Option<NonZeroU64>, RequestError> {
         let referer = format!("{SITE}video/{bvid}/");
-        let info = self.play_info(bvid, cid, &referer, Some(cookie), Some(Duration::from_secs(2)))?;
+        let info =
+            self.cached_play_info(bvid, cid, &referer, Some(cookie), Some(Duration::from_secs(2)))?;
         Ok(info.last_play_cid.and_then(NonZeroU64::new))
     }
 
@@ -270,7 +298,7 @@ mod tests {
                 subtitle_url: Some("//i0.hdslb.com/subtitle.json".into()),
                 kind,
             }
-            .into_track()
+            .to_track()
             .unwrap();
             assert_eq!(track.automatic, automatic);
             assert_eq!(track.label, "中文");

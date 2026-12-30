@@ -55,7 +55,6 @@ impl MainView {
             || cx.reduce_motion()
             || !window.is_window_active()
             || self.background_playback().is_some()
-            || SuspendedPlayback::has_entry(cx)
         {
             return;
         }
@@ -95,7 +94,7 @@ impl MainView {
                 if cx.reduce_motion()
                     || !window.is_window_active()
                     || !window.is_window_hovered()
-                    || SuspendedPlayback::has_entry(cx)
+                    || view.background_playback().is_some()
                 {
                     return;
                 }
@@ -113,6 +112,7 @@ impl MainView {
                 let Some(preview) = view.home_feeds.preview.as_mut() else {
                     return;
                 };
+                SuspendedPlayback::release_for_window(window.window_handle().window_id(), cx);
                 preview.player = Some(player);
                 preview.updates = Some(cx.spawn_in(window, async move |view, cx| {
                     while let Some(update) = updates.next().await {

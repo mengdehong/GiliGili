@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::SystemTime};
 
-use mobile_client::live_chat::{self, Highlight, Row, Status as Connection};
+use nsh_client::live_chat::{self, Highlight, Row, Status as Connection};
 
 use super::*;
 use crate::kit::focus::{focus_border_width, shows_focus};
@@ -11,7 +11,7 @@ use app_core::{
     accounts::Purpose,
     live_interaction::{EmoteAction, OutgoingDanmaku},
 };
-use mobile_client::catalog::engagement::{self, Follow};
+use nsh_client::catalog::engagement::{self, Follow};
 use ui_nsh_widgets::{
     composer::Draft,
     live as widgets,
@@ -19,6 +19,16 @@ use ui_nsh_widgets::{
     rich_text::Run,
     tokens::ControlContext,
 };
+
+fn wall_now() -> SystemTime {
+    let ms = nsh_core::time::unix_ms();
+    if !ms.is_finite() || ms <= 0.0 {
+        return SystemTime::UNIX_EPOCH;
+    }
+    SystemTime::UNIX_EPOCH
+        .checked_add(Duration::try_from_secs_f64(ms / 1000.0).unwrap_or_default())
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Chat {
@@ -89,7 +99,7 @@ impl Chat {
             emote_read: Task::new(),
             related_read: Task::new(),
             cooldown: signal(false),
-            clock: signal(SystemTime::now()),
+            clock: signal(wall_now()),
             generation: stored(0),
             connect_epoch: stored(1),
             sending: signal(false),
@@ -99,7 +109,7 @@ impl Chat {
             account: Task::new(),
         };
         let active = computed(move || {
-            if chat.enabled.get() && lifecycle() == Lifecycle::Active && !shell.in_pip.get() {
+            if chat.enabled.get() && lifecycle() != Lifecycle::Background && !shell.in_pip.get() {
                 chat.room.get()
             } else {
                 None
@@ -212,19 +222,19 @@ impl Chat {
         if self.highlights.with_untracked(Vec::is_empty) {
             return;
         }
-        self.clock.set(SystemTime::now());
+        self.clock.set(wall_now());
         self.expiry.start(async move {
             while let Some(next) = self
                 .highlights
                 .with_untracked(|items| items.iter().map(|h| h.expires_at).min())
             {
                 timer(
-                    next.duration_since(SystemTime::now())
+                    next.duration_since(wall_now())
                         .unwrap_or_default()
                         .min(Duration::from_secs(1)),
                 )
                 .await;
-                let now = SystemTime::now();
+                let now = wall_now();
                 self.clock.set(now);
                 self.highlights
                     .update(|items| items.retain(|h| h.expires_at > now));
@@ -282,7 +292,7 @@ impl Chat {
         floor: u64,
         actor: Option<NonZeroU64>,
         limit: usize,
-    ) -> Vec<mobile_client::overlay::LiveComment> {
+    ) -> Vec<nsh_client::overlay::LiveComment> {
         let epoch = self.connect_epoch.get();
         self.rows.with(|rows| {
             let mut out: Vec<_> = rows
@@ -290,8 +300,8 @@ impl Chat {
                 .rev()
                 .filter_map(|row| {
                     let seq = Self::danmaku_seq(epoch, row.key);
-                    (seq > floor && !row.text.trim().is_empty()).then(|| {
-                        mobile_client::overlay::LiveComment {
+                    (!row.historical && seq > floor && !row.text.trim().is_empty()).then(|| {
+                        nsh_client::overlay::LiveComment {
                             seq,
                             text: row.text.clone(),
                             mode: "scroll",
@@ -309,6 +319,22 @@ impl Chat {
 
     #[cfg(test)]
     pub(super) fn push_test_row(self, key: u64, text: &str, sender: Option<NonZeroU64>) {
+        self.push_test_row_with_kind(key, text, sender, false);
+    }
+
+    #[cfg(test)]
+    pub(super) fn push_test_history_row(self, key: u64, text: &str, sender: Option<NonZeroU64>) {
+        self.push_test_row_with_kind(key, text, sender, true);
+    }
+
+    #[cfg(test)]
+    fn push_test_row_with_kind(
+        self,
+        key: u64,
+        text: &str,
+        sender: Option<NonZeroU64>,
+        historical: bool,
+    ) {
         self.rows.update(|rows| {
             rows.push(Arc::new(Row {
                 key,
@@ -318,6 +344,7 @@ impl Chat {
                 text: text.to_owned(),
                 sender,
                 report: None,
+                historical,
             }));
         });
     }
@@ -415,6 +442,7 @@ impl Chat {
         self.length.replace(n);
         self.transcript_rows.replace(items.clone());
         let rows = stored(items);
+        let body_font = computed(move || TypeScale::for_distance(ctx.get().distance).body);
         let config = SheetConfig::new("live-transcript", "最近消息")
             .with_subtitle("按确认键可屏蔽用户或弹幕")
             .with_back()
@@ -428,10 +456,10 @@ impl Chat {
             )
             .child(
                 list(n, move |at| {
-                    let row = move || {
+                    let current = computed(move || {
                         let i = at.index();
-                        rows.with(|items| items.iter().rev().nth(i).cloned())
-                    };
+                        rows.with(|items| items.iter().rev().nth(i).map(|row| message(row)))
+                    });
                     let focused = move || shows_focus(ctx.get(), self.focus.get() == at.index());
                     view()
                         .p(px(tokens::space::SM + 2.))
@@ -453,19 +481,20 @@ impl Chat {
                         })
                         .gap(px(tokens::space::XS + 2.))
                         .on_press(move || {
-                            if let Some(selected) = row() {
+                            let i = at.index();
+                            if let Some(selected) =
+                                rows.with(|items| items.iter().rev().nth(i).cloned())
+                            {
                                 self.interactions.open_message_actions(r, selected);
                             }
                         })
                         .child(dynamic(move || {
-                            row().map(|row| {
-                                widgets::message(
-                                    &message(&row),
-                                    TypeScale::for_distance(ctx.get().distance).body,
-                                )
-                            })
+                            current
+                                .get()
+                                .map(|row| widgets::message(&row, body_font.get()))
                         }))
                 })
+                .key_at(move |i| rows.with(|items| items.iter().rev().nth(i).map(|row| row.key)))
                 .content_padding(px(tokens::space::SM))
                 .row_gap(px(tokens::space::XS + 1.))
                 .estimated_item_size(px(85.))
@@ -557,7 +586,7 @@ impl Chat {
         shell.load(
             self.lookup,
             Priority::Interactive,
-            move |app| mobile_client::creator::profile(app, uid),
+            move |app| nsh_client::creator::profile(app, uid),
             move |result| {
                 if let Ok(p) = result {
                     self.details.update(|d| d.description = p.description);
@@ -842,17 +871,21 @@ impl Chat {
                 let answer = crate::kit::status::copy_text(content, "已复制");
                 spawn_in(r.shell.owner, async move { r.notify(answer.await.into()) });
             }
-            Action::Space(_) | Action::Browser => {
-                let url = if let Action::Space(id) = action {
-                    format!("https://space.bilibili.com/{id}")
-                } else {
-                    format!("https://live.bilibili.com/{}", r.room.get_untracked())
-                };
-                spawn_in(r.shell.owner, async move {
-                    if !open_url(url).await {
-                        r.notify("无法打开链接".into())
-                    }
-                });
+            Action::Space(id) => {
+                r.shell.open_web(
+                    crate::features::web::WebRequest::link(format!(
+                        "https://space.bilibili.com/{id}"
+                    ))
+                    .title("主播主页")
+                    .on_error(move |msg| r.notify(msg.to_owned())),
+                );
+            }
+            Action::Browser => {
+                let url = format!("https://live.bilibili.com/{}", r.room.get_untracked());
+                r.shell.open_external_url(
+                    url,
+                    Some(std::rc::Rc::new(move |msg| r.notify(msg.to_owned()))),
+                );
             }
         }
     }
@@ -1041,7 +1074,7 @@ impl Chat {
         let room = r.room.get_untracked();
         let config = SheetConfig::new("live-share-sheet", "分享").translucent();
         let mut body = view().flex_1().gap(px(tokens::space::XS));
-        if !r.shell.tv && r.shell.secure_storage {
+        if !r.shell.tv && r.shell.caps.secure_storage {
             body = body.child(
                 sheet_row(
                     ctx,
@@ -1060,7 +1093,7 @@ impl Chat {
                 .test_id("live-share-dm"),
             );
         }
-        if r.shell.clipboard {
+        if r.shell.caps.clipboard {
             body = body
                 .child(
                     sheet_row(
@@ -1134,7 +1167,7 @@ fn message(row: &Row) -> widgets::Message {
                 app_core::danmaku::Part::Text(t) => Run::Plain(t.clone()),
                 app_core::danmaku::Part::Emote { label, url } => Run::Emote {
                     label: label.clone(),
-                    source: url.to_string(),
+                    source: nsh_client::rich::emote_source(url).unwrap_or_else(|| url.to_string()),
                     large: row.parts.len() == 1,
                 },
             })

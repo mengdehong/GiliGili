@@ -31,7 +31,9 @@ use ui_kit::ui::{self, Palette};
 
 use super::{
     DetailView, PlaybackMode, PlaybackTitlePlacement, ReadyVideo, VideoIdentity, VideoTools,
-    episodes::{EpisodeListLayout, RowWatch, SidebarRow, playback_position},
+    episodes::{
+        EpisodeListLayout, RowWatch, SidebarRow, episode_scroll_row, grid_height, playback_position,
+    },
     join_metadata,
 };
 
@@ -766,11 +768,15 @@ impl DetailView {
         let direction = season.queue.order();
         let len = section.episodes.len();
         let popup = matches!(layout, EpisodeListLayout::Popover(_));
+        let columns = layout.columns(self);
         if matches!(layout, EpisodeListLayout::Bounded { .. })
-            && selected.is_some()
+            && let Some(index) = selected
             && self.episode_queue.reveal_current.replace(false)
         {
-            self.reveal_playing_episode(None);
+            season.scroll.scroll_to_item(
+                episode_scroll_row(index, len, direction, columns),
+                gpui_kit::ScrollStrategy::Nearest,
+            );
         }
         let hints = self.list_hints.clone();
         let current_progress = self.episode_progress(cx);
@@ -780,7 +786,6 @@ impl DetailView {
             .iter()
             .map(|section| section.episodes.len())
             .sum();
-        let columns = layout.columns();
         let rows = uniform_list("season-episode-list", len, move |range, _, cx| {
             range
                 .map(|position| {
@@ -886,10 +891,13 @@ impl DetailView {
                 })
                 .collect()
         });
-        let rows = if columns > 1 {
-            self.episode_grid(columns, len, None, cx)
+        let (rows, list_height) = if columns > 1 {
+            (
+                self.episode_grid(layout, len, None, keyboard_row, cx),
+                grid_height(len, columns),
+            )
         } else {
-            rows
+            (rows, season.episode_list_height(None))
         };
         let mut picker = (work.seasons.len() > 1).then(|| {
             let current = work.id;
@@ -1000,10 +1008,11 @@ impl DetailView {
                                 _ => &season.scroll,
                             }
                             .clone();
-                            let position = playback_position(
+                            let row = episode_scroll_row(
                                 index,
                                 work.sections[section].episodes.len(),
                                 direction,
+                                columns,
                             );
                             ui::player::sidebar_tool_button(
                                 "season-last-watched",
@@ -1013,10 +1022,7 @@ impl DetailView {
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 if let Some(season) = view.mode.season_mut() {
                                     season.shown_section = section;
-                                    scroll.scroll_to_item(
-                                        position / columns,
-                                        gpui_kit::ScrollStrategy::Nearest,
-                                    );
+                                    scroll.scroll_to_item(row, gpui_kit::ScrollStrategy::Nearest);
                                     cx.notify();
                                 }
                             }))
@@ -1038,13 +1044,13 @@ impl DetailView {
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.set_queue_order(order, cx);
                                 })),
-                        ),
+                        )
+                        .children(layout.display_switch(self, cx)),
                 )
                 .child(layout.rows(
                     rows,
                     &season.scroll,
-                    season.episode_list_height(None)
-                        * cx.global::<ui_core::services::CurrentSettings>().0.scale(),
+                    list_height * cx.global::<ui_core::services::CurrentSettings>().0.scale(),
                 ))
                 .into_any_element(),
         )

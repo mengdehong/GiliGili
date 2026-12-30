@@ -1,12 +1,15 @@
 [package]
 name = "storage"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+test-roots = []
 
 [dependencies]
 app-core.workspace = true
@@ -28,3 +31,6 @@ reqwest = { workspace = true, features = ["native-tls"] }
 
 [target.'cfg(any(target_os = "android", target_os = "tvos"))'.dependencies]
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
+
+[dev-dependencies]
+proptest.workspace = true

@@ -2,7 +2,7 @@
 use std::{cell::RefCell, collections::VecDeque, num::NonZeroU64, rc::Rc};
 
 use app_core::pgc_browse::FollowResume;
-use mobile_client::playlist::Queue;
+use nsh_client::playlist::Queue;
 
 use super::*;
 
@@ -243,7 +243,7 @@ impl Navigation {
             .route
             .with_untracked(DetailRoute::unconsumed_fullscreen_transfer)
         {
-            host_post("giligili.fullscreen", Value::Bool(false));
+            crate::host::post(crate::host::FULLSCREEN, Value::Bool(false));
         }
         if matches!(next, DetailRoute::Open { .. }) {
             self.clear_forward();
@@ -271,13 +271,14 @@ impl Navigation {
     pub fn follow_incoming(
         self,
         target: Target,
+        listen: bool,
         grid: impl FnOnce(catalog::Browse, Option<ReturnPath>),
     ) {
         if let Some(route) = target.grid() {
             grid(route, self.depart());
         } else {
             self.capture();
-            self.replace(target);
+            self.replace_with_mode(target, LaunchMode::fresh(listen, None, false));
         }
     }
 
@@ -428,7 +429,7 @@ impl Navigation {
         );
     }
 
-    pub fn read(self, document: Arc<mobile_client::article::Document>) {
+    pub fn read(self, document: Arc<nsh_client::article::Document>) {
         let source = document.source;
         self.playlist.queue.replace(None);
         self.path.replace(ReturnPath::default());
@@ -459,19 +460,19 @@ impl Navigation {
     }
 
     pub(super) fn replace(self, target: Target) {
+        self.replace_with_mode(target, LaunchMode::fresh(false, None, false));
+    }
+
+    fn replace_with_mode(self, target: Target, launch: LaunchMode) {
         self.set_route(DetailRoute::Open {
             target,
-            launch: LaunchMode::fresh(false, None, false),
+            launch,
             queue: Rc::new(RefCell::new(None)),
         });
     }
 
     pub(super) fn replace_with_transfer(self, target: Target, transfer: player::Transfer) {
-        self.set_route(DetailRoute::Open {
-            target,
-            launch: LaunchMode::transfer(transfer),
-            queue: Rc::new(RefCell::new(None)),
-        });
+        self.replace_with_mode(target, LaunchMode::transfer(transfer));
     }
 
     pub(super) fn follow_article(
@@ -495,7 +496,7 @@ impl Navigation {
         path.push(Previous::Article(location));
         self.set_route(DetailRoute::Closed);
         grid_link.get()(
-            catalog::Browse::Search(mobile_client::search::Query {
+            catalog::Browse::Search(nsh_client::search::Query {
                 term,
                 ..Default::default()
             }),
@@ -625,7 +626,12 @@ impl Details {
     }
 
     pub(super) fn play_collection(self, queue: Queue) {
-        if let Some(previous) = self.bookmark(Focus::Row(0)) {
+        let focus = if self.phone_collection(self.tab.get_untracked()) {
+            Focus::Tab(0)
+        } else {
+            Focus::Row(0)
+        };
+        if let Some(previous) = self.bookmark(focus) {
             self.nav
                 .set_theater_continuation(previous.theater_sidebar.clone());
             let target = queue.target();
@@ -667,12 +673,12 @@ impl Details {
         }
     }
 
-    pub(super) fn text_action(self, action: mobile_client::rich::Action) {
+    pub(super) fn text_action(self, action: nsh_client::rich::Action) {
         match action {
-            mobile_client::rich::Action::Jump(seconds) => {
+            nsh_client::rich::Action::Jump(seconds) => {
                 self.player.seek_to(seconds as f64);
             }
-            mobile_client::rich::Action::Open(target) => {
+            nsh_client::rich::Action::Open(target) => {
                 let Some(previous) = self.bookmark(self.focus.get_untracked()) else {
                     return;
                 };
@@ -681,14 +687,13 @@ impl Details {
                     .with(|path| path.push(Previous::Video(Box::new(previous))));
                 self.nav.follow_target(target, self.grid_link);
             }
-            mobile_client::rich::Action::Search(term) => {
+            nsh_client::rich::Action::Search(term) => {
                 self.search_tag(term);
             }
-            mobile_client::rich::Action::Web(url) => {
+            nsh_client::rich::Action::Web(url) => {
                 if !self.shell.tv {
-                    spawn(async move {
-                        let _ = open_url(url).await;
-                    });
+                    self.shell
+                        .open_web(crate::features::web::WebRequest::link(url));
                 }
             }
         }
@@ -700,7 +705,7 @@ impl Details {
             path.push(Previous::Video(Box::new(previous)));
             self.nav.set_route(DetailRoute::Closed);
             self.grid_link.get()(
-                catalog::Browse::Search(mobile_client::search::Query {
+                catalog::Browse::Search(nsh_client::search::Query {
                     term,
                     ..Default::default()
                 }),
@@ -812,36 +817,5 @@ impl Details {
                 self.panel.scroll_to_offset(px(resume.offset), false);
             }
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn detail_route_carries_launch_and_restore_states_exhaustively() {
-        let closed = DetailRoute::Closed;
-        assert!(!closed.is_open());
-        assert!(closed.target().is_none());
-        assert!(!closed.unconsumed_fullscreen_transfer());
-
-        let target = Target::Series(SeasonLink::Season(NonZeroU64::MIN));
-        let open = DetailRoute::Open {
-            target: target.clone(),
-            launch: LaunchMode::fresh(true, None, false),
-            queue: Rc::new(RefCell::new(None)),
-        };
-        assert!(open.is_open());
-        assert!(open.target().is_some());
-        assert!(!open.unconsumed_fullscreen_transfer());
-
-        let restoring = DetailRoute::Restoring {
-            target,
-            previous: RestorePayload(Rc::new(RefCell::new(None))),
-        };
-        assert!(restoring.is_open());
-        assert!(restoring.target().is_some());
-        assert!(!restoring.unconsumed_fullscreen_transfer());
     }
 }

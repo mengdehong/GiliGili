@@ -40,6 +40,12 @@ GiliGili is a Bilibili client built with Rust. Desktop uses GPUI. Android, Andro
 * Anchor popovers to their triggers and keep them reachable by pointer and keyboard. Escape closes the popover and restores trigger focus. Preview changes while dragging. Keep motion brief and respect reduced-motion preferences.
 * Show routine feedback inline without shifting layout. Reserve global notifications for critical errors, blocking conditions, and asynchronous results requiring attention.
 
+## Cross-Platform UI Parity
+
+* Trace the same task on both platforms, including control defaults. Find where visual hierarchy, available actions, or feedback first diverge from the reference.
+* Implement common decisions once. Use each framework's own controls and lifecycle. Adapt visual density to the available space and hit targets to the input method.
+* Compare rendered results side by side with the same content and state. Change layout or input mid-task and check that actions remain reachable. Verify the outcome and where focus and selection return. Explain intentional differences.
+
 ## Performance
 
 * Keep per-frame work proportional to visible content. Virtualize growing lists and grids. Isolate high-frequency playback and danmaku updates from stable views. Keep video frames in the native playback path on mobile.

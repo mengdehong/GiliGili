@@ -1,6 +1,11 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     num::{NonZeroU32, NonZeroU64},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
     time::Duration,
 };
 
@@ -137,41 +142,15 @@ impl app_core::cast::Casting for Api {
     }
 }
 
+const DANMAKU_SEGMENT_CONCURRENCY: usize = 6;
+
 impl OfflineDownloads for Api {
     fn download_danmaku(
         &self,
         episode: &Episode,
         cookie: Option<&HeaderValue>,
     ) -> Result<Vec<u8>, RequestError> {
-        let cid = episode.cid.to_string();
-        let aid = episode.aid.map(|aid| aid.to_string());
-        let referer = episode_referer(episode);
-        let mut data = Vec::new();
-        for index in 1..=episode.duration_ms.div_ceil(360_000).max(1) {
-            let index = index.to_string();
-            let mut query =
-                vec![("type", "1"), ("oid", cid.as_str()), ("segment_index", index.as_str())];
-            if let Some(aid) = aid.as_deref() {
-                query.push(("pid", aid));
-            }
-            let mut request = self
-                .transport
-                .get(format!("{API}/x/v2/dm/web/seg.so"))
-                .no_redirect()
-                .query_pairs(query.iter().copied())
-                .header(header::REFERER, &referer);
-            if let Some(cookie) = cookie {
-                request = request.header(header::COOKIE, cookie);
-            }
-            let response = request.call().map_err(http_error)?;
-            let url = response.url().clone();
-            if let Some(bytes) =
-                read_danmaku_segment(response, |code| self.transport.observe_api_code(&url, code))?
-            {
-                data.extend(bytes);
-            }
-        }
-        Ok(data)
+        self.download_danmaku_from(API, episode, cookie)
     }
 
     fn download_play_info(
@@ -180,9 +159,9 @@ impl OfflineDownloads for Api {
         cookie: Option<&HeaderValue>,
     ) -> Result<PlayInfo, RequestError> {
         let referer = episode_referer(episode);
-        let mut data = self.subtitle_info(&episode.bvid, episode.cid, &referer, cookie)?;
+        let data = self.cached_play_info(&episode.bvid, episode.cid, &referer, cookie, None)?;
         let mut subtitles = Vec::new();
-        let tracks = self.tracks_from_info(&mut data, episode.aid, &referer);
+        let tracks = self.tracks_from_info(&data, episode.aid, &referer);
         let mut subtitles_incomplete = tracks.is_err();
         let mut remaining = self.budget.extra_limit(8 * 1024 * 1024);
         for (index, track) in tracks.unwrap_or_default().into_iter().enumerate() {
@@ -273,6 +252,115 @@ fn episode_referer(episode: &Episode) -> String {
 }
 
 impl Api {
+    fn download_danmaku_from(
+        &self,
+        origin: &str,
+        episode: &Episode,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Vec<u8>, RequestError> {
+        let count = episode.duration_ms.div_ceil(360_000).max(1);
+        let total = usize::try_from(count)
+            .map_err(|_| RequestError::Unavailable("视频时长超出可下载弹幕分段范围。".into()))?;
+        let cid = episode.cid.to_string();
+        let aid = episode.aid.map(|aid| aid.to_string());
+        let referer = episode_referer(episode);
+
+        let fetch_segment = |index: u64| -> Result<Option<Vec<u8>>, RequestError> {
+            let index = index.to_string();
+            let mut query =
+                vec![("type", "1"), ("oid", cid.as_str()), ("segment_index", index.as_str())];
+            if let Some(aid) = aid.as_deref() {
+                query.push(("pid", aid));
+            }
+            let mut request = self
+                .transport
+                .get(format!("{origin}/x/v2/dm/web/seg.so"))
+                .no_redirect()
+                .query_pairs(query.iter().copied())
+                .header(header::REFERER, &referer);
+            if let Some(cookie) = cookie {
+                request = request.header(header::COOKIE, cookie);
+            }
+            let response = request.call().map_err(http_error)?;
+            let url = response.url().clone();
+            read_danmaku_segment(response, |code| self.transport.observe_api_code(&url, code))
+        };
+
+        if total == 1 {
+            return Ok(fetch_segment(1)?.unwrap_or_default());
+        }
+
+        let parent = app_core::network::ReadContext::current();
+        let scope = parent.child_scope();
+        let context = scope.context(parent.priority);
+        let workers = total.min(DANMAKU_SEGMENT_CONCURRENCY);
+        let next = AtomicUsize::new(0);
+        let slots: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
+        let first_error: Mutex<Option<RequestError>> = Mutex::new(None);
+
+        let run_worker = || {
+            context.run(|| {
+                loop {
+                    if context.cancelled() {
+                        break;
+                    }
+                    let slot = next.fetch_add(1, Ordering::Relaxed);
+                    if slot >= total {
+                        break;
+                    }
+                    match fetch_segment((slot + 1) as u64) {
+                        Ok(bytes) => {
+                            if let Some(bytes) = bytes {
+                                slots.lock().unwrap_or_else(PoisonError::into_inner).push((slot, bytes));
+                            }
+                        }
+                        Err(error) => {
+                            let mut guard = first_error.lock().unwrap_or_else(PoisonError::into_inner);
+                            if guard.is_none() {
+                                *guard = Some(error);
+                                scope.cancel();
+                            }
+                            break;
+                        }
+                    }
+                }
+            });
+        };
+
+        thread::scope(|threads| {
+            let mut handles = Vec::with_capacity(workers.saturating_sub(1));
+            for _ in 1..workers {
+                handles.push(threads.spawn(run_worker));
+            }
+            run_worker();
+            for handle in handles {
+                if handle.join().is_err() {
+                    let mut guard = first_error.lock().unwrap_or_else(PoisonError::into_inner);
+                    if guard.is_none() {
+                        *guard = Some(RequestError::Retryable("弹幕分段下载失败，请重试。".into()));
+                        scope.cancel();
+                    }
+                }
+            }
+        });
+
+        if let Some(error) = first_error.into_inner().unwrap_or_else(PoisonError::into_inner) {
+            return Err(error);
+        }
+        if parent.cancelled() {
+            return Err(http_error(HttpError::Cancelled));
+        }
+
+        let mut segments = slots.into_inner().unwrap_or_else(PoisonError::into_inner);
+        segments.sort_unstable_by_key(|(slot, _)| *slot);
+        let capacity = segments.iter().map(|(_, bytes)| bytes.len()).sum();
+        let mut data = Vec::with_capacity(capacity);
+        for (_, bytes) in segments {
+            data.extend_from_slice(&bytes);
+        }
+        Ok(data)
+    }
+
     fn download_video_catalog(
         &self,
         link: &VideoLink,
@@ -1617,5 +1705,181 @@ mod tests {
             .into();
         assert!(matches!(read(invalid_proto), Err(RequestError::InvalidResponse(_))));
         Ok(())
+    }
+
+    #[test]
+    fn download_danmaku_fetches_segments_in_parallel_preserving_order_and_cancelling_on_error() {
+        use std::sync::Arc;
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+            net::TcpListener,
+        };
+
+        struct NoCache;
+        impl app_core::cache::ResponseCache for NoCache {
+            fn stats(&self) -> app_core::cache::CacheStats {
+                app_core::cache::CacheStats {
+                    image_bytes: 0,
+                    network_bytes: 0,
+                    memory_bytes: 0,
+                    disk_bytes: 0,
+                    max_bytes: 0,
+                }
+            }
+            fn generation(&self) -> u64 {
+                0
+            }
+            fn clear(&self) {}
+            fn set_max_bytes(&self, _: u64) {}
+            fn set_persist_enabled(&self, _: bool) {}
+            fn lookup(&self, _: app_core::cache::Key) -> (u64, Option<Arc<[u8]>>) {
+                (0, None)
+            }
+            fn store(&self, _: u64, _: app_core::cache::Key, _: Arc<[u8]>, _: std::time::SystemTime) {}
+        }
+
+        fn segment_bytes(index: u64) -> Vec<u8> {
+            let text = format!("s{index:02}");
+            let mut elem = vec![0x08, (index as u8) | 1, 0x3a, text.len() as u8];
+            elem.extend_from_slice(text.as_bytes());
+            let mut reply = vec![0x0a, elem.len() as u8];
+            reply.extend_from_slice(&elem);
+            reply
+        }
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let fail_index = Arc::new(AtomicUsize::new(0));
+
+        let addr = rt.block_on({
+            let active = active.clone();
+            let peak = peak.clone();
+            let fail_index = fail_index.clone();
+            async move {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                tokio::spawn(async move {
+                    loop {
+                        let Ok((socket, _)) = listener.accept().await else {
+                            break;
+                        };
+                        let _ = socket.set_nodelay(true);
+                        let active = active.clone();
+                        let peak = peak.clone();
+                        let fail_index = fail_index.clone();
+                        tokio::spawn(async move {
+                            let (reader, mut writer) = socket.into_split();
+                            let mut reader = BufReader::new(reader);
+                            loop {
+                                let mut req = String::new();
+                                if matches!(reader.read_line(&mut req).await, Ok(0) | Err(_)) {
+                                    break;
+                                }
+                                let path = req.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                                loop {
+                                    let mut line = String::new();
+                                    match reader.read_line(&mut line).await {
+                                        Ok(0) | Err(_) => return,
+                                        Ok(_) if line == "\r\n" || line == "\n" => break,
+                                        Ok(_) => {}
+                                    }
+                                }
+                                let seg = path
+                                    .split("segment_index=")
+                                    .nth(1)
+                                    .and_then(|s| s.split('&').next())
+                                    .and_then(|s| s.parse::<u64>().ok())
+                                    .unwrap_or(1);
+                                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                                peak.fetch_max(now, Ordering::SeqCst);
+                                let fail = fail_index.load(Ordering::SeqCst) as u64;
+                                if fail != 0 && seg == fail {
+                                    let body = br#"{"code":-101,"message":"need login"}"#;
+                                    let resp = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                                        body.len()
+                                    );
+                                    let mut bytes = resp.into_bytes();
+                                    bytes.extend_from_slice(body);
+                                    active.fetch_sub(1, Ordering::SeqCst);
+                                    if writer.write_all(&bytes).await.is_err() {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                let delay_ms = if fail != 0 {
+                                    400
+                                } else {
+                                    25 + ((12 - seg.min(12)) * 2)
+                                };
+                                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                                active.fetch_sub(1, Ordering::SeqCst);
+                                let bytes = if seg == 4 {
+                                    b"HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
+                                        .to_vec()
+                                } else {
+                                    let body = segment_bytes(seg);
+                                    let mut resp = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                                        body.len()
+                                    )
+                                    .into_bytes();
+                                    resp.extend_from_slice(&body);
+                                    resp
+                                };
+                                if writer.write_all(&bytes).await.is_err() {
+                                    break;
+                                }
+                            }
+                        });
+                    }
+                });
+                addr
+            }
+        });
+
+        let prefs = app_core::NetworkPrefs { retry_count: 0, ..Default::default() };
+        let mut api =
+            Api::with_network(&prefs, Arc::new(NoCache), crate::MediaBudget::Standard, "0.0.0");
+        api.transport = crate::bilibili::network::Transport::for_local_http_test(&prefs);
+        let base = format!("http://{addr}");
+        let episode = Episode {
+            bvid: Bvid::parse("BV1xx411c7mD").unwrap(),
+            aid: NonZeroU64::new(170001),
+            cid: NonZeroU64::new(100).unwrap(),
+            part: NonZeroU32::MIN,
+            episode_id: None,
+            video_title: "t".into(),
+            title: "t".into(),
+            cover: None,
+            duration_ms: 12 * 360_000,
+            group: None,
+        };
+
+        let merged = api.download_danmaku_from(&base, &episode, None).unwrap();
+        let mut expected = Vec::new();
+        for seg in 1..=12u64 {
+            if seg != 4 {
+                expected.extend_from_slice(&segment_bytes(seg));
+            }
+        }
+        assert_eq!(merged, expected);
+        assert!(peak.load(Ordering::SeqCst) >= 2);
+        assert!(peak.load(Ordering::SeqCst) <= DANMAKU_SEGMENT_CONCURRENCY);
+
+        fail_index.store(2, Ordering::SeqCst);
+        let err = api.download_danmaku_from(&base, &episode, None).unwrap_err();
+        assert!(matches!(err, RequestError::SignIn(_)), "{err:?}");
+
+        let scope = app_core::network::ReadScope::default();
+        let ctx = scope.context(app_core::network::Priority::Interactive);
+        scope.cancel();
+        let cancelled = ctx.run(|| api.download_danmaku_from(&base, &episode, None));
+        assert!(matches!(cancelled, Err(RequestError::Unavailable(_))));
     }
 }

@@ -12,7 +12,7 @@ use super::{Destination, Page, Route};
 use crate::{MainView, PageContent, Palette, ui};
 
 pub(crate) struct SearchBar {
-    pub(super) prompt: Entity<SearchPrompt>,
+    pub(crate) prompt: Entity<SearchPrompt>,
     restore: Option<FocusHandle>,
     _events: Subscription,
 }

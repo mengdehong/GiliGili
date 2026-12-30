@@ -162,8 +162,7 @@ fn run(input: &str, mode: Mode) -> Result<()> {
         .spawn()?;
     let deadline = Instant::now()
         + Duration::from_secs(match mode {
-            Mode::Controls | Mode::Tray => 25,
-            Mode::Journey => 45,
+            Mode::Controls | Mode::Tray | Mode::Journey => 45,
             Mode::Metrics => 135,
         });
     loop {
@@ -263,7 +262,12 @@ fn worker(input: Input) -> Result<()> {
                 return Ok(app);
             }
             let app = app_core::Application::new(
-                adapter::connect(&prefs, cache, adapter::MediaBudget::Standard),
+                adapter::connect(
+                    &prefs,
+                    cache,
+                    adapter::MediaBudget::Standard,
+                    env!("CARGO_PKG_VERSION"),
+                ),
                 storage::Repositories,
                 backup::WebDav,
                 offline::LocalFiles,

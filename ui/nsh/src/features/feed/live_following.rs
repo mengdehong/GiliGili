@@ -1,13 +1,12 @@
 use super::*;
 use crate::kit::{
     focus::{focus_chrome, reveal_focused},
-    media::{Video, VideoCover},
+    media::{CardPreview, Video, VideoCover},
+    reveal::CoverReveal,
 };
-use mobile_client::live::{self, Browse as Section};
-use std::{
-    num::{NonZeroU32, NonZeroU64},
-    time::Instant,
-};
+use nsh_client::live::{self, Browse as Section};
+use nsh_core::time::{Instant, now};
+use std::num::{NonZeroU32, NonZeroU64};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Entry {
@@ -31,6 +30,7 @@ pub(super) struct Following {
     status: Signal<Status>,
     list: ElementRef,
     playing: Stored<Option<NonZeroU64>>,
+    reveal: CoverReveal,
 }
 
 impl Following {
@@ -43,6 +43,7 @@ impl Following {
             status: signal(Status::Idle),
             list: element_ref(),
             playing: stored(None),
+            reveal: CoverReveal::new(1),
         }
     }
 
@@ -64,6 +65,12 @@ impl Following {
         self.loaded.replace(None);
         self.status.set(Status::Idle);
         self.playing.replace(None);
+        self.reveal.reset();
+    }
+
+    pub(super) fn exclude(self, seen: &mut HashSet<NonZeroU64>) {
+        self.rooms
+            .with_untracked(|rooms| seen.extend(rooms.iter().map(|(id, _)| *id)));
     }
 
     pub(super) fn has_items(self) -> bool {
@@ -133,26 +140,56 @@ impl Following {
     }
 
     pub(super) fn load(self, b: Browser, refresh: bool) {
-        if !b.shell.secure_storage
+        if !b.shell.caps.secure_storage
             || (!refresh
-                && self
-                    .loaded
-                    .get()
-                    .is_some_and(|t| t.elapsed() < app_core::snapshots::FOLLOW_POLICY.fresh_for))
+                && self.loaded.get().is_some_and(|t| {
+                    now().saturating_duration_since(t)
+                        < app_core::snapshots::FOLLOW_POLICY.fresh_for
+                }))
         {
             return;
         }
-        self.fetch(b, NonZeroU32::MIN);
+        self.fetch(b, NonZeroU32::MIN, refresh);
     }
 
-    fn fetch(self, b: Browser, page: NonZeroU32) {
+    fn fetch(self, b: Browser, page: NonZeroU32, refresh: bool) {
         self.status.set(Status::Loading);
+        let priority = if page == NonZeroU32::MIN && self.rooms.with_untracked(Vec::is_empty) {
+            Priority::Interactive
+        } else {
+            Priority::Background
+        };
         b.shell.load(
             self.request,
-            Priority::Background,
-            move |app| live::page(app, Section::Following, page),
+            priority,
+            move |app| {
+                live::page_with_mode(
+                    app,
+                    Section::Following,
+                    page,
+                    if refresh {
+                        SnapshotLoad::Refresh
+                    } else {
+                        SnapshotLoad::Open
+                    },
+                )
+            },
             move |result| match result {
-                Ok(data) => self.apply(data, page == NonZeroU32::MIN),
+                Ok(data) => {
+                    self.apply(data, page == NonZeroU32::MIN);
+                    if b.shell.family == UiFamily::LargeScreen && page == NonZeroU32::MIN {
+                        self.rooms.with_untracked(|rooms| {
+                            for (_, video) in rooms.iter().take(8) {
+                                if let Some(url) = &video.cover {
+                                    drop(prefetch_image(url.clone()));
+                                }
+                            }
+                        });
+                    }
+                    if b.shell.family == UiFamily::Phone {
+                        b.live_home.apply(b);
+                    }
+                }
                 Err(error) if error.needs_sign_in() => self.reset(),
                 Err(error) => {
                     log::warn!("following live rooms: {}", error.diagnostic());
@@ -167,7 +204,7 @@ impl Following {
         self.rooms.update(|rooms| {
             if replace {
                 rooms.clear();
-                self.loaded.replace(Some(Instant::now()));
+                self.loaded.replace(Some(now()));
             }
             let before = rooms.len();
             let mut seen: HashSet<_> = rooms.iter().map(|(id, _)| *id).collect();
@@ -197,6 +234,8 @@ impl Following {
             );
         });
         if replace {
+            self.reveal.reset_viewport();
+            self.reveal.set_grid_layout(4, 1);
             self.list.scroll_to_offset(px(0.), false);
         }
     }
@@ -205,7 +244,7 @@ impl Following {
         if self.status.get_untracked() == Status::Idle
             && let Some(next) = self.next.get()
         {
-            self.fetch(b, next);
+            self.fetch(b, next, false);
         }
     }
 
@@ -259,9 +298,39 @@ impl Following {
             })
         };
         let cover = VideoCover::new(ctx, move || video.get());
+        let reveal_slot = (!b.in_home_pager()).then(|| {
+            let reveal_slot = self.reveal.dynamic_slot();
+            effect(move || {
+                let idx = at.index();
+                let info = self.rooms.with(|items| {
+                    items.get(idx).map(|(id, video)| {
+                        let identity =
+                            format!("live-{id}|{}", video.cover.as_deref().unwrap_or(""));
+                        (identity, video.cover.is_some())
+                    })
+                });
+                if let Some((identity, has_cover)) = info {
+                    reveal_slot.rebind(0, idx, identity, has_cover);
+                    self.reveal.flush();
+                }
+            });
+            reveal_slot
+        });
+        let hold = live_preview::Hold::new(b, move || {
+            self.rooms
+                .with(|rooms| rooms.get(at.index()).map(|(id, _)| *id))
+        });
+        let compact = move || ctx.get().is_phone() && ctx.get().content_height() < 480.;
+        let art = cover.thumbnail_revealed(reveal_slot).w_full().flex_none();
+        let art = match hold {
+            Some(hold) => hold.cover(art),
+            None => art,
+        }
+        .style_when(compact, |v| v.w(px(48.)).flex_none());
         focus_chrome(
             view()
                 .w(move || px(width()))
+                .style_when(compact, |v| v.flex_row().items_center())
                 .gap(px(tokens::space::XS))
                 .role(AccessibilityRole::Button)
                 .label(move || video.with(Video::summary))
@@ -272,22 +341,34 @@ impl Following {
                     b.shell.note_touch_input();
                     self.open(b, at.index());
                 })
-                .child(cover.thumbnail().w_full().flex_none())
+                .map(|card| match hold {
+                    Some(hold) => hold.bind(card),
+                    None => card,
+                })
+                .child(art)
                 .child(
-                    label(
-                        move || {
-                            video.with(|v| {
-                                if v.owner.is_empty() {
-                                    v.title.clone()
-                                } else {
-                                    v.owner.clone()
-                                }
-                            })
-                        },
-                        13.,
-                        tokens::INK,
-                    )
-                    .font_weight(FontWeight::MEDIUM),
+                    view()
+                        .style_when(compact, |v| v.flex_1().min_w_0())
+                        .map(|v| match reveal_slot {
+                            Some(slot) => v.bind_opacity(&slot.text),
+                            None => v,
+                        })
+                        .child(
+                            label(
+                                move || {
+                                    video.with(|v| {
+                                        if v.owner.is_empty() {
+                                            v.title.clone()
+                                        } else {
+                                            v.owner.clone()
+                                        }
+                                    })
+                                },
+                                13.,
+                                tokens::INK,
+                            )
+                            .font_weight(FontWeight::MEDIUM),
+                        ),
                 ),
             ctx,
             focused,
@@ -296,7 +377,16 @@ impl Following {
         )
     }
 
-    pub(super) fn header(self, b: Browser) -> impl IntoElement {
+    pub(super) fn visible(self) -> bool {
+        self.rooms.with(|items| !items.is_empty()) || matches!(self.status.get(), Status::Failed(_))
+    }
+
+    pub(super) fn header(self, b: Browser, load_more: bool) -> impl IntoElement {
+        let phone = b.shell.family == UiFamily::Phone;
+        let open = move || {
+            b.shell.note_touch_input();
+            self.open_all(b);
+        };
         let ctx = b.shell.ui_ctx;
         let width = move || {
             if b.shell.family == UiFamily::LargeScreen {
@@ -305,27 +395,37 @@ impl Following {
                 (ctx.get().content_width() * 0.34).clamp(112., 154.)
             }
         };
+        let compact = move || ctx.get().is_phone() && ctx.get().content_height() < 480.;
         let all_focused = move || b.focused(Focus::LiveFollowing(Entry::All));
         when(
             move || self.rooms.with(|items| !items.is_empty()),
             move || {
                 view()
                     .w_full()
-                    .pb(px(tokens::space::MD))
-                    .gap(px(tokens::space::SM))
+                    .when(!phone, |v| {
+                        v.pb(px(tokens::space::MD)).gap(px(tokens::space::SM))
+                    })
                     .test_id("live-following")
+                    .style_when(compact, |v| v.flex_row().items_center().pb(px(2.)))
                     .child(
                         view()
                             .flex_row()
                             .items_center()
                             .gap(px(tokens::space::XS))
-                            .child(icon(LIVE, 16., || tokens::ACCENT.rgba()))
-                            .child(
-                                text("关注直播")
-                                    .text_size(px(15.))
-                                    .font_weight(tokens::TITLE_WEIGHT)
-                                    .text_color(tokens::INK),
-                            )
+                            .child(if phone {
+                                discovery::section_title("关注直播".into(), Some(open))
+                                    .test_id("live-following-all")
+                            } else {
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(tokens::space::XS))
+                                    .child(icon(LIVE, 16., || tokens::ACCENT.rgba()))
+                                    .child(
+                                        label("关注直播", 15., tokens::INK)
+                                            .font_weight(tokens::TITLE_WEIGHT),
+                                    )
+                            })
                             .child(dynamic(move || {
                                 let Status::Failed(page) = self.status.get() else {
                                     return None;
@@ -336,29 +436,27 @@ impl Following {
                                     "重试",
                                     || false,
                                     || false,
-                                    move || self.fetch(b, page),
+                                    move || self.fetch(b, page, true),
                                 ))
                             }))
-                            .child(view().flex_1())
-                            .child(
-                                ui_nsh_widgets::controls::button(
-                                    ctx,
-                                    None,
-                                    "全部",
-                                    ui_nsh_widgets::controls::ButtonVariant::Subtle,
-                                    all_focused,
-                                    || false,
-                                    || true,
-                                    move || {
-                                        b.shell.note_touch_input();
-                                        self.open_all(b);
-                                    },
+                            .when(!phone, |v| {
+                                v.child(view().flex_1()).child(
+                                    ui_nsh_widgets::controls::button(
+                                        ctx,
+                                        None,
+                                        "全部",
+                                        ui_nsh_widgets::controls::ButtonVariant::Subtle,
+                                        all_focused,
+                                        || false,
+                                        || true,
+                                        open,
+                                    )
+                                    .gap(px(3.))
+                                    .child(icon(CHEVRON_RIGHT, 12., || tokens::MUTED.rgba()))
+                                    .test_id("live-following-all")
+                                    .element_ref(&reveal_focused(ctx, all_focused)),
                                 )
-                                .gap(px(3.))
-                                .child(icon(CHEVRON_RIGHT, 12., || tokens::MUTED.rgba()))
-                                .test_id("live-following-all")
-                                .element_ref(&reveal_focused(ctx, all_focused)),
-                            ),
+                            }),
                     )
                     .child(
                         list(
@@ -370,15 +468,43 @@ impl Following {
                         .key_at(move |i| self.rooms.with(|items| items.get(i).map(|(id, _)| *id)))
                         .element_ref(&self.list)
                         .w_full()
-                        .h(move || px(width() * 9. / 16. + 4. + 19. * font_scale()))
+                        .h(move || {
+                            px(if compact() {
+                                40.
+                            } else {
+                                width() * 9. / 16. + 4. + 19. * font_scale()
+                            })
+                        })
+                        .style_when(compact, |v| v.flex_1().min_w_0())
                         .estimated_item_size(move || px(width()))
                         .column_gap(px(tokens::space::SM))
                         .scrollbar(false)
-                        .on_scroll_drag_start(move |_: &Point<Points>| b.shell.note_touch_input())
-                        .on_load_more(move || self.more(b)),
+                        .on_scroll_drag_start(move |_: &Point<Points>| {
+                            b.live_preview.stop();
+                            b.shell.note_touch_input();
+                            self.reveal.on_scroll();
+                        })
+                        .when(load_more, |list| list.on_load_more(move || self.more(b))),
                     )
-                    .child(crate::kit::controls::divider())
+                    .when(!phone, |v| v.child(crate::kit::controls::divider()))
             },
         )
+        .otherwise(move || {
+            when(
+                move || phone && matches!(self.status.get(), Status::Failed(_)),
+                move || {
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .test_id("live-following-status")
+                        .child(label("关注直播加载失败", 14., tokens::MUTED).flex_1())
+                        .child(discovery::action(
+                            "重试",
+                            "live-follow-retry",
+                            move || self.load(b, true),
+                        ))
+                },
+            )
+        })
     }
 }

@@ -2,22 +2,10 @@ use super::*;
 use crate::kit::controls::switch_row;
 use crate::kit::sheet::{SheetConfig, adaptive_sheet, styled_row};
 use app_core::streams::AudioTranslation;
-use media_core::playback::{HardwareDecode, SuperResolution};
-use mobile_client::preferences::{SuperResolutionMode, hardware_decode_label};
-
-const DECODE_MODES: [HardwareDecode; 3] = [
-    HardwareDecode::Auto,
-    HardwareDecode::AutoCopy,
-    HardwareDecode::Off,
-];
+use media_core::playback::SuperResolution;
+use nsh_client::preferences::SuperResolutionMode;
 
 impl Player {
-    pub(super) fn active_hardware_decode(self) -> HardwareDecode {
-        self.decode_override
-            .get_untracked()
-            .unwrap_or_else(|| self.shell.preferences.with_untracked(|p| p.hardware_decode))
-    }
-
     pub(super) fn active_super_resolution_mode(self) -> SuperResolutionMode {
         if self.shell.policy_untracked().is_tv() {
             return SuperResolutionMode::Off;
@@ -32,33 +20,6 @@ impl Player {
     pub(super) fn active_super_resolution(self) -> SuperResolution {
         let anime = self.detail.get().is_anime();
         self.active_super_resolution_mode().resolve(anime)
-    }
-
-    pub(super) fn decode_labels() -> Vec<String> {
-        DECODE_MODES
-            .into_iter()
-            .map(|mode| hardware_decode_label(mode).to_owned())
-            .collect()
-    }
-
-    pub(super) fn decode_index(self) -> usize {
-        let active = self.active_hardware_decode();
-        DECODE_MODES
-            .iter()
-            .position(|&mode| mode == active)
-            .unwrap_or(0)
-    }
-
-    pub(super) fn choose_decode(self, index: usize) {
-        let Some(&mode) = DECODE_MODES.get(index) else {
-            return;
-        };
-        if self.active_hardware_decode() == mode {
-            return;
-        }
-        self.decode_override.set(Some(mode));
-        self.message(format!("解码方式：{}", hardware_decode_label(mode)));
-        self.reload_video();
     }
 
     pub(super) fn super_resolution_labels(self) -> Vec<String> {
@@ -89,35 +50,32 @@ impl Player {
         if self.active_super_resolution_mode() == mode {
             return;
         }
+        let previous = self.sr_override.get_untracked();
         self.sr_override.set(Some(mode));
+        if self.phone_quality(Menu::Video)
+            && let Some(result) =
+                self.with_catalog_mut(|p| Some(p?.source(Duration::from_millis(self.position()))))
+        {
+            match result {
+                Ok(source) => {
+                    let playing = self
+                        .session
+                        .with_untracked(|s| s.is_requested() || s.is_playing());
+                    self.present(source, playing);
+                }
+                Err(error) => {
+                    self.sr_override.set(previous);
+                    self.message(describe(&error));
+                }
+            }
+            return;
+        }
         self.message(if mode == SuperResolutionMode::Off {
             "超分辨率已关闭".to_owned()
         } else {
             format!("超分辨率：{}", mode.label())
         });
         self.reload_video();
-    }
-
-    pub(super) fn has_video_routes(self) -> bool {
-        !self.audio_only() && self.with_catalog(|c| c.is_some_and(|p| p.video_routes().len() > 1))
-    }
-
-    pub(super) fn has_audio_routes(self) -> bool {
-        self.with_catalog(|c| c.is_some_and(|p| p.audio_routes().len() > 1))
-    }
-
-    pub(super) fn video_route_summary(self) -> String {
-        self.with_catalog(|c| {
-            c.and_then(|p| p.video_route().map(str::to_owned))
-                .unwrap_or_else(|| "自动".into())
-        })
-    }
-
-    pub(super) fn audio_route_summary(self) -> String {
-        self.with_catalog(|c| {
-            c.and_then(|p| p.audio_route().map(str::to_owned))
-                .unwrap_or_else(|| "自动".into())
-        })
     }
 
     pub(super) fn video_route_labels(self) -> Vec<String> {
@@ -246,26 +204,6 @@ impl Player {
         }
     }
 
-    pub(super) fn has_translations(self) -> bool {
-        !self.shell.tv && self.with_catalog(|c| c.is_some_and(Playback::has_translations))
-    }
-
-    pub(super) fn translation_summary(self) -> String {
-        self.with_catalog(|c| {
-            let Some(playback) = c else {
-                return "关闭".into();
-            };
-            match playback.translation() {
-                AudioTranslation::Off => "关闭".into(),
-                AudioTranslation::Language(code) => playback
-                    .translations()
-                    .iter()
-                    .find(|lang| lang.code == *code)
-                    .map_or_else(|| "已开启".to_owned(), |lang| lang.label.clone()),
-            }
-        })
-    }
-
     pub(super) fn translation_labels(self) -> Vec<String> {
         self.with_catalog(|c| {
             let Some(playback) = c else {
@@ -356,11 +294,9 @@ impl Player {
 
     pub(super) fn parent_title(self, menu: Menu) -> Option<&'static str> {
         match menu {
-            Menu::Audio => Some("画质与音频"),
-            Menu::VideoRoutes | Menu::AudioRoutes | Menu::Translation => self
-                .menu_parent_untracked()
-                .map(|_| "返回播放工具")
-                .or(Some("画质与音频")),
+            Menu::Audio | Menu::VideoRoutes | Menu::AudioRoutes | Menu::Translation => {
+                Some("画质与音频")
+            }
             Menu::Order => Some("播完后"),
             Menu::Caption(c) if let Some(parent) = c.parent(self.shell.tv) => Some(parent.title()),
             Menu::Comments(Some(_)) => Some("弹幕"),
@@ -368,6 +304,9 @@ impl Player {
         }
     }
     pub(super) fn popup_sheet(self, menu: Menu, tool: Option<Tool>) -> View {
+        if self.phone_grid(menu) {
+            return self.phone_options(menu, tool);
+        }
         let ctx = self.shell.ui_ctx;
         let options = self.menu_labels;
         let selected = self.checked.get();
@@ -399,30 +338,6 @@ impl Player {
             Menu::Comments(None) if compact => self.inline_comments(),
             Menu::Sound if compact => self.inline_sound(),
             Menu::AudioDelay => self.audio_delay_controls(),
-            Menu::Speed if compact => {
-                let labels = options.with(|o| o.clone());
-                view()
-                    .w_full()
-                    .p(px(tokens::space::XS))
-                    .child(kit::controls::speed_chip_grid(
-                        ctx,
-                        "player-choice",
-                        labels,
-                        move |index| {
-                            self.rates.with(|rates| {
-                                rates
-                                    .get(index)
-                                    .is_some_and(|&r| f64::from(r) / 100. == self.speed.get())
-                            })
-                        },
-                        move |index| self.shell.keys.get() && self.item.get() == index,
-                        || true,
-                        move |index| {
-                            self.shell.note_touch_input();
-                            self.choose(menu, index);
-                        },
-                    ))
-            }
             _ => {
                 let body = list(options.with(|o| o.len()), move |at| {
                     dynamic(move || {
@@ -505,17 +420,7 @@ impl Player {
                         } else {
                             let detail =
                                 control.map(|c| SharedString::from(c.value(&self.danmaku.get())));
-                            let checked = move || {
-                                if menu == Menu::Speed && compact {
-                                    self.rates.with(|rates| {
-                                        rates.get(index).is_some_and(|&r| {
-                                            f64::from(r) / 100. == self.speed.get()
-                                        })
-                                    })
-                                } else {
-                                    selected == Some(index)
-                                }
-                            };
+                            let checked = move || selected == Some(index);
                             styled_row(
                                 ctx,
                                 None,
@@ -527,7 +432,7 @@ impl Player {
                                 || true,
                                 press,
                                 compact,
-                                compact && menu == Menu::Speed,
+                                false,
                             )
                             .bg(move || {
                                 if crate::kit::focus::shows_focus(ctx.get(), focused()) {
@@ -569,7 +474,11 @@ impl Player {
             self.option_popover(menu, title, tool, body)
         } else if compact {
             let rows = self.option_rows(menu);
-            let row_height = if menu == Menu::Speed { 44. } else { 36. };
+            let row_height = if menu == Menu::AudioDelay {
+                ctx.get_untracked().sheet_row_height()
+            } else {
+                36.
+            };
             config.content_height = Some(
                 row_height * (rows + usize::from(self.parent_title(menu).is_some())) as f32 + 46.,
             );
@@ -583,6 +492,13 @@ impl Player {
                     .p(px(8.))
                     .children(
                         self.parent_title(menu)
+                            .map(|name| {
+                                if self.shell.family == UiFamily::Phone {
+                                    menu.title()
+                                } else {
+                                    name
+                                }
+                            })
                             .map(|label| kit::sheet::back_row(label.into(), dismiss)),
                     )
                     .child(body),

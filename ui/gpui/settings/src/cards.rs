@@ -116,16 +116,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn content_cards_share_one_page() {
+    fn cards_match_their_sections_and_category_locations() {
         for card in [Card::Recommendations, Card::Comments, Card::Filters] {
             assert!(card.visible_in(Section::Content));
             assert!(card.matches_location("内容"));
             assert!(!card.visible_in(Section::Appearance));
         }
-    }
-
-    #[test]
-    fn watching_tabs_isolate_controls_and_keep_category_search() {
         for &section in Section::Playback.category().tabs() {
             assert_eq!(Card::PlaybackBehavior.visible_in(section), section == Section::Playback);
             assert_eq!(Card::DanmakuDefaults.visible_in(section), section == Section::Danmaku);

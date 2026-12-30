@@ -1,4 +1,4 @@
-use std::time::Instant;
+use ui_core::time::FrameInstant as Instant;
 
 use gpui_kit::{
     App, ClickEvent, Context, Entity, EntityId, Pixels, Subscription, Window,
@@ -162,7 +162,10 @@ impl MainView {
         let click_count = event.click_count();
         match self.reselect_action(destination, cx) {
             None => self.navigate(destination, window, cx),
-            Some(action) if action.refresh_on_click(click_count) => self.refresh_page(window, cx),
+            Some(action) if action.refresh_on_click(click_count) => {
+                self.sidebar.replay = Some((destination, cx.background_executor().now()));
+                self.refresh_page(window, cx);
+            }
             Some(Reselect::Top { .. }) if click_count == 1 => self.return_to_top(window, cx),
             Some(_) => {}
         }

@@ -25,15 +25,43 @@ final class GiliGiliShareViewController: UIViewController {
             return
         }
         let providers = items.compactMap(\.attachments).flatMap { $0 }
-        if let url = await extractURL(from: providers), let target = makeHandoffURL(host: "open", name: "url", value: url.absoluteString) {
-            openHostURL(target)
+        let url = await extractURL(from: providers)
+        var link = url.flatMap { IncomingLink.extractSupportedURL(from: $0.absoluteString) }
+        if link == nil, let text = await extractText(from: providers) {
+            link = IncomingLink.extractSupportedURL(from: text)
+        }
+        guard let link else {
+            feedback("未识别到支持的哔哩哔哩链接")
             return
         }
-        if let text = await extractText(from: providers), let target = makeHandoffURL(host: "share", name: "text", value: text) {
-            openHostURL(target)
-            return
+        let stored = await Task.detached {
+            guard let inbox = ShareInbox.shared() else { return false }
+            do {
+                try inbox.store(link)
+                return true
+            } catch {
+                return false
+            }
+        }.value
+        if stored {
+            feedback("已暂存链接，10 分钟内回到 GiliGili 即可打开")
+        } else {
+            feedback("当前安装无法共享数据，可复制链接后在 GiliGili 搜索页粘贴", copy: link)
         }
-        finish()
+    }
+
+    private func feedback(_ message: String, copy: String? = nil) {
+        let alert = UIAlertController(title: "GiliGili", message: message, preferredStyle: .alert)
+        if let copy {
+            alert.addAction(UIAlertAction(title: "复制链接", style: .default) { [weak self] _ in
+                UIPasteboard.general.string = copy
+                self?.finish()
+            })
+        }
+        alert.addAction(UIAlertAction(title: copy == nil ? "完成" : "取消", style: .cancel) { [weak self] _ in
+            self?.finish()
+        })
+        present(alert, animated: true)
     }
 
     private func extractURL(from providers: [NSItemProvider]) async -> URL? {
@@ -80,38 +108,6 @@ final class GiliGiliShareViewController: UIViewController {
     private func isWebURL(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return false }
         return url.host != nil
-    }
-
-    private func makeHandoffURL(host: String, name: String, value: String) -> URL? {
-        var components = URLComponents()
-        components.scheme = "giligili"
-        components.host = host
-        components.queryItems = [URLQueryItem(name: name, value: value)]
-        return components.url
-    }
-
-    private func openHostURL(_ url: URL) {
-        var responder: UIResponder? = self
-        let selector = NSSelectorFromString("openURL:options:completionHandler:")
-        while let current = responder {
-            if current.responds(to: selector) {
-                typealias OpenIMP = @convention(c) (AnyObject, Selector, NSURL, NSDictionary, ((Bool) -> Void)?) -> Void
-                let method = current.method(for: selector)
-                let call = unsafeBitCast(method, to: OpenIMP.self)
-                call(current, selector, url as NSURL, NSDictionary()) { [weak self] _ in
-                    DispatchQueue.main.async {
-                        self?.finish()
-                    }
-                }
-                return
-            }
-            responder = current.next
-        }
-        extensionContext?.open(url) { [weak self] _ in
-            DispatchQueue.main.async {
-                self?.finish()
-            }
-        }
     }
 
     private func finish() {

@@ -46,12 +46,57 @@ impl UserCard {
             }))
             .child(source.map(|s| {
                 image(ImageSrc::from(s))
+                    .fade_duration(0_f32)
                     .on_load(move |_: &Size<DevicePixels>| show_icon.set(false))
                     .absolute()
                     .inset_0()
                     .size_full()
                     .object_fit(ResizeMode::Cover)
             }))
+    }
+
+    pub fn reactive_avatar(
+        source: impl Fn() -> Option<String> + Copy + 'static,
+        size: impl Fn() -> f32 + Copy + 'static,
+    ) -> View {
+        let url = computed(source);
+        let size = computed(size);
+        let loaded = signal(None::<String>);
+        let show_icon = move || {
+            url.with(|src| match src {
+                None => true,
+                Some(src) => loaded.with(|done| done.as_deref() != Some(src.as_str())),
+            })
+        };
+        view()
+            .size(move || px(size.get()))
+            .flex_none()
+            .overflow_hidden()
+            .rounded(move || px(size.get() * 0.5))
+            .bg(tokens::RAISED)
+            .items_center()
+            .justify_center()
+            .child(when(show_icon, move || {
+                dynamic(move || icon(PROFILE, size.get() * 0.76, || tokens::MUTED.rgba()))
+            }))
+            .child(when(
+                move || url.with(Option::is_some),
+                move || {
+                    cleanup(move || loaded.set(None));
+                    image(move || ImageSrc::from(url.get().unwrap_or_default()))
+                        .fade_duration(0_f32)
+                        .on_load(move |_: &Size<DevicePixels>| {
+                            loaded.set(url.get_untracked());
+                        })
+                        .on_error(move |_: &str| {
+                            loaded.set(None);
+                        })
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ResizeMode::Cover)
+                },
+            ))
     }
 
     pub fn identity(
@@ -145,10 +190,8 @@ impl UserCard {
             move || {
                 if busy() {
                     "处理中"
-                } else if following() {
-                    "已关注"
                 } else {
-                    "＋ 关注"
+                    crate::follow::follow_label(following())
                 }
             },
             ButtonVariant::Ghost,

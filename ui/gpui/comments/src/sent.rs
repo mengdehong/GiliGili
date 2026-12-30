@@ -158,6 +158,8 @@ impl CommentsView {
                             for id in &unavailable {
                                 view.sent.remove(*id);
                             }
+                            view.feed_layout.invalidate_entries();
+                            view.feed_layout.notify_mounted(cx);
                             if reveal_reply
                                 && matches!(view.panel, Panel::Comments)
                                 && let Some(thread) = view.sent.rows().iter().find_map(|row| {

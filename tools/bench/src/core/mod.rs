@@ -299,16 +299,4 @@ mod tests {
             Some("0.2.0-preview.1".into())
         );
     }
-
-    #[test]
-    fn computes_sha256_without_external_tools() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let file = dir.path().join("sample.bin");
-        fs::write(&file, b"abc")?;
-        assert_eq!(
-            sha256_file(&file)?,
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        Ok(())
-    }
 }

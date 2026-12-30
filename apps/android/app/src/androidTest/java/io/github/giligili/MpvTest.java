@@ -45,9 +45,14 @@ final class MpvTest {
     }
 
     private void outputOptions() {
+        var vod = VideoSurface.PlaybackOutput.parse(Map.of(), false);
+        if (vod.mib() != 64 || vod.seconds() != 16)
+            throw new AssertionError("invalid VOD defaults");
         var output = VideoSurface.PlaybackOutput.parse(Map.of("volumeGainDb", -6,
-                "buffer", Map.of("mib", 64, "seconds", 30)), false);
-        if (output.mib() != 64 || output.seconds() != 30 || Math.abs(output.adjust(0.5f) - 0.25059) > 0.001)
+                "buffer", Map.of("mib", 32, "seconds", 30),
+                "hdrContent", true, "sourceHeight", 2160, "sourceFps", 60.0), false);
+        if (output.mib() != 32 || output.seconds() != 30 || Math.abs(output.adjust(0.5f) - 0.25059) > 0.001
+                || !output.hdrContent() || output.sourceHeight() != 2160 || output.sourceFps() != 60.0)
             throw new AssertionError("unexpected tuning for Media3");
         var live = VideoSurface.PlaybackOutput.parse(Map.of("volumeGainDb", 12,
                 "buffer", Map.of("mib", 1.5, "seconds", Long.MAX_VALUE)), true);

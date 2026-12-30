@@ -1,5 +1,5 @@
 use super::*;
-use crate::kit::media::{TileState, VideoCover, VideoTile};
+use crate::kit::media::{RowState, TileState, VideoCover, VideoTile};
 impl Browser {
     pub(super) fn card(self, at: Position, directory: bool) -> View {
         let index = move || {
@@ -15,6 +15,7 @@ impl Browser {
                 move || self.geometry.get().card_index(at.index()),
                 Some(at),
                 directory,
+                false,
             );
         }
         view()
@@ -33,7 +34,14 @@ impl Browser {
             }))
             .child(when(
                 move || index().is_some(),
-                move || self.video_card(move || index().unwrap_or(usize::MAX), Some(at), directory),
+                move || {
+                    self.video_card(
+                        move || index().unwrap_or(usize::MAX),
+                        Some(at),
+                        directory,
+                        false,
+                    )
+                },
             ))
     }
 
@@ -42,9 +50,10 @@ impl Browser {
         index: impl Fn() -> usize + Copy + 'static,
         position: Option<Position>,
         directory: bool,
+        preview: bool,
     ) -> View {
         let ctx = self.shell.ui_ctx;
-        let focused = move || self.focused(Focus::Card(index()));
+        let focused = move || !preview && self.focused(Focus::Card(index()));
         let ranked = move || {
             self.shell.family == UiFamily::Phone
                 && self.route.with(Browse::tab) == Some(Home::Ranking)
@@ -98,18 +107,7 @@ impl Browser {
         }
         let geo = self.geometry;
         let metrics = computed(move || geo.get().card_metrics(ctx.get(), index()));
-        let cover_size = computed(move || {
-            let layout = metrics.get();
-            let display = layout.width * pixel_ratio();
-            let width = if display <= 352. {
-                352
-            } else if display <= 480. {
-                480
-            } else {
-                640
-            };
-            (width, layout.portrait)
-        });
+        let cover_size = computed(move || metrics.get().cover_size());
         let cover = VideoCover::new(ctx, move || {
             let Some(card) = read() else {
                 return Default::default();
@@ -118,19 +116,31 @@ impl Browser {
             let cover = catalog::cover_url(card.cover.as_deref(), width, portrait);
             let mut item = video_item(&card, cover);
             if self.route.with(|r| matches!(r, Browse::Live(..)))
-                && item.badge.as_deref() == Some("直播中")
+                && card.active_live_room().is_some()
             {
-                item.badge = None;
+                item.badge = self.rows.with(|r| {
+                    r.discovery
+                        .as_ref()?
+                        .badge(self, card.active_live_room()?, index())
+                });
             }
             if !ctx.get().is_tv() && self.route.with(library::history) {
                 item.history = true;
                 item.views = None;
                 item.danmaku = None;
+                let live_history = self.route.with(discovery::is_history);
                 item.badge = history::time(
                     card.viewed_at,
-                    self.history.list_mode.get(),
+                    live_history || self.history.list_mode.get(),
                     metrics.get().width,
                 );
+                if live_history && let Some(status @ ("直播中" | "已下播")) = card.badge.as_deref()
+                {
+                    item.badge = Some(
+                        item.badge
+                            .map_or_else(|| status.to_owned(), |time| format!("{status} · {time}")),
+                    );
+                }
             }
             if self.shell.family == UiFamily::LargeScreen
                 && let Some(tab @ (Home::Anime | Home::Film)) = self.route.with(Browse::tab)
@@ -145,9 +155,7 @@ impl Browser {
                     ui_model::format::compact_pgc_details(std::slice::from_ref(&card.owner), kind);
             }
             item.fallback = Some(match card.target {
-                Target::Creator(at)
-                    if matches!(at.shelf, mobile_client::creator::Shelf::List(_)) =>
-                {
+                Target::Creator(at) if matches!(at.shelf, nsh_client::creator::Shelf::List(_)) => {
                     (LIST, card.owner.chars().take(12).collect())
                 }
                 Target::Creator(_) => (PROFILE, "查看详情".into()),
@@ -161,6 +169,9 @@ impl Browser {
             !self.route.with(|r| matches!(r, Browse::History(_)))
                 && read().is_some_and(|c| {
                     matches!(c.target, Target::Online(_))
+                        || (self.shell.family == UiFamily::Phone
+                            && self.route.with(discovery::active)
+                            && c.active_live_room().is_some())
                         || self.rows.with(|r| r.follows.contains_key(&c.target.key()))
                 })
         };
@@ -188,14 +199,61 @@ impl Browser {
             })
         });
         let tile = VideoTile { cover, metrics };
+        let reveal_slot = (!self.in_home_pager()).then(|| {
+            let reveal_slot = self.grid_reveal.dynamic_slot();
+            effect(move || {
+                self.revision.get();
+                let idx = index();
+                let (width, portrait) = cover_size.get();
+                let info = self.rows.with(|rows| {
+                    rows.items.get(idx).map(|card| {
+                        let url = catalog::cover_url(card.cover.as_deref(), width, portrait);
+                        let identity =
+                            format!("{}|{}", card.target.key(), url.as_deref().unwrap_or(""));
+                        (identity, url.is_some())
+                    })
+                });
+                if let Some((identity, has_cover)) = info {
+                    let layout = geo.get_untracked();
+                    let cols = layout.columns.max(1);
+                    let (row, col) = if layout.featured {
+                        if idx == 0 {
+                            (0, 0)
+                        } else {
+                            (1 + (idx - 1) / cols, (idx - 1) % cols)
+                        }
+                    } else {
+                        (idx / cols, idx % cols)
+                    };
+                    reveal_slot.rebind(row, col, identity, has_cover);
+                    self.grid_reveal.flush();
+                }
+            });
+            reveal_slot
+        });
         let list_mode = move || {
             self.route.with(|r| {
                 (!ctx.get().is_tv()
                     && matches!(r, Browse::Channel(Channel::Following(_)))
                     && self.anime.list_mode.get())
                     || (library::favorites::active(ctx.get(), r) && self.favorites.list_mode.get())
+                    || discovery::is_history(r)
                     || (library::uses_rows(ctx.get(), r) && self.history.list_mode.get())
             })
+        };
+        let history_actions = move || {
+            !ctx.get().is_tv()
+                && self.route.with(library::history)
+                && !self.history.editing.get()
+                && !self.cloud_history.selecting.get()
+                && read().is_some_and(|c| {
+                    matches!(c.target, Target::Online(_))
+                        || (self.route.with(|r| matches!(r, Browse::History(_)))
+                            && matches!(
+                                c.target,
+                                Target::Series(_) | Target::TimedSeries(..) | Target::Offline(_)
+                            ))
+                })
         };
         let is_follow_card = move || {
             read().is_some_and(|c| self.rows.with(|r| r.follows.contains_key(&c.target.key())))
@@ -260,6 +318,24 @@ impl Browser {
                     )
             })
             .otherwise(move || {
+                let can_open_creator = move || {
+                    !self.history.editing.get()
+                        && !self.favorites.selecting.get()
+                        && !self.watch_later_batch.selecting.get()
+                        && !self.cloud_history.selecting.get()
+                        && read().is_some_and(|c| c.owner_id.is_some() && !c.owner.is_empty())
+                };
+                let open_options = move || {
+                    self.shell.note_touch_input();
+                    self.options(index());
+                };
+                let open_creator = move || {
+                    if let Some(uid) = read().and_then(|c| c.owner_id) {
+                        self.shell.note_touch_input();
+                        self.focus.set(Focus::Card(index()));
+                        self.open(Target::Creator(uid.into()));
+                    }
+                };
                 when(list_mode, move || {
                     when(is_follow_card, move || {
                         self.anime.row_card(self, index, read, focused)
@@ -275,57 +351,54 @@ impl Browser {
                                 }
                             }),
                         }
-                        .render(
-                            false,
-                            focused,
-                            || false,
+                        .render_with_creator(
+                            index,
+                            move || RowState {
+                                focused: focused(),
+                                creator: can_open_creator(),
+                                history_actions: history_actions(),
+                            },
                             move || {
                                 self.shell.note_touch_input();
                                 self.show(index())
                             },
+                            open_options,
+                            open_creator,
                         )
                         .bind_test_id(move || format!("video-card-{}", index()))
-                        .map(move |card| {
-                            crate::kit::controls::with_card_menu(card, move || {
-                                self.shell.note_touch_input();
-                                self.options(index());
-                            })
-                        })
                     })
                 })
                 .otherwise(move || {
-                    tile.grid(
+                    let room = move || {
+                        self.revision.get();
+                        let i = index();
+                        self.rows.with(|rows| rows.items.get(i)?.active_live_room())
+                    };
+                    let hold = live_preview::Hold::new(self, room);
+                    tile.grid_revealed(
                         index,
                         move || TileState {
                             focused: focused(),
                             ranked: ranked(),
                             editing: ctx.get().is_tv() && self.history.editing.get(),
                             has_menu: has_menu(),
-                            creator: !self.history.editing.get()
-                                && read()
-                                    .is_some_and(|c| c.owner_id.is_some() && !c.owner.is_empty()),
+                            creator: can_open_creator(),
                             single_line: single.get(),
                         },
                         move || {
                             self.shell.note_touch_input();
                             self.show(index())
                         },
-                        move || {
-                            self.shell.note_touch_input();
-                            self.options(index())
-                        },
-                        move || {
-                            if let Some(uid) = read().and_then(|c| c.owner_id) {
-                                self.shell.note_touch_input();
-                                self.focus.set(Focus::Card(index()));
-                                self.open(Target::Creator(uid.into()));
-                            }
-                        },
+                        open_options,
+                        open_creator,
+                        reveal_slot,
+                        hold.as_ref()
+                            .map(|h| h as &dyn crate::kit::media::CardPreview),
                     )
                 })
             }),
         );
-        let card = if self.shell.secure_storage && !self.shell.tv {
+        let card = if self.shell.caps.secure_storage && !self.shell.tv {
             card.child(dynamic(move || {
                 if list_mode()
                     || self
@@ -343,7 +416,7 @@ impl Browser {
                 };
                 let index = index();
                 self.later
-                    .button(self, index, &link.id)
+                    .button(self, (!preview).then_some(index), &link.id)
                     .map(|button| button.test_id(&format!("watch-later-toggle-{index}")))
             }))
         } else {
@@ -356,7 +429,7 @@ impl Browser {
             .child(when(
                 move || {
                     !ctx.get().is_tv()
-                        && self.shell.secure_storage
+                        && self.shell.caps.secure_storage
                         && self.route.with(library::watch_later)
                         && !self.watch_later_batch.selecting.get()
                         && read().is_some_and(|c| matches!(c.target, Target::Online(_)))
@@ -392,16 +465,15 @@ impl Browser {
                             self.shell.note_touch_input();
                             self.remove_watch_later(index());
                         })
-                        .child(icon(CLOSE, 13., || {
-                            rgb(tokens::player::INK).opacity(tokens::player::COVER_ICON_ALPHA)
-                        }))
+                        .child(icon_bold(CLOSE, 13., || rgb(tokens::player::COVER_ICON)))
                 },
             ))
             .child(when(
                 move || {
                     !ctx.get().is_tv()
-                        && self.shell.secure_storage
+                        && self.shell.caps.secure_storage
                         && self.route.with(library::cloud_history)
+                        && !(list_mode() && history_actions())
                         && self.cloud_history.can_manage(self)
                         && !self.cloud_history.selecting.get()
                         && read().is_some_and(|c| c.history_key.is_some())
@@ -431,9 +503,7 @@ impl Browser {
                                 self.cloud_history.delete_single(self, key);
                             }
                         })
-                        .child(icon(CLOSE, 13., || {
-                            rgb(tokens::player::INK).opacity(tokens::player::COVER_ICON_ALPHA)
-                        }))
+                        .child(icon_bold(CLOSE, 13., || rgb(tokens::player::COVER_ICON)))
                 },
             ))
             .child(when(
@@ -484,11 +554,21 @@ mod tests {
                         format!("短标题{id}")
                     };
                     card.owner = format!("作者{id}");
+                    card.views = Some(id * 100);
+                    card.owner_id = (id != 2)
+                        .then(|| std::num::NonZeroU64::new(id * 100))
+                        .flatten();
                     card
                 })
                 .collect();
             b.display(catalog::Page { items, next: None }.into(), Load::Open);
-            view().size_full().child(b.grid(false, false))
+            view()
+                .size_full()
+                .child(b.grid(false, false))
+                .child(text(move || match b.route.get() {
+                    Browse::Creator(query) => format!("space:{}", query.at.uid),
+                    _ => "feed".into(),
+                }))
         })
     }
 
@@ -505,13 +585,16 @@ mod tests {
             width: px(390.),
             height: px(844.),
         };
-        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-        cfg.support_dir = Some(dir.path().join("runtime"));
-        cfg.data_dir = Some(dir.path().join("state"));
-        cfg.host.send("giligili.environment", json!({
-            "tv":false, "smallest_width_dp":390, "secure_storage":false,
-            "files":crate::fixture_storage().join("files"),"cache":crate::fixture_storage().join("cache")
-        }))?;
+        let dir = crate::fixture_root();
+        cfg.support_dir = Some(dir.runtime());
+        cfg.data_dir = Some(dir.state());
+        cfg.host.send(
+            "giligili.environment",
+            json!({
+                "tv":false, "smallest_width_dp":390, "secure_storage":false,
+                "offline_replay":true, "files":dir.files(),"cache":dir.cache()
+            }),
+        )?;
         cfg.host
             .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
         let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
@@ -527,6 +610,17 @@ mod tests {
         let left = bounds(&ui, "id:video-card-1")?;
         let right = bounds(&ui, "id:video-card-2")?;
         let mixed = bounds(&ui, "id:video-card-3")?;
+        let title = ui.screen().span_style("text:短标题2")?;
+        let owner = ui.screen().span_style("text:作者2")?;
+        let views = ui.screen().span_style("text:200")?;
+        assert_eq!(title.font_size, px(13.5));
+        assert_eq!(ui.screen().span_style("text:短标题1")?.font_size, px(16.));
+        assert_eq!(
+            owner.color,
+            Rgba::from(title.color)
+                .blend(Rgba::from(views.color).opacity(0.4))
+                .into()
+        );
         assert_eq!(first.origin.x, left.origin.x);
         assert!(first.size.width.0 >= left.size.width.0 * 2.);
         assert_eq!(left.origin.y, right.origin.y);
@@ -536,6 +630,8 @@ mod tests {
             bounds(&ui, "text:作者4")?.origin.y,
             bounds(&ui, "text:作者5")?.origin.y
         );
+        assert!(ui.screen().id("id:card-owner-0").is_ok());
+        assert!(ui.screen().id("id:card-owner-1").is_err());
         ui.set_viewport(Size {
             width: px(844.),
             height: px(390.),
@@ -545,6 +641,8 @@ mod tests {
             bounds(&ui, "id:video-card-0")?.origin.y,
             bounds(&ui, "id:video-card-1")?.origin.y
         );
+        ui.press("text:作者1")?;
+        assert!(ui.shows("space:100"));
         Ok(())
     }
 }

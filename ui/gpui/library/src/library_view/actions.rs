@@ -420,10 +420,12 @@ impl LibraryView {
                         view.submit_change(change, account, window, cx);
                     } else if let Some(identity) = local {
                         let operation = change.clone();
+                        let history_wait = ui_core::services::LocalHistory::pending_wait(cx);
                         view.run_action(
                             window,
                             cx,
                             move |api| {
+                                history_wait();
                                 let keys = match &operation {
                                     Change::RemoveHistory(keys) => Some(keys.as_slice()),
                                     Change::ClearHistory => None,
@@ -459,6 +461,7 @@ impl LibraryView {
             view.complete_change(change, result, window, cx);
         };
         if matches!(self.list, LibraryList::History) {
+            let history_wait = ui_core::services::LocalHistory::pending_wait(cx);
             let response = watch_sync::mutate_history(
                 account.uid,
                 false,
@@ -466,6 +469,7 @@ impl LibraryView {
                     operation.submit(&api, &account)?;
                     api.invalidate_history(account.uid);
                     if let Change::RemoveMerged(_, keys) = operation {
+                        history_wait();
                         let removed = api.history().is_ok_and(|history| {
                             history
                                 .delete_local_history(Identity::Saved(account.uid), Some(&keys.local))

@@ -115,3 +115,75 @@ fn preview_focus_tracks_folder_and_creator_identity() {
     );
     assert_ne!(Entry::Folder(id).id(), Entry::Creator(id).id());
 }
+
+#[component]
+fn PhonePreview() -> impl IntoElement {
+    let ctx = computed(|| ControlStyle {
+        layout: crate::tokens::ControlLayout::Phone,
+        ..Default::default()
+    });
+    let preview = signal(Preview {
+        folders: vec![],
+        following: vec![(
+            std::num::NonZeroU64::MIN,
+            "测试".into(),
+            Some("https://i0.hdslb.com/face.jpg".into()),
+        )],
+    });
+    let viewport = element_ref();
+    view()
+        .element_ref(&viewport)
+        .size_full()
+        .child(
+            view()
+                .test_id("folders")
+                .flex_none()
+                .h(px(300.))
+                .on_press(move || {
+                    preview.update(|p| {
+                        p.folders
+                            .push((std::num::NonZeroU64::MIN, "收藏".into(), 1))
+                    });
+                }),
+        )
+        .child(Preview::render(
+            preview,
+            ctx,
+            Some(viewport),
+            |_, tile, _| tile,
+        ))
+}
+
+#[test]
+fn phone_preview_waits_for_visible_avatars_and_keeps_them_when_folders_arrive()
+-> Result<(), &'static str> {
+    use crate::test_support::node;
+    let mut core = Core::new(ApproxTextEngine, Size::new(px(390.), px(250.)));
+    core.mount_root(&Root::of::<PhonePreview>());
+    let first = core.commit().ok_or("initial")?;
+    let folders = node(&first, "folders").ok_or("folders")?;
+    let image = |batch: &nsh_core::MountBatch| {
+        batch.items.iter().find_map(|item| match item {
+            MountItem::Image {
+                id,
+                source: Some(source),
+                ..
+            } if source.uri.starts_with("https:") => Some(*id),
+            _ => None,
+        })
+    };
+    assert!(image(&first).is_none());
+    core.set_viewport(Size::new(px(390.), px(800.)));
+    let visible = core.commit().ok_or("visible")?;
+    let avatar = image(&visible).ok_or("avatar")?;
+    core.component_event(folders, EventKind::Press, &EventPayload::None);
+    let updated = core.commit().ok_or("folders loaded")?;
+    assert!(image(&updated).is_none());
+    assert!(
+        !updated
+            .items
+            .iter()
+            .any(|item| matches!(item, MountItem::Delete{id} if *id==avatar))
+    );
+    Ok(())
+}

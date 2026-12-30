@@ -9,27 +9,30 @@ publish.workspace = true
 workspace = true
 
 [features]
-test-fixtures = []
+test-fixtures = ["nsh-client/test-fixtures", "storage/test-roots", "adapter/memory-soak"]
 
 [dependencies]
 adapter = { workspace = true, features = ["native-login"] }
 app-core.workspace = true
 async-channel.workspace = true
-chrono.workspace = true
 cosmic-text = "0.19.0"
-ui-model.workspace = true
 danmaku-core.workspace = true
 futures-channel = "0.3"
 image.workspace = true
-native-overlay.workspace = true
-media-core.workspace = true
 log.workspace = true
+media-core.workspace = true
+nsh-client.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 storage.workspace = true
 tempfile.workspace = true
+ui-model.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+adapter = { workspace = true, features = ["memory-soak"] }
+chrono.workspace = true
 futures-executor = "0.3"
+nsh-client = { workspace = true, features = ["test-fixtures"] }
+storage = { workspace = true, features = ["test-roots"] }

@@ -1,7 +1,7 @@
 //! Explicit queue, local parts and PGC sections share player handoff and
 //! session guards. Permission and track resolution still run for each item.
 use app_core::{pgc::SeasonLink, system_media::EpisodeNeighbors};
-use mobile_client::{
+use nsh_client::{
     catalog::{Destination, Target},
     playlist::{Finish, Queue},
 };
@@ -9,15 +9,23 @@ use ui_model::playlist::{END_BEHAVIORS, ORDERS, playback_position};
 
 use super::*;
 
+#[derive(Clone, PartialEq, Eq)]
+enum CollectionKey {
+    Id(std::num::NonZeroU64),
+    First(app_core::links::VideoId),
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::features) struct Playlist {
     pub queue: Stored<Option<Queue>>,
+    reversed: Signal<Option<CollectionKey>>,
 }
 
 impl Playlist {
     pub(in crate::features) fn new() -> Self {
         Self {
             queue: stored(None),
+            reversed: signal(None),
         }
     }
 
@@ -64,12 +72,88 @@ impl Intent {
 }
 
 impl Player {
+    pub(in crate::features) fn prefetch_queue(self) {
+        let Some(cursor) = self
+            .playlist
+            .queue
+            .with(|queue| queue.as_ref()?.next_page())
+        else {
+            return;
+        };
+        let epoch = self.shell.identity_epoch.get_untracked();
+        let request = cursor.clone();
+        self.shell.load(
+            Task::new(),
+            Priority::Background,
+            move |app| request.load(app),
+            move |result| {
+                if self.shell.identity_epoch.get_untracked() != epoch {
+                    return;
+                }
+                let page = match result {
+                    Ok(page) => page,
+                    Err(error) => {
+                        log::warn!("favorite queue page: {}", error.diagnostic());
+                        return;
+                    }
+                };
+                if self
+                    .playlist
+                    .queue
+                    .with(|queue| queue.as_mut().is_some_and(|q| q.append_page(&cursor, page)))
+                {
+                    self.order_changed.set(None);
+                    self.update_media_navigation();
+                }
+            },
+        );
+    }
+
+    fn collection_key(self) -> Option<CollectionKey> {
+        let data = self.detail.get();
+        let collection = data.video.collection.as_ref()?;
+        if let Some(id) = collection.id {
+            Some(CollectionKey::Id(id))
+        } else {
+            Some(CollectionKey::First(
+                collection.episodes.first()?.link.id.clone(),
+            ))
+        }
+    }
+
+    pub(in crate::features) fn collection_order(self) -> Order {
+        if self
+            .playlist
+            .reversed
+            .with(|key| key.is_some() && *key == self.collection_key())
+        {
+            Order::Reverse
+        } else {
+            Order::Forward
+        }
+    }
+
+    pub(in crate::features) fn reverse_collection(self) {
+        let key = if self.collection_order() == Order::Forward {
+            self.collection_key()
+        } else {
+            None
+        };
+        self.playlist.reversed.set(key);
+        self.update_media_navigation();
+    }
+
     fn collection_neighbor(self, forward: bool) -> Option<Target> {
         if self.playlist.queued() {
             return None;
         }
         let data = self.detail.get();
-        let episode = data.collection_neighbor(self.part.get_untracked(), forward, false)?;
+        let episode = data.collection_neighbor(
+            self.part.get_untracked(),
+            forward,
+            false,
+            self.collection_order(),
+        )?;
         Some(Target::Online(episode.playback_link(false)))
     }
 
@@ -101,7 +185,7 @@ impl Player {
     }
 
     pub(super) fn media_keys_seek(self) -> bool {
-        self.shell.system_media && self.seek_tracks(self.media_neighbors())
+        self.shell.caps.system_media && self.seek_tracks(self.media_neighbors())
     }
 
     pub(super) fn media_navigation(self, source: &mut Value) {
@@ -149,7 +233,7 @@ impl Player {
             .with_untracked(|p| p.watch_later_auto_remove);
         if !should_auto_remove_watch_later(
             self.shell.tv,
-            self.shell.secure_storage,
+            self.shell.caps.secure_storage,
             enabled,
             detail.is_upload(),
             has_next_part,
@@ -174,6 +258,7 @@ impl Player {
                         self.part.get_untracked(),
                         queue.as_mut(),
                         cards,
+                        self.collection_order(),
                     )
                 })
             })
@@ -355,12 +440,16 @@ impl Player {
         }
         // Only the capabilities advertised to platform media controls change.
         // Keep the same source ID, playhead and decoder.
+        self.update_media_navigation();
+        self.message(format!("播放顺序 · {title}"));
+    }
+
+    fn update_media_navigation(self) {
         self.source.update(|source| {
             if source.is_object() {
                 self.media_navigation(source);
             }
         });
-        self.message(format!("播放顺序 · {title}"));
     }
 
     pub(in crate::features) fn select_episode(self, target: Target) {
@@ -368,6 +457,7 @@ impl Player {
     }
 
     fn transfer_to(self, target: Target, intent: Intent) {
+        self.levels.flush_volume();
         self.persist();
         let transfer = Transfer {
             state: self.checkpoint(),
@@ -411,7 +501,7 @@ mod tests {
     #[test]
     fn watch_later_auto_remove_respects_platform_setting_parts_and_finish_mode() {
         let next_target = Target::Online(
-            mobile_client::catalog::direct("https://www.bilibili.com/video/av170001").unwrap(),
+            nsh_client::catalog::direct("https://www.bilibili.com/video/av170001").unwrap(),
         );
         let queue_finish = Finish::Queue(next_target.clone());
         let related_finish = Finish::Related(next_target);

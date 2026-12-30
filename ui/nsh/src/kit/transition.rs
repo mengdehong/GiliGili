@@ -40,10 +40,14 @@ pub(crate) fn skeleton_pulse(ctx: Memo<UiContext>) -> impl FnOnce(View) -> View 
 }
 
 pub(crate) fn panel(ctx: Memo<UiContext>) -> View {
-    sheet(ctx, ctx.get_untracked().into())
+    view().map(dialog(ctx))
 }
 
 pub(crate) fn sheet(ctx: Memo<UiContext>, presentation: SheetPresentation) -> View {
+    super::back::layer(enter_sheet(ctx, presentation), presentation.into())
+}
+
+pub(crate) fn enter_sheet(ctx: Memo<UiContext>, presentation: SheetPresentation) -> View {
     if ctx.get_untracked().is_tv() || untracked(reduce_motion) {
         return view();
     }
@@ -60,7 +64,10 @@ pub(crate) fn dialog(ctx: Memo<UiContext>) -> impl FnOnce(View) -> View {
         if ctx.get_untracked().is_tv() || untracked(reduce_motion) {
             return v;
         }
-        v.bind_motion(&motion().entering(spec(MotionChannel::TranslateY, 6., 0.56, 135.)))
+        super::back::layer(
+            v.bind_motion(&motion().entering(spec(MotionChannel::TranslateY, 6., 0.56, 135.))),
+            super::back::Layer::Dialog,
+        )
     }
 }
 
@@ -87,7 +94,7 @@ pub(crate) fn page(ctx: Memo<UiContext>) -> View {
 
 pub(crate) fn navigate(ctx: Memo<UiContext>, back: bool) -> View {
     let policy = ctx.get_untracked();
-    if policy.is_tv() || untracked(reduce_motion) {
+    if policy.is_tv() || untracked(reduce_motion) || super::back::returning() {
         return view();
     }
     let enter = if back {
@@ -156,6 +163,10 @@ fn on_change<V: Element, T: PartialEq + 'static>(
                 if current != &old
                     && let Some(x) = untracked(|| direction(&old, current))
                 {
+                    if super::back::returning() {
+                        transition.reset();
+                        return;
+                    }
                     let ms = if x == 0. {
                         95.
                     } else if x < 0. {

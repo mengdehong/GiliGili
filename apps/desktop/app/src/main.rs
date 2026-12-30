@@ -1,5 +1,9 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod cli;
+#[cfg(test)]
+mod subtitles;
+
 use app_core::Application;
 use storage::{backup::WebDav, cache::Cache, offline::LocalFiles};
 
@@ -12,7 +16,12 @@ fn main() {
         std::process::exit(status);
     }
 
-    app_ui::run(
+    let target = match cli::dispatch() {
+        cli::Outcome::Exit(code) => std::process::exit(code),
+        cli::Outcome::RunGui(target) => target,
+    };
+
+    app_ui::run_with_target(
         storage::backup::LocalFiles,
         |app| {
             media_mpv_desktop::MpvBackend::default()
@@ -22,12 +31,18 @@ fn main() {
         |prefs| {
             let cache = Cache::open_or_memory(prefs.cache_max_bytes);
             Ok(Application::new(
-                adapter::connect(prefs, cache, adapter::MediaBudget::Standard),
+                adapter::connect(
+                    prefs,
+                    cache,
+                    adapter::MediaBudget::Standard,
+                    env!("CARGO_PKG_VERSION"),
+                ),
                 storage::Repositories,
                 WebDav,
                 LocalFiles,
             )
             .with_snapshots(storage::snapshots::PageSnapshots::open_or_memory()))
         },
+        target,
     );
 }

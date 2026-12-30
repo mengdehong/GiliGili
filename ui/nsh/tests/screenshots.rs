@@ -9,13 +9,22 @@ use serde_json::json;
 
 #[test]
 fn screenshot_launch_opens_requested_settings_surface() -> Result<(), &'static str> {
-    let private = tempfile::tempdir().map_err(|_| "private storage")?;
+    ui_nsh::set_bootstrap(|req| {
+        Box::pin(mobile_client::open_from_launch(
+            req.params,
+            req.offline,
+            req.offline_replay,
+        ))
+    });
+    let private = mobile_client::IsolatedProcessGuard::new().map_err(|_| "private storage")?;
     let dir = private.path();
     let registry: serde_json::Value =
         serde_json::from_str(include_str!("../../../scripts/mobile/screenshot-ids.json"))
             .map_err(|_| "invalid registry")?;
     for (width, height, id, target) in [
-        (412, 892, "P005", "id:settings-subtitles"),
+        (412, 892, "P003", "id:settings-subtitles"),
+        (412, 892, "P004", "id:danmaku-preview"),
+        (412, 892, "P005", "id:caption-preview"),
         (412, 892, "P007", "id:settings-proxy"),
         (1280, 800, "P008", "id:keys-help"),
         (412, 892, "P009", "id:cache-settings"),

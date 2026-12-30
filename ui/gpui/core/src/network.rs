@@ -7,15 +7,37 @@ use std::{
 
 pub use app_core::network::Priority;
 use app_core::network::{ReadContext, ReadScope};
-use tokio::sync::{Semaphore, SemaphorePermit};
 use gpui_kit::{BackgroundExecutor, Task};
 
-async fn background_slot() -> Option<SemaphorePermit<'static>> {
-    static SLOTS: std::sync::LazyLock<Semaphore> = std::sync::LazyLock::new(|| {
-        let workers = std::thread::available_parallelism().map_or(2, usize::from);
-        Semaphore::new(workers.saturating_sub(1).clamp(1, Priority::Cover.concurrency()))
+struct Permit(async_channel::Sender<()>);
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        let _ = self.0.try_send(());
+    }
+}
+
+struct Slots {
+    tx: async_channel::Sender<()>,
+    rx: async_channel::Receiver<()>,
+}
+
+async fn background_slot() -> Option<Permit> {
+    static SLOTS: std::sync::LazyLock<Slots> = std::sync::LazyLock::new(|| {
+        let workers = if cfg!(target_arch = "wasm32") {
+            4
+        } else {
+            std::thread::available_parallelism().map_or(2, usize::from)
+        };
+        let count = workers.saturating_sub(1).clamp(1, Priority::Cover.concurrency());
+        let (tx, rx) = async_channel::bounded(count);
+        for _ in 0..count {
+            let _ = tx.try_send(());
+        }
+        Slots { tx, rx }
     });
-    SLOTS.acquire().await.ok()
+    SLOTS.rx.recv().await.ok()?;
+    Some(Permit(SLOTS.tx.clone()))
 }
 
 pub async fn load_image<T>(context: ReadContext, read: impl FnOnce() -> Option<T>) -> Option<T> {

@@ -23,7 +23,9 @@ use windows::{
     core::Interface,
 };
 
-use super::{RedrawState, RenderContext, end_param, param, render_image};
+use super::{RedrawState, RenderContext, SlotWake, end_param, param, render_image};
+use crate::playback::software::flip_horizontal;
+use crate::playback::wake::Wake;
 
 const D3D11_INIT_PARAMS: sys::mpv_render_param_type = 21;
 const D3D11_FBO: sys::mpv_render_param_type = 22;
@@ -47,6 +49,7 @@ pub(super) struct D3d11Renderer<'mpv> {
     layout: Option<([u32; 2], i64, bool)>,
     pub(super) max_size: u32,
     redraw: RedrawState,
+    slot_wake: Arc<SlotWake>,
 }
 
 enum Output {
@@ -110,6 +113,7 @@ impl<'mpv> D3d11Renderer<'mpv> {
             layout: None,
             max_size,
             redraw: RedrawState::Clean,
+            slot_wake: Arc::default(),
         })
     }
 
@@ -123,6 +127,14 @@ impl<'mpv> D3d11Renderer<'mpv> {
 
     pub(super) fn supports_hdr(&self) -> bool {
         matches!(&self.output, Output::Shared(shared) if shared.target.supports_hdr() && shared.feedback.failure().is_none())
+    }
+
+    pub(super) fn set_slot_wake(&self, wake: Option<Arc<Wake>>) {
+        self.slot_wake.set_wake(wake);
+    }
+
+    pub(super) fn take_slot_released(&self) -> bool {
+        self.slot_wake.take_released()
     }
 
     pub(super) fn needs_retry(&self) -> bool {
@@ -142,6 +154,7 @@ impl<'mpv> D3d11Renderer<'mpv> {
     }
 
     pub(super) fn trim(&mut self) {
+        self.slot_wake.disarm();
         match &mut self.output {
             Output::Shared(shared) => shared.slots.retain(|slot| Arc::strong_count(slot) > 1),
             Output::Pixels(pixels) => *pixels = None,
@@ -173,35 +186,51 @@ impl<'mpv> D3d11Renderer<'mpv> {
         }
 
         if let Output::Shared(shared) = &mut self.output {
-            let feedback = shared.feedback.clone();
-            let frame = match shared.acquire(&self.device, size, pq) {
-                Ok(Some(slot)) => {
-                    if std::env::var_os("GILIGILI_TRACE_VIDEO").is_some() {
-                        static TRACE: std::sync::Once = std::sync::Once::new();
-                        let fence = slot.uses_fence();
-                        TRACE.call_once(|| {
-                            eprintln!(
-                                "D3D11 shared zero-copy sync={}",
-                                if fence { "fence" } else { "keyed-mutex" }
-                            );
-                        });
+            let frame = loop {
+                match shared.acquire(&self.device, size, pq) {
+                    Ok(Some(slot)) => {
+                        let slot = Arc::clone(slot);
+                        let feedback = shared.feedback.clone();
+                        self.slot_wake.disarm();
+                        if std::env::var_os("GILIGILI_TRACE_VIDEO").is_some() {
+                            static TRACE: std::sync::Once = std::sync::Once::new();
+                            let fence = slot.uses_fence();
+                            TRACE.call_once(|| {
+                                eprintln!(
+                                    "D3D11 shared zero-copy sync={}",
+                                    if fence { "fence" } else { "keyed-mutex" }
+                                );
+                            });
+                        }
+                        break match slot.render_into(
+                            &self.context,
+                            feedback,
+                            presentation,
+                            mirrored,
+                            |texture| draw(&self.render, texture),
+                        ) {
+                            Ok(Ok(frame)) => Ok(Frame::Shared(
+                                SharedFrame::D3d11(Arc::new(frame)),
+                                Some(self.slot_wake.release()),
+                            )),
+                            Ok(Err(error)) => return Err(error),
+                            Err(error) => Err(error),
+                        };
                     }
-                    match slot.render_into(&self.context, feedback, presentation, mirrored, |texture| {
-                        draw(&self.render, texture)
-                    }) {
-                        Ok(Ok(frame)) => Ok(Frame::Shared(SharedFrame::D3d11(Arc::new(frame)))),
-                        Ok(Err(error)) => return Err(error),
-                        Err(error) => Err(error),
+                    Ok(None) => {
+                        self.slot_wake.arm();
+                        if shared.has_free_slot() {
+                            self.slot_wake.disarm();
+                            continue;
+                        }
+                        if has_frame {
+                            self.render.skip_frame()?;
+                        }
+                        self.redraw = RedrawState::Backpressure;
+                        return Ok(None);
                     }
+                    Err(error) => break Err(error),
                 }
-                Ok(None) => {
-                    if has_frame {
-                        self.render.skip_frame()?;
-                    }
-                    self.redraw = RedrawState::Backpressure;
-                    return Ok(None);
-                }
-                Err(error) => Err(error),
             };
             match frame {
                 Ok(frame) => {
@@ -214,6 +243,7 @@ impl<'mpv> D3d11Renderer<'mpv> {
                     self.output = Output::Pixels(None);
                     if pq {
                         self.redraw = RedrawState::Backpressure;
+                        self.slot_wake.wake_now();
                         return Ok(None);
                     }
                     self.redraw = RedrawState::Dirty;
@@ -234,7 +264,7 @@ impl<'mpv> D3d11Renderer<'mpv> {
         }
         let pixels = pixels.as_ref().ok_or("D3D11 像素输出不可用")?;
         draw(&self.render, &pixels.texture)?;
-        let image = read_pixels(&self.context, &pixels.texture, &pixels.staging, size, false)?;
+        let image = read_pixels(&self.context, &pixels.texture, &pixels.staging, size, false, mirrored)?;
         self.layout = Some(layout);
         self.redraw = RedrawState::Clean;
         Ok(Some(Frame::Pixels(image)))
@@ -246,19 +276,21 @@ impl<'mpv> D3d11Renderer<'mpv> {
         let staging = staging_texture(&self.device, size, pq)?;
         let image = frame
             .with_producer_texture(&self.device, &self.context, |texture| {
-                read_pixels(&self.context, texture, &staging, size, pq)
+                read_pixels(&self.context, texture, &staging, size, pq, false)
             })
             .map_err(|error| error.to_string())??;
         if !frame.mirrored {
             return Ok(image);
         }
-        let mut data = image.into_bgra();
-        image::imageops::flip_horizontal_in_place(&mut data);
-        Ok(BgraImage::from_bgra(data))
+        Ok(flip_horizontal(image))
     }
 }
 
 impl SharedOutput {
+    fn has_free_slot(&self) -> bool {
+        self.slots.len() < MAX_SLOTS || self.slots.iter().any(|slot| Arc::strong_count(slot) == 1)
+    }
+
     fn acquire(
         &mut self,
         device: &ID3D11Device,
@@ -342,6 +374,7 @@ fn read_pixels(
     staging: &ID3D11Texture2D,
     size: [u32; 2],
     pq: bool,
+    mirrored: bool,
 ) -> Result<BgraImage, String> {
     let row_bytes = size[0] as usize * 4;
     let mut pixels = Vec::with_capacity(row_bytes * size[1] as usize);
@@ -363,11 +396,11 @@ fn read_pixels(
         context.Unmap(staging, 0);
     }
     if pq {
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            let value = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
-            let rgb = [0, 10, 20].map(|shift| ((value >> shift) & 1023_u32) as f32 / 1023.);
-            pixel.copy_from_slice(&video_frame::pq_to_bgra(rgb));
-        }
+        super::color::tone_map_rgb10a2_bgra(&mut pixels, None);
+        let image = image::RgbaImage::from_raw(size[0], size[1], pixels)
+            .map(BgraImage::from_bgra)
+            .ok_or_else(|| "视频画面尺寸无效".to_owned())?;
+        return Ok(if mirrored { flip_horizontal(image) } else { image });
     }
-    render_image(size, pixels, 0)
+    render_image(size, pixels, mirrored)
 }

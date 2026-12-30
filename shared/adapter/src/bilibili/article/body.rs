@@ -135,11 +135,13 @@ fn nodes(value: &Value, base: &Url) -> Vec<ArticleSpan> {
                 return Some(ArticleSpan {
                     text: first_text(&[&rich["orig_text"], &rich["text"]])?.to_owned(),
                     emoji: emoji_asset(rich),
+                    emoji_size: crate::bilibili::comments::emote_size(&rich["emoji"]),
                     ..ArticleSpan::default()
                 });
             }
             Some(ArticleSpan {
                 emoji: None,
+                emoji_size: Default::default(),
                 text: word["words"]
                     .as_str()
                     .or_else(|| {
@@ -175,6 +177,7 @@ pub(super) fn ops(value: &Value, base: &Url) -> Vec<ArticleBlock> {
                 spans.push(ArticleSpan {
                     text: part.into(),
                     emoji: None,
+                    emoji_size: Default::default(),
                     link: op["attributes"]["link"].as_str().and_then(|url| link(base, url)),
                     bold: flag(&op["attributes"]["bold"]),
                     italic: flag(&op["attributes"]["italic"]),
@@ -360,14 +363,15 @@ mod tests {
         let spans = nodes(
             &serde_json::json!([
                 {"rich":{"type":"RICH_TEXT_NODE_TYPE_EMOJI","orig_text":"[OK]","jump_url":"",
-                    "emoji":{"icon_url":"//i0.hdslb.com/ok.png"}}},
+                    "emoji":{"icon_url":"//i0.hdslb.com/ok.png","webp_url":"//i0.hdslb.com/ok.webp","size":2}}},
                 {"rich":{"orig_text":"plain","jump_url":" "}},
                 {"rich":{"type":"RICH_TEXT_NODE_TYPE_AT","text":"@UP","rid":"5","jump_url":""}}
             ]),
             &base,
         );
         assert_eq!(spans.len(), 3);
-        assert_eq!(spans[0].emoji.as_deref(), Some("https://i0.hdslb.com/ok.png"));
+        assert_eq!(spans[0].emoji.as_deref(), Some("https://i0.hdslb.com/ok.webp"));
+        assert_eq!(spans[0].emoji_size, app_core::comments::EmoteSize::Large);
         assert!(spans[0].link.is_none() && spans[1].link.is_none());
         assert_eq!(spans[2].link, Some(LinkTarget::user_home(NonZeroU64::new(5).unwrap())));
     }

@@ -20,7 +20,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         input::Input,
     },
-    div, img,
+    div,
     prelude::*,
     px, rgb,
 };
@@ -52,9 +52,9 @@ impl PictureDraft {
 
     fn element(&self, fit: ObjectFit) -> Div {
         match self {
-            Self::Local(source) => div()
-                .size_full()
-                .child(img(source.path().to_owned()).size_full().object_fit(fit)),
+            Self::Local(source) => {
+                ui::local_cover(Some(source.path().to_owned()), fit, ui::COVER_RADIUS)
+            }
             Self::Uploaded { picture, .. } => ui::cover(Some(&picture.url), fit),
         }
     }
@@ -488,7 +488,7 @@ impl ComposerView {
                 div()
                     .w_full()
                     .h(px(320.))
-                    .bg(self.palette.background_fill())
+                    .bg(rgb(self.palette.background))
                     .child(picture.element(ObjectFit::Contain)),
             )
     }
@@ -811,7 +811,7 @@ fn attachment_time(
 fn thumbnail(picture: &PictureDraft, palette: Palette) -> Div {
     div()
         .size(px(72.))
-        .bg(palette.background_fill())
+        .bg(rgb(palette.background))
         .rounded_md()
         .overflow_hidden()
         .child(picture.element(ObjectFit::Cover))

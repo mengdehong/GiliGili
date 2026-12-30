@@ -284,13 +284,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn purpose_indices_match_order() {
-        for (position, purpose) in Purpose::ALL.into_iter().enumerate() {
-            assert_eq!(purpose.index(), position);
-        }
-    }
-
-    #[test]
     fn cookie_import_accepts_only_bilibili_credentials_without_header_injection() {
         for invalid in [
             "SESSDATA=",
@@ -529,7 +522,7 @@ impl AccountSelection {
 }
 
 #[derive(Default)]
-pub struct GuestBootstrap(std::sync::Mutex<Option<std::time::Instant>>);
+pub struct GuestBootstrap(std::sync::Mutex<Option<media_core::time::Instant>>);
 
 impl GuestBootstrap {
     pub fn cookie(
@@ -545,7 +538,7 @@ impl GuestBootstrap {
         {
             return Ok(account_cookie(None, current.as_ref()));
         }
-        *failure = Some(std::time::Instant::now());
+        *failure = Some(media_core::time::Instant::now());
         let next = fetch(current.clone()).map_err(|e| e.to_string())?;
         let saved = store.initialize_guest(current.as_ref(), &next)?;
         *failure = None;

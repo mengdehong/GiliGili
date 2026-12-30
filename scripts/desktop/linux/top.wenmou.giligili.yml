@@ -76,7 +76,7 @@ modules:
       - install -Dm644 $FLATPAK_ID.metainfo.xml /app/share/metainfo/$FLATPAK_ID.metainfo.xml
       - install -Dm644 logo.svg /app/share/icons/hicolor/scalable/apps/$FLATPAK_ID.svg
       - install -Dm644 giligili.desktop /app/share/applications/$FLATPAK_ID.desktop
-      - sed -i "s/^Exec=giligili$/Exec=giligili %u/; s/^\(Icon\|StartupWMClass\)=.*/\1=$FLATPAK_ID/" /app/share/applications/$FLATPAK_ID.desktop
+      - sed -i "s/^Exec=giligili gui$/Exec=giligili gui %u/; s/^\(Icon\|StartupWMClass\)=.*/\1=$FLATPAK_ID/" /app/share/applications/$FLATPAK_ID.desktop
       - |
         awk 'BEGIN { printf "MimeType=x-scheme-handler/bilibili;video/x-matroska;video/x-matroska-3d;" }
              { printf "%s;", $1 } END { print "" }' video.types >> /app/share/applications/$FLATPAK_ID.desktop

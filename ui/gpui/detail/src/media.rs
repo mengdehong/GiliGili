@@ -4,10 +4,9 @@ mod translation;
 
 use quality_select::QualityAction;
 
-use std::{
-    num::NonZeroU64,
-    time::{Duration, Instant},
-};
+use std::{num::NonZeroU64, time::Duration};
+
+use ui_core::time::Instant;
 
 use app_core::{
     Application, RequestError,
@@ -554,7 +553,8 @@ impl DetailView {
             return;
         };
         self.cancel_player_input(cx);
-        self.start_player(source, title, start, quality_switch, window, cx);
+        let notice = quality_switch.map(super::StartNotice::QualitySwitch);
+        self.start_player(source, title, start, notice, window, cx);
     }
 
     fn set_streams(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {

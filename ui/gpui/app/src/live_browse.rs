@@ -755,7 +755,7 @@ impl MainView {
                         .rounded_full()
                         .p_0()
                         .size(arrow_size)
-                        .bg(palette.popover_fill())
+                        .bg(rgb(palette.popover))
                         .border_color(palette.panel_border())
                         .text_color(rgb(palette.ink))
                         .tab_stop(false)
@@ -1164,13 +1164,7 @@ impl MainView {
     ) -> Button {
         let visual = cover.visual;
         let room = card.room;
-        let details = card
-            .streamer
-            .iter()
-            .chain(card.area.iter())
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(" · ");
+        let details = card.streamer.clone().unwrap_or_default();
         Button::new(format!("live-room-{room}"))
             .ghost()
             .p_0()

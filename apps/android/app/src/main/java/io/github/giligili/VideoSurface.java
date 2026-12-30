@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.ComponentCallbacks2;
 import android.content.res.Configuration;
+import android.database.ContentObserver;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Rect;
@@ -18,6 +19,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.view.PixelCopy;
 import android.view.SurfaceView;
 import android.view.TextureView;
@@ -33,7 +35,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
-import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
@@ -93,6 +94,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
 
     static final class MediaSession {
         Source source;
+        Bitmap artwork;
         final long identity;
         boolean compatibility;
         int candidate;
@@ -227,6 +229,8 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
     private final DisplayMatch displayMatch = new DisplayMatch();
     private int requestedLight;
     private int systemLight;
+    private WindowLight.Snapshot observedLight;
+    private ContentObserver lightObserver;
     private boolean lightScheduled;
     private long lightQuery;
     private final Runnable applyLight = this::updateLight;
@@ -265,10 +269,12 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         stage.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View view) {
                 attached = true;
+                registerLightObserver();
                 open();
             }
             @Override public void onViewDetachedFromWindow(View view) {
                 attached = false;
+                unregisterLightObserver();
                 release();
             }
         });
@@ -393,6 +399,23 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
             default -> false;
         }) return;
         switch (name) {
+            case "mediaArtwork" -> {
+                if (!source.systemMedia || !(args instanceof Map<?, ?> data)
+                        || !(data.get("id") instanceof Number id) || id.longValue() != source.id
+                        || !(data.get("jpeg") instanceof String jpeg)) return;
+                MediaSession target = media;
+                SCREENSHOT_IO.execute(() -> {
+                    Bitmap result = SystemPlayback.decodeArtwork(jpeg);
+                    if (result != null) handler.post(() -> {
+                        if (media != target || destroyed() || !target.source.systemMedia) return;
+                        target.artwork = result;
+                        updateSystem(true);
+                        ListeningService.Session listening = listeningSession();
+                        if (listening != null) listening.metadataChanged();
+                    });
+                });
+                return;
+            }
             case "backgroundAudio" -> {
                 if (args instanceof Number id && id.longValue() == source.id) toggleListening();
                 return;
@@ -619,6 +642,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
             return;
         }
         if (active.listeningState().isOpen()) {
+            if (!media.source.live) return;
             stopListening();
             updateSystem(false);
             emit();
@@ -680,7 +704,6 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
             if (hostVisibility != HostVisibility.BACKGROUND_LISTENING) {
                 hostVisibility = HostVisibility.BACKGROUND_LISTENING;
                 releaseLight();
-                output.restoreColorMode();
                 updateSystem(false);
                 emit();
                 schedule();
@@ -733,7 +756,6 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
             case ACTIVE -> {
                 refreshLight();
                 updateDisplayMatch();
-                updateHdrColorMode();
                 updateSystem(false);
                 emit();
                 if (!retained) schedule();
@@ -806,20 +828,68 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         else light.restore();
     }
 
+    private void registerLightObserver() {
+        if (lightObserver != null || destroyed() || HostDevice.isTelevision(context)) return;
+        ContentObserver observer = new ContentObserver(handler) {
+            @Override public void onChange(boolean selfChange) {
+                querySystemLight();
+            }
+        };
+        try {
+            ContentResolver resolver = application.getContentResolver();
+            Uri brightnessUri = Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS);
+            Uri modeUri = Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS_MODE);
+            if (brightnessUri != null) resolver.registerContentObserver(brightnessUri, false, observer);
+            if (modeUri != null) resolver.registerContentObserver(modeUri, false, observer);
+            if (brightnessUri != null || modeUri != null) lightObserver = observer;
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private void unregisterLightObserver() {
+        if (lightObserver == null) return;
+        ContentObserver observer = lightObserver;
+        lightObserver = null;
+        try {
+            application.getContentResolver().unregisterContentObserver(observer);
+        } catch (RuntimeException ignored) {
+        }
+    }
+
+    private void querySystemLight() {
+        if (destroyed() || HostDevice.isTelevision(context)) return;
+        long query = ++lightQuery;
+        WindowLight.readState(application, snapshot -> {
+            if (query != lightQuery || destroyed()) return;
+            boolean changed = snapshot.changedFrom(observedLight);
+            if (snapshot.valid()) observedLight = snapshot;
+            boolean percentChanged = snapshot.percent() > 0 && systemLight != snapshot.percent();
+            if (percentChanged) systemLight = snapshot.percent();
+            if (changed) {
+                boolean hadOverride = requestedLight > 0;
+                requestedLight = 0;
+                if (lightScheduled) {
+                    stage.removeCallbacks(applyLight);
+                    lightScheduled = false;
+                }
+                light.restore();
+                if (hadOverride) {
+                    events.emit("systemBrightness",
+                            systemLight > 0 ? Map.of("level", systemLight) : Map.of());
+                }
+            }
+            if (changed || (percentChanged && hasDisplayControl())) emit();
+        });
+    }
+
     private void refreshLight() {
         if (!hasDisplayControl()) { releaseLight(); return; }
         if (lightScheduled) stage.removeCallbacks(applyLight);
         updateLight();
-        long query = ++lightQuery;
-        WindowLight.read(application, level -> {
-            if (query != lightQuery || !hasDisplayControl() || systemLight == level) return;
-            systemLight = level;
-            emit();
-        });
+        querySystemLight();
     }
 
     private void releaseLight() {
-        ++lightQuery;
         if (lightScheduled) stage.removeCallbacks(applyLight);
         lightScheduled = false;
         light.restore();
@@ -836,18 +906,13 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
             return;
         }
         double fps = 0;
-        String range = "";
         if (current instanceof MpvPlayer mpv) {
             fps = mpv.sourceFps();
-            range = mpv.dynamicRange();
         } else if (current instanceof ExoPlayer exo) {
             Format format = exo.getVideoFormat();
-            if (format != null) {
-                fps = format.frameRate;
-                range = DisplayMatch.rangeForFormat(format);
-            }
+            if (format != null) fps = format.frameRate;
         }
-        displayMatch.apply(activity(), output.directSurface(), fps, range,
+        displayMatch.apply(activity(), output.directSurface(), fps,
                 attached, hostVisibility == HostVisibility.FOREGROUND, true);
     }
 
@@ -895,7 +960,6 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         PlaybackState.Active active = new PlaybackState.Active(current, token, activeStats);
         playback = active;
         refreshLight();
-        updateHdrColorMode();
         if (current instanceof ExoPlayer exo) exo.addAnalyticsListener(activeStats);
         overlay.attach(source.audioOnly() ? null : current);
         overlay.setActive(!source.audioOnly());
@@ -908,7 +972,6 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
                     session.audioDecoder = mpv.audioDecoder();
                 }
                 updateDisplayMatch();
-                updateHdrColorMode();
                 session.desiredPlaying = playRequested(current);
                 if (session.heldRate == 0) session.rate = current.getPlaybackParameters().speed;
                 if (changes.contains(Player.EVENT_TIMELINE_CHANGED)) session.durationEstimated = LocalMedia.estimated(current.getCurrentTimeline());
@@ -965,7 +1028,6 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
                 cancelFirstFrame(active);
                 if (session.firstFrameMs < 0) session.firstFrameMs = SystemClock.elapsedRealtime() - session.openedAt;
                 updateDisplayMatch();
-                updateHdrColorMode();
                 emit();
             }
             @Override public void onPlayerError(PlaybackException error) {
@@ -1107,21 +1169,6 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         };
     }
 
-    private static boolean isExoHdr(ExoPlayer exo) {
-        Format video = exo.getVideoFormat();
-        return video != null && ColorInfo.isTransferHdr(video.colorInfo);
-    }
-
-    private void updateHdrColorMode() {
-        Player current = activePlayer();
-        boolean activeHdr = !destroyed() && attached && inForeground(hostVisibility)
-                && media != null && !media.source.audioOnly() && media.source.output().hdr()
-                && (media.source.output().hdrContent()
-                        || (current instanceof MpvPlayer mpv && mpv.isHdr())
-                        || (current instanceof ExoPlayer exo && isExoHdr(exo)));
-        output.updateColorMode(activity(), activeHdr);
-    }
-
     private static boolean supportedUri(Uri uri) {
         return "file".equals(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme());
     }
@@ -1217,7 +1264,6 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
     private void release(boolean pauseLive, boolean destroying) {
         releaseLight();
         displayMatch.restore();
-        output.restoreColorMode();
         if (media != null) media.heldRate = 0;
         handler.removeCallbacks(progress);
         handler.removeCallbacks(releasePaused);
@@ -1400,6 +1446,8 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
 
     @Override public void destroy() {
         if (destroyed()) return;
+        ++lightQuery;
+        unregisterLightObserver();
         pipGeometryListener = null;
         output.onDirectSurfaceReady(null);
         release(false, true);
@@ -1525,10 +1573,11 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
     }
 
     record PlaybackOutput(int mib, int seconds, boolean customBuffer, double gainDb,
-            String hardwareDecode, String superResolution, boolean hdr, boolean hdrContent) {
+            String hardwareDecode, String superResolution, boolean hdr, boolean hdrContent,
+            int sourceHeight, double sourceFps) {
         static PlaybackOutput parse(Map<?, ?> source, boolean live) {
             Map<?, ?> buffer = source.get("buffer") instanceof Map<?, ?> value ? value : Map.of();
-            int mib = bounded(buffer.get("mib"), 8, 128, 32);
+            int mib = bounded(buffer.get("mib"), 8, 128, live ? 32 : 64);
             int seconds = bounded(buffer.get("seconds"), 3, 90, live ? 5 : 16);
             double gain = !live && source.get("volumeGainDb") instanceof Number db ? db.doubleValue() : 0;
             String hardware = switch (text(source.get("hardwareDecode"), "auto")) {
@@ -1550,9 +1599,13 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
                     : rawHdr instanceof String mode && ("auto".equalsIgnoreCase(mode)
                             || "on".equalsIgnoreCase(mode) || "expand".equalsIgnoreCase(mode));
             boolean hdrContent = Boolean.TRUE.equals(source.get("hdrContent"));
+            int sourceHeight = bounded(source.get("sourceHeight"), 1, 16384, 0);
+            double sourceFps = source.get("sourceFps") instanceof Number n
+                    && Double.isFinite(n.doubleValue()) && n.doubleValue() > 0 && n.doubleValue() <= 240
+                    ? n.doubleValue() : 0;
             return new PlaybackOutput(mib, seconds, !buffer.isEmpty(),
                     Double.isFinite(gain) ? Math.min(12, Math.max(-96, gain)) : 0,
-                    hardware, superResolution, hdr, hdrContent);
+                    hardware, superResolution, hdr, hdrContent, sourceHeight, sourceFps);
         }
 
         private static int bounded(Object raw, int min, int max, int fallback) {
@@ -1567,7 +1620,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
     }
 
     record Source(long id, List<Uri> video, List<Uri> audio, String referer,
-            String userAgent, String title, String videoMime, String audioMime, List<LocalMedia.Segment> segments, boolean local, boolean live,
+            String userAgent, String title, String artist, String shareUrl, String videoMime, String audioMime, List<LocalMedia.Segment> segments, boolean local, boolean live,
             long position, boolean playing, float rate, boolean muted, long limitMs,
             boolean previous, boolean next, boolean systemMedia, boolean pauseOnDisconnect,
             boolean seekTrackKeys, long stepMs, PlaybackOutput output) {
@@ -1607,6 +1660,8 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         if (!validRate(speed)) throw new IllegalArgumentException();
         boolean systemMedia = !Boolean.FALSE.equals(map.get("systemMedia"));
         String title = systemMedia ? text(map.get("title"), "GiliGili") : "GiliGili";
+        String artist = systemMedia ? text(map.get("artist"), "") : "";
+        if (artist.length() > 256) artist = artist.substring(0, 256);
         long step = map.get("skipSeconds") instanceof Number n && n.doubleValue() == n.longValue()
                 && n.longValue() > 0 && n.longValue() <= 60 ? n.longValue() : 10;
         if (title.length() > 2048) title = title.substring(0, 2048);
@@ -1632,7 +1687,8 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
             audioMime = videoMime;
             video = List.of();
         }
-        return new Source(id.longValue(), video, audio, referer, agent, title, videoMime, audioMime, segments, local, live,
+        String shareUrl = systemMedia && !local && !live ? text(map.get("shareUrl"), "") : "";
+        return new Source(id.longValue(), video, audio, referer, agent, title, artist, shareUrl, videoMime, audioMime, segments, local, live,
                 position, !Boolean.FALSE.equals(map.get("playing")), (float) speed, Boolean.TRUE.equals(map.get("muted")), limitMs,
                 Boolean.TRUE.equals(map.get("hasPrevious")), Boolean.TRUE.equals(map.get("hasNext")),
                 systemMedia, !Boolean.FALSE.equals(map.get("pauseOnDisconnect")),
@@ -1670,6 +1726,8 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         return lifecycle.resumed(host) && !lifecycle.keepPlaying(host, this);
     }
 
+    String publicShareUrl() { return media == null ? "" : media.source.shareUrl; }
+
     private void updateSystem(boolean force) {
         if (systemPlayback != null && playback instanceof PlaybackState.Active active && media != null) {
             Source source = media.source;
@@ -1680,7 +1738,8 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
             if (!systemActive) return;
             boolean seek = source.seekTrackKeys && !source.live && current.isCurrentMediaItemSeekable();
             boolean skip = !source.seekTrackKeys && canNavigate();
-            systemPlayback.update(current, source.title, source.live ? -1 : duration, source.live,
+            systemPlayback.update(current, source.title, source.artist, source.systemMedia ? media.artwork : null,
+                    source.live ? -1 : duration, source.live,
                     seek || (skip && source.previous), seek || (skip && source.next), force);
         }
     }

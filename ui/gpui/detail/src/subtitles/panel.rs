@@ -213,11 +213,12 @@ impl DetailView {
                     }
                 }))
         };
+        let track = self.subtitles.active;
         let adjusted = delay != SubtitleDelay::default();
         let value = if adjusted {
-            format!("{:+.1}s", delay.seconds())
+            format!("{:+.1} 秒", delay.seconds())
         } else {
-            "0.0s".into()
+            "0.0 秒".into()
         };
         div()
             .flex()
@@ -238,34 +239,35 @@ impl DetailView {
                 }),
             )
             .child(div().flex_1().child("时间校正"))
+            .when(adjusted, |row| {
+                row.child(ui::numeric::reset("subtitle-delay-reset", "重置时间校正").on_click(
+                    cx.listener(|view, _, _, cx| {
+                        view.set_subtitle_delay(SubtitleDelay::default(), cx);
+                    }),
+                ))
+            })
             .child(
                 div()
                     .flex()
                     .items_center()
                     .rounded_md()
-                    .bg(palette.control_fill())
+                    .bg(rgb(palette.surface))
                     .child(step("subtitle-earlier", IconName::Minus, "提前", Direction::Backward))
                     .child(
-                        ui::caption(palette)
-                            .w(ui::rem(48.))
-                            .text_center()
-                            .whitespace_nowrap()
-                            .font_features(ui::tabular_numbers())
-                            .when(adjusted, |label| label.text_color(rgb(palette.accent)))
-                            .child(value),
+                        ui::numeric::centered_readout(
+                            "subtitle-delay",
+                            "字幕时间校正（秒）",
+                            value,
+                            palette,
+                            cx.processor(move |view, seconds, _, cx| {
+                                if view.subtitles.active == track && view.subtitle_delay().is_some() {
+                                    view.set_subtitle_delay(SubtitleDelay::from_seconds(seconds), cx);
+                                }
+                            }),
+                        )
+                        .w(ui::rem(64.)),
                     )
                     .child(step("subtitle-later", IconName::Plus, "延后", Direction::Forward)),
-            )
-            .child(
-                player::sidebar_tool_control(
-                    "subtitle-delay-reset",
-                    Icon::new(IconName::RotateCcw).size(ui::rem(16.)),
-                    "重置时间校正",
-                )
-                .disabled(!adjusted)
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.set_subtitle_delay(SubtitleDelay::default(), cx);
-                })),
             )
     }
 
@@ -307,7 +309,7 @@ impl DetailView {
                 .gap_1()
                 .p(px(2.))
                 .rounded_md()
-                .bg(palette.control_fill())
+                .bg(rgb(palette.surface))
                 .child(tab(
                     "subtitle-slot-primary",
                     "主字幕",
@@ -448,6 +450,9 @@ impl DetailView {
     }
 
     fn subtitle_export_menu(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !ui_core::capabilities().local_filesystem {
+            return None;
+        }
         let tracks: Vec<_> = self
             .subtitles
             .menu_tracks()

@@ -5,6 +5,7 @@ use std::{
 
 use app_core::{
     comments::{CommentLink, CommentLinkKind, FanMedal, ReplyPreview},
+    space::UserLevel,
     links::{LinkTarget, PageLink, SHOP_SHORT_LINK_PREFIX, VideoLink},
 };
 use serde::Deserialize;
@@ -16,7 +17,7 @@ use super::{
     RequestError, Subject, SubjectKind, Vote, subject_kind,
 };
 pub(super) use crate::bilibili::dynamics::read::response::{array as list, number};
-use crate::bilibili::dynamics::read::response::text;
+use crate::bilibili::dynamics::read::response::{flag, text};
 
 pub(super) fn page(value: &Value, prior_offset: Option<&str>) -> Page {
     let mut seen = BTreeSet::new();
@@ -148,7 +149,9 @@ pub(super) fn reply(value: &Value) -> Option<Comment> {
             id: field_id(member, "mid", "mid_str").or_else(|| field_id(value, "mid", "mid_str")),
             name: text(&member["uname"]).unwrap_or("用户").into(),
             avatar: asset(&member["avatar"]),
-            level: small_number(&member["level_info"]["current_level"]),
+            level: number(&member["level_info"]["current_level"])
+                .and_then(|level| u8::try_from(level).ok())
+                .map(|level| UserLevel::new(level, flag(&member["is_senior_member"]))),
             vip: number(&member["vip"]["vipStatus"]) == Some(1),
             verified: number(&member["official_verify"]["type"]).is_some(),
             medal: fan_medal(&member["fans_detail"]),
@@ -338,7 +341,10 @@ fn package_items(package: &Value, entries: &[Value]) -> Vec<EmoteChoice> {
                 EmoteChoice::Text(token.to_owned())
             } else {
                 let mut image = emote(entry, token)?;
-                if number(&entry["meta"]["size"]).is_none() {
+                if number(&entry["meta"]["size"])
+                    .or_else(|| number(&entry["size"]))
+                    .is_none()
+                {
                     image.size = emote_size(package);
                 }
                 EmoteChoice::Image(image)
@@ -368,13 +374,17 @@ fn content_emotes(content: &Value) -> BTreeMap<String, Emote> {
         .collect()
 }
 
-fn emote(value: &Value, token: &str) -> Option<Emote> {
+pub(in crate::bilibili) fn emote_sources(value: &Value) -> impl Iterator<Item = &str> {
+    ["webp_url", "gif_url", "url", "icon_url", "uri"]
+        .into_iter()
+        .filter_map(|key| text(&value[key]))
+}
+
+pub(in crate::bilibili) fn emote(value: &Value, token: &str) -> Option<Emote> {
     if token.trim().is_empty() {
         return None;
     }
-    let url = ["webp_url", "gif_url", "url", "icon_url"]
-        .into_iter()
-        .find_map(|key| asset(&value[key]))?;
+    let url = emote_sources(value).find_map(crate::bilibili::image_url)?.into();
     Some(Emote {
         token: token.into(),
         url,
@@ -389,8 +399,8 @@ fn emote(value: &Value, token: &str) -> Option<Emote> {
     })
 }
 
-fn emote_size(value: &Value) -> EmoteSize {
-    match number(&value["meta"]["size"]) {
+pub(in crate::bilibili) fn emote_size(value: &Value) -> EmoteSize {
+    match number(&value["meta"]["size"]).or_else(|| number(&value["size"])) {
         Some(2) => EmoteSize::Large,
         _ => EmoteSize::Small,
     }
@@ -530,6 +540,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn senior_badge_requires_level_six_and_a_positive_member_flag() {
+        let level = |current, senior| {
+            reply(&json!({"rpid":1,"member":{
+                "level_info":{"current_level":current}, "is_senior_member":senior
+            }}))
+            .unwrap()
+            .author
+            .level
+        };
+        assert_eq!(level(6, Some(1)), Some(UserLevel::Senior));
+        assert_eq!(level(6, Some(0)), Some(UserLevel::Regular(6)));
+        assert_eq!(level(6, None), level(6, Some(0)));
+        assert_eq!(level(5, Some(1)), level(5, Some(0)));
+    }
 
     #[test]
     fn previews_keep_two_visible_replies_for_the_same_root() {

@@ -1,0 +1,420 @@
+name: Website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'website/**'
+      - 'docs/screenshot/*.webp'
+      - 'assets/brand/logo.svg'
+      - '.github/desktop-installers'
+      - '.github/workflows/website.yml'
+      - 'scripts/web/**'
+      - 'scripts/mobile/nsh.rev'
+      - 'patches/nsh/core-test-id.patch'
+      - 'apps/web/**'
+      - 'ui/nsh/**'
+      - 'ui/gpui/**'
+      - 'apps/desktop/platform/**'
+      - 'apps/desktop/media-output/**'
+      - 'shared/**'
+  pull_request:
+    paths:
+      - 'website/**'
+      - 'docs/screenshot/*.webp'
+      - 'assets/brand/logo.svg'
+      - '.github/desktop-installers'
+      - '.github/workflows/website.yml'
+      - 'scripts/web/package-site.py'
+  workflow_dispatch:
+    inputs:
+      rebuild_nsh:
+        description: Force rebuild NSH WebAssembly demo
+        type: boolean
+        default: false
+      rebuild_gpui:
+        description: Force rebuild GPUI WebAssembly demo
+        type: boolean
+        default: false
+      publish:
+        description: Publish website and demos to Cloudflare R2
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  ASTRO_TELEMETRY_DISABLED: '1'
+  WASM_BINDGEN_VERSION: '0.2.130'
+  WASM_BINDGEN_SHA256: '9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f'
+  BINARYEN_VERSION: 'version_134.a'
+  BINARYEN_SHA256: '1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd'
+  DEFAULT_R2_PUBLIC_ORIGIN: 'https://giligili.wenmou.ccwu.cc'
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - run: npm install --global "$(node -p 'require("./package.json").packageManager')"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm build:template
+      - run: python3 -B -m unittest test_release
+
+  detect:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: cloudflare-r2
+    outputs:
+      build_nsh: ${{ steps.scope.outputs.build_nsh }}
+      build_gpui: ${{ steps.scope.outputs.build_gpui }}
+      r2_public_origin: ${{ steps.scope.outputs.r2_public_origin }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect demo rebuild scope
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          REBUILD_NSH: ${{ inputs.rebuild_nsh }}
+          REBUILD_GPUI: ${{ inputs.rebuild_gpui }}
+          R2_PUBLIC_ORIGIN_VAR: ${{ vars.R2_PUBLIC_ORIGIN }}
+        run: |
+          origin="${R2_PUBLIC_ORIGIN_VAR:-$DEFAULT_R2_PUBLIC_ORIGIN}"
+          origin="${origin%/}"
+          build_nsh=false
+          build_gpui=false
+
+          if [[ "$REBUILD_NSH" == "true" ]]; then
+            build_nsh=true
+          fi
+          if [[ "$REBUILD_GPUI" == "true" ]]; then
+            build_gpui=true
+          fi
+
+          remote_manifest="$RUNNER_TEMP/remote-manifest.json"
+          if curl -fsS --max-time 10 "$origin/website/demo/manifest.json" -o "$remote_manifest" 2>/dev/null; then
+            if [[ "$(jq -r '.targets.nsh.available // false' "$remote_manifest")" != "true" ]]; then
+              build_nsh=true
+            fi
+            if [[ "$(jq -r '.targets.gpui.available // false' "$remote_manifest")" != "true" ]]; then
+              build_gpui=true
+            fi
+          else
+            build_nsh=true
+            build_gpui=true
+          fi
+
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            if [[ -n "$BEFORE_SHA" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              changed=$(git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA")
+            else
+              changed=$(git diff-tree --no-commit-id --name-only -r "$GITHUB_SHA")
+            fi
+            while IFS= read -r path; do
+              [[ -z "$path" ]] && continue
+              case "$path" in
+                apps/web/nsh/*|apps/web/demo/*|ui/nsh/*|shared/*|scripts/mobile/nsh.rev|patches/nsh/core-test-id.patch|scripts/web/sync-demos.sh)
+                  build_nsh=true
+                  ;;
+              esac
+              case "$path" in
+                apps/web/gpui/*|apps/web/demo/*|ui/gpui/*|apps/desktop/platform/*|apps/desktop/media-output/*|shared/*|scripts/web/sync-demos.sh)
+                  build_gpui=true
+                  ;;
+              esac
+            done <<< "$changed"
+          fi
+
+          {
+            echo "build_nsh=$build_nsh"
+            echo "build_gpui=$build_gpui"
+            echo "r2_public_origin=$origin"
+          } >> "$GITHUB_OUTPUT"
+
+  build_nsh_demo:
+    needs: detect
+    if: needs.detect.outputs.build_nsh == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Wasm optimization and bindgen tools
+        run: |
+          rustup toolchain install --profile minimal --no-self-update
+          rustup target add wasm32-unknown-unknown
+          mkdir -p "$RUNNER_TEMP/bin"
+          bg_archive="$RUNNER_TEMP/wasm-bindgen.tar.gz"
+          curl -fsSL --retry 3 \
+            "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WASM_BINDGEN_VERSION}/wasm-bindgen-${WASM_BINDGEN_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+            -o "$bg_archive"
+          printf '%s  %s\n' "$WASM_BINDGEN_SHA256" "$bg_archive" | sha256sum --check
+          tar -xzf "$bg_archive" -C "$RUNNER_TEMP/bin" --strip-components=1 "wasm-bindgen-${WASM_BINDGEN_VERSION}-x86_64-unknown-linux-musl/wasm-bindgen"
+          rm -f "$bg_archive"
+          bin_archive="$RUNNER_TEMP/binaryen.tar.gz"
+          curl -fsSL --retry 3 \
+            "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" \
+            -o "$bin_archive"
+          printf '%s  %s\n' "$BINARYEN_SHA256" "$bin_archive" | sha256sum --check
+          tar -xzf "$bin_archive" -C "$RUNNER_TEMP"
+          rm -f "$bin_archive"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/binaryen-${BINARYEN_VERSION}/bin" >> "$GITHUB_PATH"
+      - name: Cache NSH source
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: outputs/mobile/build/sources/nsh-upstream
+          key: web-nsh-src-${{ hashFiles('scripts/mobile/nsh.rev') }}
+      - name: Checkout and patch pinned NSH runtime
+        run: |
+          rev=$(tr -d '[:space:]' < scripts/mobile/nsh.rev)
+          mkdir -p outputs/mobile/build/sources
+          bash scripts/mobile/nsh-checkout outputs/mobile/build/sources/nsh-upstream "$rev"
+          rm -rf outputs/mobile/build/sources/nsh-runtime
+          cp -a outputs/mobile/build/sources/nsh-upstream outputs/mobile/build/sources/nsh-runtime
+          git -C outputs/mobile/build/sources/nsh-runtime apply "$PWD/patches/nsh/core-test-id.patch"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: web-nsh-wasm-${{ hashFiles('scripts/mobile/nsh.rev', 'patches/nsh/core-test-id.patch') }}
+          cache-bin: 'false'
+          workspaces: apps/web/nsh
+      - name: Build NSH WebAssembly demo
+        run: bash apps/web/nsh/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nsh-demo-dist
+          path: apps/web/nsh/dist
+          retention-days: 1
+          if-no-files-found: error
+
+  build_gpui_demo:
+    needs: detect
+    if: needs.detect.outputs.build_gpui == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Wasm optimization and bindgen tools
+        run: |
+          rustup toolchain install --profile minimal --no-self-update
+          rustup target add wasm32-unknown-unknown
+          mkdir -p "$RUNNER_TEMP/bin"
+          bg_archive="$RUNNER_TEMP/wasm-bindgen.tar.gz"
+          curl -fsSL --retry 3 \
+            "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WASM_BINDGEN_VERSION}/wasm-bindgen-${WASM_BINDGEN_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+            -o "$bg_archive"
+          printf '%s  %s\n' "$WASM_BINDGEN_SHA256" "$bg_archive" | sha256sum --check
+          tar -xzf "$bg_archive" -C "$RUNNER_TEMP/bin" --strip-components=1 "wasm-bindgen-${WASM_BINDGEN_VERSION}-x86_64-unknown-linux-musl/wasm-bindgen"
+          rm -f "$bg_archive"
+          bin_archive="$RUNNER_TEMP/binaryen.tar.gz"
+          curl -fsSL --retry 3 \
+            "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" \
+            -o "$bin_archive"
+          printf '%s  %s\n' "$BINARYEN_SHA256" "$bin_archive" | sha256sum --check
+          tar -xzf "$bin_archive" -C "$RUNNER_TEMP"
+          rm -f "$bin_archive"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/binaryen-${BINARYEN_VERSION}/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: web-gpui-wasm
+          cache-bin: 'false'
+          workspaces: apps/web/gpui
+      - name: Build GPUI WebAssembly demo
+        run: bash apps/web/gpui/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gpui-demo-dist
+          path: apps/web/gpui/dist
+          retention-days: 1
+          if-no-files-found: error
+
+  publish_r2:
+    needs: [check, detect, build_nsh_demo, build_gpui_demo]
+    if: >-
+      always() &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)) &&
+      needs.check.result == 'success' &&
+      needs.detect.result == 'success' &&
+      !contains(fromJSON('["failure","cancelled"]'), needs.build_nsh_demo.result) &&
+      !contains(fromJSON('["failure","cancelled"]'), needs.build_gpui_demo.result)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: cloudflare-r2
+    concurrency:
+      group: website-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Install pnpm and zstd
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends zstd
+          npm install --global "$(node -p 'require("./website/package.json").packageManager')"
+          pnpm --dir website install --frozen-lockfile
+      - name: Download built NSH demo artifact
+        if: needs.detect.outputs.build_nsh == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: nsh-demo-dist
+          path: apps/web/nsh/dist
+      - name: Download built GPUI demo artifact
+        if: needs.detect.outputs.build_gpui == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: gpui-demo-dist
+          path: apps/web/gpui/dist
+      - name: Sync WebAssembly demos and media to R2
+        env:
+          BUILD_NSH: ${{ needs.detect.outputs.build_nsh }}
+          BUILD_GPUI: ${{ needs.detect.outputs.build_gpui }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          AWS_ENDPOINT_URL_S3: ${{ vars.R2_ENDPOINT }}
+          AWS_REGION: auto
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          : "${R2_BUCKET:?Set the R2_BUCKET environment variable.}"
+          : "${AWS_ENDPOINT_URL_S3:?Set the R2_ENDPOINT environment variable.}"
+          : "${AWS_ACCESS_KEY_ID:?Set the R2_ACCESS_KEY_ID environment secret.}"
+          : "${AWS_SECRET_ACCESS_KEY:?Set the R2_SECRET_ACCESS_KEY environment secret.}"
+
+          upload_tree() {
+            local src_dir=$1
+            local prefix=$2
+            local cache_control=$3
+            while IFS= read -r -d '' file; do
+              rel="${file#"$src_dir"/}"
+              case "${rel,,}" in
+                *.wasm) ctype="application/wasm" ;;
+                *.js|*.mjs) ctype="application/javascript; charset=utf-8" ;;
+                *.html) ctype="text/html; charset=utf-8" ;;
+                *.json) ctype="application/json; charset=utf-8" ;;
+                *.webp) ctype="image/webp" ;;
+                *.mp4) ctype="video/mp4" ;;
+                *.css) ctype="text/css; charset=utf-8" ;;
+                *.svg) ctype="image/svg+xml" ;;
+                *) ctype="application/octet-stream" ;;
+              esac
+              aws s3 cp "$file" "s3://$R2_BUCKET/$prefix/$rel" \
+                --content-type "$ctype" \
+                --cache-control "$cache_control" \
+                --no-progress
+            done < <(find "$src_dir" -type f -print0 | sort -z)
+          }
+
+          upload_tree "website/media" "website/demo-media" "public, max-age=604800"
+
+          only_args=()
+          [[ "$BUILD_NSH" == "true" ]] && only_args+=(--only nsh)
+          [[ "$BUILD_GPUI" == "true" ]] && only_args+=(--only gpui)
+
+          if (( ${#only_args[@]} > 0 )); then
+            existing="$RUNNER_TEMP/existing-manifest.json"
+            aws s3 cp "s3://$R2_BUCKET/website/demo/manifest.json" "$existing" --no-progress 2>/dev/null || rm -f "$existing"
+            stage="$RUNNER_TEMP/r2-demo"
+            rm -rf "$stage"
+            sync_args=(--skip-build --strict --hashed --out "$stage")
+            [[ -f "$existing" ]] && sync_args+=(--existing-manifest "$existing")
+            sync_args+=("${only_args[@]}")
+            bash scripts/web/sync-demos.sh "${sync_args[@]}"
+
+            for target in nsh gpui; do
+              if [[ -d "$stage/$target" ]]; then
+                upload_tree "$stage/$target" "website/demo/$target" "public, max-age=31536000, immutable"
+              fi
+            done
+
+            aws s3 cp "$stage/manifest.json" "s3://$R2_BUCKET/website/demo/manifest.json" \
+              --content-type "application/json; charset=utf-8" \
+              --cache-control "no-cache" \
+              --no-progress
+
+            for target in nsh gpui; do
+              active_hash=$(jq -r ".targets.${target}.hash // empty" "$stage/manifest.json")
+              prefixes=$(aws s3api list-objects-v2 \
+                --bucket "$R2_BUCKET" \
+                --prefix "website/demo/$target/" \
+                --delimiter "/" \
+                --query 'CommonPrefixes[].Prefix' \
+                --output text 2>/dev/null || true)
+              stale=()
+              for p in $prefixes; do
+                [[ "$p" == "None" || -z "$p" ]] && continue
+                h="${p#"website/demo/$target/"}"
+                h="${h%/}"
+                [[ -z "$h" || "$h" == "$active_hash" ]] && continue
+                stale+=("$h")
+              done
+              if (( ${#stale[@]} > 2 )); then
+                for old in "${stale[@]:0:${#stale[@]}-2}"; do
+                  aws s3 rm "s3://$R2_BUCKET/website/demo/$target/$old/" --recursive --no-progress || true
+                done
+              fi
+            done
+          fi
+      - name: Build Astro publish template and publish site bundle to R2
+        env:
+          R2_PUBLIC_ORIGIN: ${{ needs.detect.outputs.r2_public_origin }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          AWS_ENDPOINT_URL_S3: ${{ vars.R2_ENDPOINT }}
+          AWS_REGION: auto
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          rm -rf website/public/demo website/dist-template
+          PUBLIC_DEMO_BASE="${R2_PUBLIC_ORIGIN}/website" pnpm --dir website build:template
+          (cd website && python3 -B -m unittest test_release)
+
+          pkg_dir="$RUNNER_TEMP/site-pkg"
+          rm -rf "$pkg_dir"
+          python3 scripts/web/package-site.py \
+            --dist-template website/dist-template \
+            --release-py website/release.py \
+            --out-dir "$pkg_dir" \
+            --commit "$GITHUB_SHA" \
+            --public-origin "$R2_PUBLIC_ORIGIN"
+
+          bundle=$(jq -er '.bundle' "$pkg_dir/latest.json")
+          aws s3 cp "$pkg_dir/$bundle" "s3://$R2_BUCKET/website/site/bundles/$bundle" \
+            --content-type "application/gzip" \
+            --cache-control "public, max-age=31536000, immutable" \
+            --no-progress
+          aws s3 cp "$pkg_dir/latest.json" "s3://$R2_BUCKET/website/site/latest.json" \
+            --content-type "application/json; charset=utf-8" \
+            --cache-control "no-cache" \
+            --no-progress
+
+          old_bundles=$(aws s3api list-objects-v2 \
+            --bucket "$R2_BUCKET" \
+            --prefix "website/site/bundles/" \
+            --query 'reverse(sort_by(Contents, &LastModified))[5:].Key' \
+            --output text 2>/dev/null || true)
+          for key in $old_bundles; do
+            [[ "$key" == "None" || -z "$key" || "$key" == "website/site/bundles/$bundle" ]] && continue
+            aws s3 rm "s3://$R2_BUCKET/$key" --no-progress || true
+          done

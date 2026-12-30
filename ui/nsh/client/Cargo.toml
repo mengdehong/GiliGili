@@ -1,0 +1,32 @@
+[package]
+workspace = "../../../apps/mobile"
+name = "nsh-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+test-fixtures = []
+
+[dependencies]
+app-core.workspace = true
+async-channel.workspace = true
+base64 = "0.22"
+chrono.workspace = true
+danmaku-core.workspace = true
+futures-channel = "0.3"
+getrandom.workspace = true
+image.workspace = true
+log.workspace = true
+media-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ui-model.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+futures-executor = "0.3"

@@ -43,7 +43,10 @@ use camera::{Camera, tall};
 const KEY_CONTEXT: &str = "CommentLightbox";
 const NATIVE_BAR_HEIGHT: Pixels = px(38.);
 
-gpui_kit::actions!(comment_lightbox, [CopyPhoto, SavePhoto, PreviousPhoto, NextPhoto]);
+gpui_kit::actions!(
+    comment_lightbox,
+    [CopyPhoto, SavePhoto, SavePhotoAs, PreviousPhoto, NextPhoto]
+);
 
 pub fn bind_keys(cx: &mut App) {
     use gpui_kit::{KeyBinding, NoAction};
@@ -60,6 +63,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-c", CopyPhoto, context),
         KeyBinding::new("cmd-s", SavePhoto, context),
         KeyBinding::new("ctrl-s", SavePhoto, context),
+        KeyBinding::new("cmd-shift-s", SavePhotoAs, context),
+        KeyBinding::new("ctrl-shift-s", SavePhotoAs, context),
         KeyBinding::new("tab", NoAction, context),
         KeyBinding::new("shift-tab", NoAction, context),
     ]);
@@ -662,14 +667,18 @@ impl Lightbox {
         cx.notify();
     }
 
-    fn save(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn save(&mut self, prompt: bool, window: &Window, cx: &mut Context<Self>) {
         let Some(image) = self.photo().map(|photo| photo.original.clone()) else {
             return;
         };
         let extension = image.format().extension();
         let name = filename(&self.pictures[self.index].url, "bilibili-image");
         let stem = name.rsplit_once('.').map_or(name.as_str(), |(stem, _)| stem);
-        self.start_save(Save::Original { name: format!("{stem}.{extension}"), image }, window, cx);
+        self.start_save(
+            Save::Original { name: format!("{stem}.{extension}"), image, prompt },
+            window,
+            cx,
+        );
     }
 
     fn start_save(&mut self, save: Save, window: &Window, cx: &mut Context<Self>) {
@@ -919,9 +928,17 @@ impl Lightbox {
                             .on_click(cx.listener(|view, _, window, cx| view.copy(window, cx))),
                     )
                     .child(
-                        icon_control("photo-save", IconName::Download, "保存原图 (⌘/Ctrl+S)")
-                            .disabled(!ready || self.saving.pending())
-                            .on_click(cx.listener(|view, _, window, cx| view.save(window, cx))),
+                        icon_control(
+                            "photo-save",
+                            IconName::Download,
+                            "保存原图 (⌘/Ctrl+S) · 按住 Shift 另存为",
+                        )
+                        .disabled(!ready || self.saving.pending())
+                        .on_click(cx.listener(
+                            |view, event: &gpui_kit::ClickEvent, window, cx| {
+                                view.save(event.modifiers().shift, window, cx)
+                            },
+                        )),
                     )
                     .when(matches!(self.presentation, Presentation::Independent), |bar| {
                         bar.child(
@@ -1083,7 +1100,8 @@ impl Render for Lightbox {
             .track_focus(&self.focus)
             .key_context("Modal CommentLightbox")
             .on_action(cx.listener(|view, _: &CopyPhoto, window, cx| view.copy(window, cx)))
-            .on_action(cx.listener(|view, _: &SavePhoto, window, cx| view.save(window, cx)))
+            .on_action(cx.listener(|view, _: &SavePhoto, window, cx| view.save(false, window, cx)))
+            .on_action(cx.listener(|view, _: &SavePhotoAs, window, cx| view.save(true, window, cx)))
             .on_action(cx.listener(|view, _: &PreviousPhoto, window, cx| view.turn(-1, window, cx)))
             .on_action(cx.listener(|view, _: &NextPhoto, window, cx| view.turn(1, window, cx)))
             .on_key_down(cx.listener(Self::key_down))
@@ -1271,8 +1289,10 @@ impl Render for Lightbox {
                         let url = image_url(&link);
                         let all = pictures.clone();
                         let menu = menu
-                            .item(PopupMenuItem::new("保存原图").on_click(move |_, window, cx| {
-                                let _ = save.update(cx, |view, cx| view.save(window, cx));
+                            .item(PopupMenuItem::new("保存原图").on_click(move |event, window, cx| {
+                                let _ = save.update(cx, |view, cx| {
+                                    view.save(event.modifiers().shift, window, cx)
+                                });
                             }))
                             .item(crate::ui::feedback::copy_text_item("复制图片链接", link));
                         let menu = if let Some(url) = url {

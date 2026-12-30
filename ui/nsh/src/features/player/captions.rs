@@ -1,10 +1,10 @@
 //! Keep a named selection across qualities and related episodes. Resolved
 //! indices and text are local to a part and are never written to history.
-use mobile_client::captions::{
+use nsh_client::captions::{
     Captions, Catalog, Choice, MAX_LOCAL_SUBTITLE_BYTES, Selected, Selection, Track, Transcript,
     parse_local_subtitle,
 };
-use mobile_client::preferences::{CAPTION_SCALES, CaptionPosition};
+use nsh_client::preferences::{CAPTION_SCALES, CaptionPosition};
 use nsh_core::picker::{FilePickRequest, PickedStatus};
 
 use super::*;
@@ -133,7 +133,9 @@ impl State {
         self.local.with(|local| !local.is_empty())
     }
 
-    fn options(self, panel: Panel, tv: bool) -> Vec<(String, Action)> {
+    fn options(self, panel: Panel, ctx: crate::policy::UiContext) -> Vec<(String, Action)> {
+        let tv = ctx.is_tv();
+        let phone = ctx.is_phone();
         let tracks = self.all_tracks();
         let failed = matches!(self.catalog.get_untracked(), Some(Err(())));
         if tracks.is_empty() && failed && tv {
@@ -144,15 +146,19 @@ impl State {
         match panel {
             Panel::Tracks => {
                 if !tracks.is_empty() {
-                    let label = primary
-                        .and_then(|i| tracks.get(i))
-                        .filter(|_| self.choice.get().primary == Choice::Default)
-                        .map_or_else(
-                            || "跟随默认设置".to_string(),
-                            |t| format!("默认  ·  {}", t.title()),
-                        );
+                    let label = if phone {
+                        "默认".into()
+                    } else {
+                        primary
+                            .and_then(|i| tracks.get(i))
+                            .filter(|_| self.choice.get().primary == Choice::Default)
+                            .map_or_else(
+                                || "跟随默认设置".to_string(),
+                                |t| format!("默认  ·  {}", t.title()),
+                            )
+                    };
                     choices.push((label, Action::Default));
-                    choices.push(("关闭字幕".into(), Action::Off));
+                    choices.push((if phone { "关闭" } else { "关闭字幕" }.into(), Action::Off));
                     choices.extend(
                         tracks
                             .iter()
@@ -162,16 +168,20 @@ impl State {
                 } else if failed {
                     choices.push(("重新读取字幕目录".into(), Action::Retry));
                 }
-                if !tv {
+                if !tv && !phone {
                     choices.push(("载入本地字幕".into(), Action::LoadLocal));
                     if self.has_local() {
                         choices.push(("清除本地字幕".into(), Action::ClearLocal));
                     }
                 }
+                if !tracks.is_empty() && self.presentation.get_untracked() != Presentation::Theater
+                {
+                    choices.push(("字幕文本与搜索".into(), Action::Reader));
+                }
+                if phone {
+                    choices.push(("导入".into(), Action::LoadLocal));
+                }
                 if !tracks.is_empty() {
-                    if self.presentation.get_untracked() != Presentation::Theater {
-                        choices.push(("字幕文本与搜索".into(), Action::Reader));
-                    }
                     if tv {
                         self.settings(&mut choices, tracks.len());
                     } else {
@@ -182,7 +192,12 @@ impl State {
                     }
                 }
             }
-            Panel::Settings => self.settings(&mut choices, tracks.len()),
+            Panel::Settings => {
+                self.settings(&mut choices, tracks.len());
+                if phone && self.has_local() {
+                    choices.push(("清除本地字幕".into(), Action::ClearLocal));
+                }
+            }
             Panel::Second => {
                 choices.push(("关闭第二字幕".into(), Action::Second(None)));
                 choices.extend(
@@ -242,8 +257,20 @@ impl State {
             .with(|a| a.iter().position(|v| *v == Action::Open(panel)))
     }
 
-    pub(super) fn labels(self, panel: Panel, tv: bool) -> Vec<String> {
-        let (labels, actions) = self.options(panel, tv).into_iter().unzip();
+    pub(super) fn phone_action(
+        self,
+        index: usize,
+    ) -> Option<(&'static str, &'static str, &'static str)> {
+        self.actions.with(|actions| match actions.get(index)? {
+            Action::LoadLocal => Some(("caption-import", FOLDER, "导入本地字幕")),
+            Action::Reader => Some(("caption-reader", LIST, "字幕列表")),
+            Action::Open(Panel::Settings) => Some(("caption-settings", SETTINGS, "字幕设置")),
+            _ => None,
+        })
+    }
+
+    pub(super) fn labels(self, panel: Panel, ctx: crate::policy::UiContext) -> Vec<String> {
+        let (labels, actions) = self.options(panel, ctx).into_iter().unzip();
         self.actions.replace(actions);
         labels
     }
@@ -305,6 +332,11 @@ impl Player {
             move |result| {
                 state.catalog.set(Some(result.map_err(|_| ())));
                 self.sync_captions(state.choice.get());
+                if self.shell.family == UiFamily::Phone
+                    && self.active_menu_untracked() == Some(Menu::Caption(Panel::Tracks))
+                {
+                    self.subtitle_menu();
+                }
             },
         );
     }
@@ -421,9 +453,7 @@ impl Player {
             }
             let name = file.name.clone();
             let result = client
-                .read(Priority::Interactive, move |app| {
-                    parse_local_subtitle(app, &name, file.data.bytes())
-                })
+                .read_local(move |app| parse_local_subtitle(app, &name, file.data.bytes()))
                 .await;
             match result {
                 Ok((track, doc)) => {

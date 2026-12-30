@@ -34,8 +34,8 @@ impl UpdateChannel {
         Some(Self::Preview)
     }
 
-    pub fn installed() -> Self {
-        Version::parse(env!("CARGO_PKG_VERSION"))
+    pub fn installed(version: &str) -> Self {
+        Version::parse(version)
             .ok()
             .and_then(|version| Self::for_version(&version))
             .unwrap_or(Self::Stable)
@@ -99,8 +99,8 @@ impl PackageKind {
             Self::WindowsArm64 => "giligili-windows-arm64.exe",
             Self::WindowsX64 => "giligili-windows-x64.exe",
             Self::AndroidUniversalApk => "giligili-android-universal.apk",
-            Self::AndroidArm64Apk => "giligili-android-arm64-v8a.apk",
-            Self::AndroidTvArm64Apk => "giligili-android-tv-arm64-v8a.apk",
+            Self::AndroidArm64Apk => "giligili-android.apk",
+            Self::AndroidTvArm64Apk => "giligili-android-tv.apk",
             Self::AndroidX86_64Apk => "giligili-android-x86_64.apk",
             Self::IosArm64App => "giligili-ios-arm64.app.zip",
             Self::TvosArm64App => "giligili-tvos-arm64.app.zip",
@@ -289,6 +289,13 @@ mod tests {
             })
             .collect();
         select_update(releases, &current.parse().unwrap(), channel)
+    }
+
+    #[test]
+    fn installed_channel_uses_the_application_version() {
+        assert_eq!(UpdateChannel::installed("0.2.0-preview.3"), UpdateChannel::Preview);
+        assert_eq!(UpdateChannel::installed("0.2.0"), UpdateChannel::Stable);
+        assert_eq!(UpdateChannel::installed("0.2.0-dev"), UpdateChannel::Stable);
     }
 
     #[test]

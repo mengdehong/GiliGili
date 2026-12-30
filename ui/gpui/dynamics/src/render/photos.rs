@@ -239,10 +239,10 @@ mod tests {
     }
 
     #[test]
-    fn portrait_text_and_preview_share_a_wide_card_only() -> Result<(), &'static str> {
-        let photos = [photo(100, 1200)];
+    fn photos_layout_sizes_single_photos_and_albums_across_layouts() -> Result<(), &'static str> {
+        let tall = [photo(100, 1200)];
         for (width, text, beside) in [(560., true, true), (360., true, false), (560., false, false)] {
-            let grid = Photos::layout(&photos, Layout::Grid, text, width, 1., 1.)
+            let grid = Photos::layout(&tall, Layout::Grid, text, width, 1., 1.)
                 .ok_or("missing photo layout")?;
             assert_eq!(grid.beside, beside);
             assert!(grid.tall && grid.crop && grid.height <= 260.);
@@ -252,17 +252,23 @@ mod tests {
         assert!(portrait.beside && !portrait.tall && !portrait.crop);
         assert!((portrait.width / portrait.height - 2. / 3.).abs() < 0.001);
         let feed =
-            Photos::layout(&photos, Layout::Feed, true, 560., 1., 1.).ok_or("missing photo layout")?;
+            Photos::layout(&tall, Layout::Feed, true, 560., 1., 1.).ok_or("missing photo layout")?;
         assert!(!feed.beside && feed.tall && feed.crop);
         assert_eq!((feed.width, feed.height), (240., 320.));
         let detail =
-            Photos::layout(&photos, Layout::Detail, true, 560., 1., 1.).ok_or("missing photo layout")?;
+            Photos::layout(&tall, Layout::Detail, true, 560., 1., 1.).ok_or("missing photo layout")?;
         assert!(!detail.beside && !detail.crop);
-        Ok(())
-    }
 
-    #[test]
-    fn album_preview_bounds_height_and_keeps_the_original_gallery() -> Result<(), &'static str> {
+        let landscape = [photo(1600, 900)];
+        let grid = Photos::layout(&landscape, Layout::Grid, true, 880., 1., 1.)
+            .ok_or("missing photo layout")?;
+        assert!(grid.beside && !grid.crop && grid.height <= 190.);
+        assert!(grid.text_width(880., 1.) > 440.);
+        let narrow = Photos::layout(&landscape, Layout::Grid, true, 320., 1., 1.)
+            .ok_or("missing photo layout")?;
+        assert!(!narrow.beside && !narrow.crop && narrow.width <= 320.);
+        assert!((grid.width / grid.height - 16. / 9.).abs() < 0.001);
+
         for count in [2, 3, 4, 6, 9, 18] {
             let album = vec![photo(1200, 800); count];
             let preview = Photos::layout(&album, Layout::Grid, true, 630., 1., 1.)
@@ -281,28 +287,7 @@ mod tests {
                 .ok_or("missing photo layout")?;
             assert_eq!(detail.visible, count);
         }
-        Ok(())
-    }
 
-    #[test]
-    fn detail_uses_the_dragged_width_for_poster_and_text() -> Result<(), &'static str> {
-        let poster = [photo(400, 1000)];
-        let narrow =
-            Photos::layout(&poster, Layout::Detail, true, 620., 1., 1.).ok_or("missing photo layout")?;
-        let wide = Photos::layout(&poster, Layout::Detail, true, 1260., 1., 1.25)
-            .ok_or("missing photo layout")?;
-        assert!(!narrow.beside && !wide.beside);
-        assert!(wide.width > narrow.width * 1.5 && wide.height < 600.);
-        assert!(!wide.crop && wide.text_width(1260., 1.) == 1260.);
-        let landscape = Photos::layout(&[photo(1920, 1080)], Layout::Detail, true, 1200., 1., 1.25)
-            .ok_or("missing photo layout")?;
-        assert_eq!(landscape.width, 1200.);
-        assert!(!landscape.crop);
-        Ok(())
-    }
-
-    #[test]
-    fn single_column_albums_stay_compact_and_keep_partial_rows_aligned() -> Result<(), &'static str> {
         for count in [2, 4, 7, 9, 12] {
             let album = vec![photo(800, 1200); count];
             let columns = if matches!(count, 2 | 4) { 2. } else { 3. };
@@ -325,6 +310,23 @@ mod tests {
     }
 
     #[test]
+    fn detail_uses_the_dragged_width_for_poster_and_text() -> Result<(), &'static str> {
+        let poster = [photo(400, 1000)];
+        let narrow =
+            Photos::layout(&poster, Layout::Detail, true, 620., 1., 1.).ok_or("missing photo layout")?;
+        let wide = Photos::layout(&poster, Layout::Detail, true, 1260., 1., 1.25)
+            .ok_or("missing photo layout")?;
+        assert!(!narrow.beside && !wide.beside);
+        assert!(wide.width > narrow.width * 1.5 && wide.height < 600.);
+        assert!(!wide.crop && wide.text_width(1260., 1.) == 1260.);
+        let landscape = Photos::layout(&[photo(1920, 1080)], Layout::Detail, true, 1200., 1., 1.25)
+            .ok_or("missing photo layout")?;
+        assert_eq!(landscape.width, 1200.);
+        assert!(!landscape.crop);
+        Ok(())
+    }
+
+    #[test]
     fn single_column_single_photo_bounds_both_axes_without_distortion() -> Result<(), &'static str> {
         let landscape = Photos::layout(&[photo(1920, 1080)], Layout::Feed, true, 682., 1., 1.)
             .ok_or("missing photo layout")?;
@@ -341,20 +343,6 @@ mod tests {
             .ok_or("missing photo layout")?;
         assert!(tall.crop && tall.tall);
         assert_eq!((tall.width, tall.height), (240., 320.));
-        Ok(())
-    }
-
-    #[test]
-    fn landscape_preserves_aspect_without_dominating_the_row() -> Result<(), &'static str> {
-        let photos = [photo(1600, 900)];
-        let grid =
-            Photos::layout(&photos, Layout::Grid, true, 880., 1., 1.).ok_or("missing photo layout")?;
-        assert!(grid.beside && !grid.crop && grid.height <= 190.);
-        assert!(grid.text_width(880., 1.) > 440.);
-        let narrow =
-            Photos::layout(&photos, Layout::Grid, true, 320., 1., 1.).ok_or("missing photo layout")?;
-        assert!(!narrow.beside && !narrow.crop && narrow.width <= 320.);
-        assert!((grid.width / grid.height - 16. / 9.).abs() < 0.001);
         Ok(())
     }
 

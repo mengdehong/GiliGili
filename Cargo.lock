@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "adapter"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "async-channel",
@@ -108,6 +108,7 @@ dependencies = [
  "md-5 0.10.6",
  "media-core",
  "oxicast",
+ "proptest",
  "prost",
  "quick-xml",
  "regex",
@@ -296,13 +297,14 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "app-core"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "async-channel",
  "chrono",
  "crc32fast",
  "http",
  "media-core",
+ "proptest",
  "regex",
  "semver",
  "serde",
@@ -1581,9 +1583,12 @@ dependencies = [
 
 [[package]]
 name = "danmaku-core"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "app-core",
+ "media-core",
+ "proptest",
  "regex",
  "serde",
  "serde_json",
@@ -2045,7 +2050,6 @@ dependencies = [
  "document-features",
  "image",
  "num-traits",
- "rayon",
  "thiserror 2.0.21",
 ]
 
@@ -2481,8 +2485,8 @@ dependencies = [
  "anyhow",
  "app-core",
  "app-ui",
+ "dirs 5.0.1",
  "embed-resource",
- "image",
  "libc",
  "media-mpv-desktop",
  "memory-allocator",
@@ -3131,7 +3135,6 @@ dependencies = [
  "futures",
  "parking_lot",
  "rand 0.9.5",
- "wasm_thread 0.3.3 (registry+https://github.com/rust-lang/crates.io-index)",
  "web-time",
 ]
 
@@ -3161,7 +3164,6 @@ dependencies = [
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasm_thread 0.3.3 (registry+https://github.com/rust-lang/crates.io-index)",
  "web-sys",
  "web-time",
 ]
@@ -3238,7 +3240,6 @@ dependencies = [
  "gpui-component",
  "gpui-fast",
  "gpui-fast-platform",
- "gpui-fast-web",
  "gpui-kit-assets",
  "gpui-pre-macros",
  "gpui_platform",
@@ -3512,7 +3513,6 @@ dependencies = [
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasm_thread 0.3.3 (git+https://github.com/zed-industries/wasm_thread?rev=0cf96c7708dfb97ccf3da50347e25edcf75d6937)",
  "web-sys",
  "web-time",
 ]
@@ -3615,7 +3615,6 @@ dependencies = [
  "futures",
  "parking_lot",
  "rand 0.9.5",
- "wasm_thread 0.3.3 (git+https://github.com/zed-industries/wasm_thread?rev=0cf96c7708dfb97ccf3da50347e25edcf75d6937)",
  "web-time",
 ]
 
@@ -4979,29 +4978,31 @@ dependencies = [
 
 [[package]]
 name = "media-core"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "async-channel",
  "async-io",
  "fastrand",
  "futures-util",
+ "proptest",
  "regex",
  "serde",
 ]
 
 [[package]]
 name = "media-mpv"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "libmpv2",
  "libmpv2-sys",
  "media-core",
+ "tempfile",
  "url",
 ]
 
 [[package]]
 name = "media-mpv-desktop"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5035,7 +5036,7 @@ dependencies = [
 
 [[package]]
 name = "media-output"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "async-channel",
  "gpui_video_frame",
@@ -5068,7 +5069,7 @@ dependencies = [
 
 [[package]]
 name = "memory-allocator"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "libc",
  "rustix",
@@ -6347,7 +6348,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "platform"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "async-channel",
@@ -8003,7 +8004,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "storage"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "chrono",
@@ -8011,6 +8012,7 @@ dependencies = [
  "dirs 5.0.1",
  "http",
  "media-core",
+ "proptest",
  "reqwest 0.13.5",
  "roxmltree 0.21.2",
  "rusqlite",
@@ -8833,7 +8835,7 @@ dependencies = [
 
 [[package]]
 name = "ui-account"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "async-channel",
@@ -8849,7 +8851,7 @@ dependencies = [
 
 [[package]]
 name = "ui-comments"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "gpui-kit",
@@ -8863,7 +8865,7 @@ dependencies = [
 
 [[package]]
 name = "ui-core"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "async-channel",
@@ -8878,14 +8880,14 @@ dependencies = [
  "platform",
  "serde",
  "serde_json",
- "tokio",
  "ui-model",
  "url",
+ "web-time",
 ]
 
 [[package]]
 name = "ui-detail"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "chrono",
@@ -8910,7 +8912,7 @@ dependencies = [
 
 [[package]]
 name = "ui-downloads"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "async-channel",
@@ -8922,7 +8924,7 @@ dependencies = [
 
 [[package]]
 name = "ui-dynamics"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "chrono",
@@ -8941,7 +8943,7 @@ dependencies = [
 
 [[package]]
 name = "ui-kit"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "async-channel",
@@ -8958,7 +8960,6 @@ dependencies = [
  "image",
  "jpeg-decoder",
  "libwebp-sys",
- "material-colors",
  "media-core",
  "media-output",
  "memory-allocator",
@@ -8973,7 +8974,7 @@ dependencies = [
 
 [[package]]
 name = "ui-library"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "chrono",
@@ -8986,7 +8987,7 @@ dependencies = [
 
 [[package]]
 name = "ui-live"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "async-channel",
@@ -9004,7 +9005,7 @@ dependencies = [
 
 [[package]]
 name = "ui-messages"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "chrono",
@@ -9019,13 +9020,14 @@ dependencies = [
 
 [[package]]
 name = "ui-model"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "chrono",
  "image",
  "material-colors",
  "media-core",
+ "proptest",
  "qrcode",
  "regex",
  "rqrr",
@@ -9036,7 +9038,7 @@ dependencies = [
 
 [[package]]
 name = "ui-search"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "chrono",
@@ -9384,29 +9386,6 @@ dependencies = [
  "js-sys",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
-name = "wasm_thread"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7516db7f32decdadb1c3b8deb1b7d78b9df7606c5cc2f6241737c2ab3a0258e"
-dependencies = [
- "futures",
- "js-sys",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
-name = "wasm_thread"
-version = "0.3.3"
-source = "git+https://github.com/zed-industries/wasm_thread?rev=0cf96c7708dfb97ccf3da50347e25edcf75d6937#0cf96c7708dfb97ccf3da50347e25edcf75d6937"
-dependencies = [
- "futures",
- "js-sys",
- "wasm-bindgen",
  "web-sys",
 ]
 

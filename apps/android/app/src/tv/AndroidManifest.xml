@@ -3,7 +3,10 @@
     <uses-permission android:name="android.permission.CAMERA" tools:node="remove"/>
     <uses-feature android:name="android.hardware.camera" tools:node="remove"/>
     <uses-feature android:name="android.hardware.camera.autofocus" tools:node="remove"/>
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" tools:node="remove"/>
     <application>
+        <activity-alias android:name=".PasteLink" tools:node="remove"/>
+        <service android:name="com.longbridge.nsh.LinkTile" tools:node="remove"/>
         <activity android:name="io.github.giligili.QrScannerActivity" tools:node="remove"/>
         <activity android:name="com.longbridge.nsh.MainActivity">
             <intent-filter>

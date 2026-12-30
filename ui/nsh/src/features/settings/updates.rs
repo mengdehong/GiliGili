@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     kit::controls::{ButtonVariant, button},
-    theme::icons::{BRAND_MARK, EXTERNAL, STAR, icon},
+    theme::icons::{Brand, EXTERNAL, STAR, icon},
     updates::{CardSnapshot, PrimaryAction, ProgressBar, VERSION},
 };
 use ui_nsh_widgets::{
@@ -12,17 +12,6 @@ use ui_nsh_widgets::{
 const SUPPORT_TEXT: &str = "如果觉得好用，求个免费的 Star 支持～";
 const SINGLE_LINE_MIN_WIDTH: f32 = 640.;
 const PROGRESS_HEIGHT: f32 = 3.;
-
-fn brand_badge() -> View {
-    view()
-        .size(px(28.))
-        .flex_none()
-        .rounded(px(tokens::radius::SM))
-        .bg(rgb(0xF5F6F8))
-        .items_center()
-        .justify_center()
-        .child(icon(BRAND_MARK, 18., || rgb(0x111318)))
-}
 
 fn version_pill(ctx: Memo<policy::UiContext>) -> View {
     view()
@@ -109,6 +98,7 @@ fn progress_slot(bar: Option<ProgressBar>) -> View {
 fn render_update_card(
     ctx: Memo<policy::UiContext>,
     card: CardSnapshot,
+    brand: Brand,
     single_line: bool,
     on_notes: impl Fn(String) + Copy + 'static,
     on_cancel: impl Fn() + Copy + 'static,
@@ -185,7 +175,7 @@ fn render_update_card(
         .flex_row()
         .items_center()
         .gap(px(tokens::space::SM))
-        .child(brand_badge())
+        .child(brand.badge())
         .child(
             text(app_core::APP_NAME)
                 .text_size(move || px(TypeScale::for_distance(ctx.get().distance).body))
@@ -281,17 +271,19 @@ fn render_update_card(
 
 impl Editor {
     pub(super) fn open_external(self, url: String) {
-        spawn(async move {
-            if !open_url(url).await {
-                self.message.set("无法打开浏览器".into());
-            }
-        });
+        self.shell.open_external_url(
+            url,
+            Some(std::rc::Rc::new(move |msg| {
+                self.message.set(msg.to_owned())
+            })),
+        );
     }
 
     pub(super) fn app_update_row(self, focused: impl Fn() -> bool + Copy + 'static) -> View {
         let ctx = self.shell.ui_ctx;
         let shell = self.shell;
-        let install_supported = shell.app_update;
+        let brand = Brand::reveal();
+        let install_supported = shell.caps.app_update;
         let can_open_url = !shell.tv;
         let focus_visible = move || shows_focus(ctx.get(), focused());
         let single_line =
@@ -322,6 +314,7 @@ impl Editor {
                 render_update_card(
                     ctx,
                     card,
+                    brand,
                     wide,
                     move |url| {
                         shell.note_touch_input();
@@ -501,6 +494,7 @@ mod tests {
         type Event = NoEvent;
 
         fn view(_: (), _: Scope<NoEvent>) -> impl IntoElement {
+            let brand = Brand::reveal();
             let cards = stored(sample_cards());
             let index = signal(0usize);
             let ctx = policy::reactive_context(policy::DeviceKind::Handheld, signal(false), None);
@@ -514,7 +508,15 @@ mod tests {
                         .w_full()
                         .child(dynamic(move || {
                             let card = cards.with(|list| list[index.get()].clone());
-                            render_update_card(ctx, card, single_line.get(), |_| {}, || {}, |_| {})
+                            render_update_card(
+                                ctx,
+                                card,
+                                brand,
+                                single_line.get(),
+                                |_| {},
+                                || {},
+                                |_| {},
+                            )
                         })),
                 )
                 .child(

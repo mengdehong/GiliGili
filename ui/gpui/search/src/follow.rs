@@ -199,12 +199,7 @@ impl SearchView {
         cx.notify();
     }
 
-    pub(super) fn follow_control(
-        &self,
-        uid: NonZeroU64,
-        label: &'static str,
-        cx: &Context<Self>,
-    ) -> Div {
+    pub(super) fn follow_control(&self, uid: NonZeroU64, cx: &Context<Self>) -> Div {
         let revision = AccountChanges::revision(cx, Purpose::Main);
         let target = FollowTarget::User(uid);
         let state = CardFollows::state(target, cx);
@@ -252,14 +247,14 @@ impl SearchView {
             .px_2p5()
             .rounded(px(6.))
             .disabled(saving)
-            .when(!saving && !followed, |button| button.icon(IconName::Plus).label(label))
+            .when(!saving && !followed, |button| button.label(ui_core::space::FOLLOW_LABEL))
             .when(saving, |button| button.label("处理中"))
             .when(!saving && followed, |button| {
                 button
                     .icon(IconName::Check)
-                    .label(format!("已{label}"))
-                    .tooltip(format!("取消{label}"))
-                    .accessibility_label(format!("已{label}，点击取消{label}"))
+                    .label("已关注")
+                    .tooltip("取消关注")
+                    .accessibility_label("已关注，点击取消关注")
             })
             .when_some(error.clone(), |button, error| button.tooltip(error))
             .on_click(move |_, _, cx| {

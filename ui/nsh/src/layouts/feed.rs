@@ -140,7 +140,7 @@ impl Geometry {
             let tile =
                 ui_model::design::browse_tile_width(room, minimum, ratio, portrait, |width| {
                     let m = TileMetrics::new(ctx, width + 2. * TileMetrics::INSET, portrait);
-                    m.estimated + m.row_gap() - if portrait { 0. } else { 0.5 * m.title_line() }
+                    m.estimated + m.row_gap() - if portrait { 0. } else { 0.5 * m.title_line }
                 });
             let stage = if ctx.is_tablet() {
                 let (stage, preferred) = ui_model::design::browse_grid_fit(

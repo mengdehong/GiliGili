@@ -7,7 +7,7 @@ use app_core::{
         PICTURE_LIMIT, Post, Reservation, ReservationControl, TITLE_LIMIT, Topic, Vote, plain_text,
     },
 };
-use mobile_client::{
+use nsh_client::{
     article::Source as ArticleSource,
     catalog::Target,
     social::{self, ReactionItem, ReactionKind},
@@ -214,7 +214,7 @@ pub(in crate::features) fn reservation_card(
                     } else if reserved {
                         tokens::SELECTION.rgba()
                     } else {
-                        tokens::ACCENT.rgba()
+                        tokens::ACCENT_FILL.rgba()
                     }
                 })
                 .disabled(busy)
@@ -385,14 +385,14 @@ pub(in crate::features) fn export_long_image(
     post: Arc<Post>,
     on_status: impl Fn(String) + Copy + 'static,
 ) {
+    if !shell.caps.media_export {
+        on_status("当前平台不支持保存动态长图。".into());
+        return;
+    }
     on_status("正在生成动态长图…".into());
     let client = shell.client.get();
     crate::spawn_in(owner, async move {
-        let result = client
-            .read(Priority::Background, move |app| {
-                mobile_client::article::export::export_dynamic_long_image(app, &post)
-            })
-            .await;
+        let result = client.export_dynamic_long_image(post).await;
         match result {
             Ok(saved) => {
                 let opened = open_path(saved.path.clone()).await.is_ok();
@@ -519,7 +519,7 @@ fn reactions_modal(
         close();
         true
     });
-    on_host_event("giligili.key", move |event| {
+    crate::host::on_event(crate::host::KEY, move |event| {
         if event.as_str() == Some("back") {
             close();
         }
@@ -527,170 +527,194 @@ fn reactions_modal(
 
     let open_target = cb_store.with(|c| c.on_open_target.clone());
     let close_after_nav = cb_store.with(|c| c.on_close.clone());
+    let select_kind = move |kind: ReactionKind| {
+        if active.get_untracked() == kind {
+            return;
+        }
+        active.set(kind);
+        let needs_load = match kind {
+            ReactionKind::Likes => likes.with_untracked(|s| !s.loaded && !s.loading),
+            ReactionKind::Reposts => reposts.with_untracked(|s| !s.loaded && !s.loading),
+        };
+        if needs_load {
+            load(kind, false);
+        }
+    };
+    const KINDS: [ReactionKind; 2] = [ReactionKind::Likes, ReactionKind::Reposts];
     let body = view()
         .flex_1()
         .min_h_0()
         .gap(px(tokens::space::SM))
         .px(px(tokens::space::MD))
         .pb(px(tokens::space::MD))
-        .child(view().flex_row().gap(px(tokens::space::SM)).children(
-            [ReactionKind::Likes, ReactionKind::Reposts].map(move |kind| {
-                let test_id = match kind {
-                    ReactionKind::Likes => "reactions-tab-likes",
-                    ReactionKind::Reposts => "reactions-tab-reposts",
-                };
-                pill_button(
-                    ctx,
-                    None,
-                    kind.label(),
-                    || false,
-                    move || active.get() == kind,
-                    move || {
-                        active.set(kind);
-                        let needs_load = match kind {
-                            ReactionKind::Likes => {
-                                likes.with_untracked(|s| !s.loaded && !s.loading)
-                            }
-                            ReactionKind::Reposts => {
-                                reposts.with_untracked(|s| !s.loaded && !s.loading)
-                            }
-                        };
-                        if needs_load {
-                            load(kind, false);
-                        }
-                    },
-                )
-                .test_id(test_id)
-            }),
-        ))
-        .child(scroll().flex_1().min_h_0().child(dynamic(move || {
-            let kind = active.get();
-            let state = match kind {
-                ReactionKind::Likes => likes.get(),
-                ReactionKind::Reposts => reposts.get(),
-            };
-            let open_target = open_target.clone();
-            let close_after_nav = close_after_nav.clone();
-            let empty = state.items.is_empty();
+        .child(
             view()
-                .w_full()
+                .flex_row()
                 .gap(px(tokens::space::SM))
-                .children(state.items.into_iter().enumerate().map(move |(i, item)| {
-                    let uid = item.person.id;
-                    let post_link = item.post;
-                    let open_user = open_target.clone();
-                    let close_user = close_after_nav.clone();
-                    let open_post = open_target.clone();
-                    let close_post = close_after_nav.clone();
-                    view()
-                        .test_id(&format!("reaction-item-{i}"))
-                        .w_full()
-                        .p(px(10.))
-                        .gap(px(6.))
-                        .rounded(px(8.))
-                        .bg(tokens::SURFACE)
-                        .border_1()
-                        .border_color(tokens::BORDER)
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(
-                                    UserCard::new(34., 14., 12.)
-                                        .identity(
-                                            UserCard::avatar(item.person.avatar, 34.),
-                                            item.person.name.clone(),
-                                            (!item.action.is_empty())
-                                                .then(|| text(item.action.clone())),
-                                            None,
-                                            None::<View>,
-                                        )
-                                        .flex_1()
-                                        .on_press(move || {
-                                            close_user();
-                                            open_user(Target::Creator(uid.into()));
-                                        }),
-                                )
-                                .child(post_link.map(move |post_id| {
-                                    view()
-                                        .test_id(&format!("reaction-post-{i}"))
-                                        .role(AccessibilityRole::Button)
-                                        .label("查看转发")
-                                        .px(px(8.))
-                                        .py(px(4.))
-                                        .rounded(px(6.))
-                                        .bg(tokens::SELECTION)
-                                        .on_press(move || {
-                                            close_post();
-                                            open_post(Target::Reading(ArticleSource::post(
-                                                post_id,
-                                            )));
-                                        })
-                                        .child(
-                                            text("查看转发")
-                                                .text_size(px(12.))
-                                                .text_color(tokens::ACCENT),
-                                        )
-                                })),
-                        )
-                        .child(item.text.map(|body| {
-                            text(body)
-                                .text_size(px(13.))
-                                .text_color(tokens::INK)
-                                .number_of_lines(4)
-                        }))
-                }))
-                .child(state.error.clone().map(|message| {
-                    view()
-                        .gap(px(8.))
-                        .py(px(10.))
-                        .items_center()
-                        .child(text(message).text_size(px(13.)).text_color(tokens::MUTED))
-                        .child(
-                            button(
-                                ctx,
-                                None,
-                                "重试",
-                                ButtonVariant::Outlined,
-                                || false,
-                                || false,
-                                || true,
-                                move || load(kind, false),
-                            )
-                            .test_id("reactions-retry"),
-                        )
-                }))
-                .child(state.loading.then(|| {
-                    text("正在加载…")
-                        .text_size(px(13.))
-                        .text_color(tokens::MUTED)
-                        .py(px(10.))
-                        .text_center()
-                }))
-                .child(
-                    (state.loaded && !state.loading && state.error.is_none() && empty).then(|| {
-                        text("暂无记录")
-                            .text_size(px(13.))
-                            .text_color(tokens::MUTED)
-                            .py(px(16.))
-                            .text_center()
-                    }),
-                )
-                .child((!state.loading && state.next.is_some()).then(|| {
-                    button(
+                .children(KINDS.map(move |kind| {
+                    let test_id = match kind {
+                        ReactionKind::Likes => "reactions-tab-likes",
+                        ReactionKind::Reposts => "reactions-tab-reposts",
+                    };
+                    pill_button(
                         ctx,
                         None,
-                        "继续加载",
-                        ButtonVariant::Outlined,
+                        kind.label(),
                         || false,
-                        || false,
-                        || true,
-                        move || load(kind, true),
+                        move || active.get() == kind,
+                        move || {
+                            shell.note_touch_input();
+                            select_kind(kind);
+                        },
                     )
-                    .test_id("reactions-load-more")
-                }))
-        })));
+                    .test_id(test_id)
+                })),
+        )
+        .child(
+            crate::kit::tabs::swipe_tabs(shell, move |swipe| {
+                if let Some(index) = swipe.index(&KINDS, active.get_untracked()) {
+                    select_kind(KINDS[index]);
+                }
+            })
+            .map(crate::kit::transition::changes(
+                ctx,
+                move || usize::from(active.get() == ReactionKind::Reposts),
+                crate::kit::transition::ordered,
+            ))
+            .test_id("reactions-content")
+            .flex_1()
+            .min_h_0()
+            .child(scroll().flex_1().min_h_0().child(dynamic(move || {
+                let kind = active.get();
+                let state = match kind {
+                    ReactionKind::Likes => likes.get(),
+                    ReactionKind::Reposts => reposts.get(),
+                };
+                let open_target = open_target.clone();
+                let close_after_nav = close_after_nav.clone();
+                let empty = state.items.is_empty();
+                view()
+                    .w_full()
+                    .gap(px(tokens::space::SM))
+                    .children(state.items.into_iter().enumerate().map(move |(i, item)| {
+                        let uid = item.person.id;
+                        let post_link = item.post;
+                        let open_user = open_target.clone();
+                        let close_user = close_after_nav.clone();
+                        let open_post = open_target.clone();
+                        let close_post = close_after_nav.clone();
+                        view()
+                            .test_id(&format!("reaction-item-{i}"))
+                            .w_full()
+                            .p(px(10.))
+                            .gap(px(6.))
+                            .rounded(px(8.))
+                            .bg(tokens::SURFACE)
+                            .border_1()
+                            .border_color(tokens::BORDER)
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        UserCard::new(34., 14., 12.)
+                                            .identity(
+                                                UserCard::avatar(item.person.avatar, 34.),
+                                                item.person.name.clone(),
+                                                (!item.action.is_empty())
+                                                    .then(|| text(item.action.clone())),
+                                                None,
+                                                None::<View>,
+                                            )
+                                            .flex_1()
+                                            .on_press(move || {
+                                                close_user();
+                                                open_user(Target::Creator(uid.into()));
+                                            }),
+                                    )
+                                    .child(post_link.map(move |post_id| {
+                                        view()
+                                            .test_id(&format!("reaction-post-{i}"))
+                                            .role(AccessibilityRole::Button)
+                                            .label("查看转发")
+                                            .px(px(8.))
+                                            .py(px(4.))
+                                            .rounded(px(6.))
+                                            .bg(tokens::SELECTION)
+                                            .on_press(move || {
+                                                close_post();
+                                                open_post(Target::Reading(ArticleSource::post(
+                                                    post_id,
+                                                )));
+                                            })
+                                            .child(
+                                                text("查看转发")
+                                                    .text_size(px(12.))
+                                                    .text_color(tokens::ACCENT),
+                                            )
+                                    })),
+                            )
+                            .child(item.text.map(|body| {
+                                text(body)
+                                    .text_size(px(13.))
+                                    .text_color(tokens::INK)
+                                    .number_of_lines(4)
+                            }))
+                    }))
+                    .child(state.error.clone().map(|message| {
+                        view()
+                            .gap(px(8.))
+                            .py(px(10.))
+                            .items_center()
+                            .child(text(message).text_size(px(13.)).text_color(tokens::MUTED))
+                            .child(
+                                button(
+                                    ctx,
+                                    None,
+                                    "重试",
+                                    ButtonVariant::Outlined,
+                                    || false,
+                                    || false,
+                                    || true,
+                                    move || load(kind, false),
+                                )
+                                .test_id("reactions-retry"),
+                            )
+                    }))
+                    .child(state.loading.then(|| {
+                        text("正在加载…")
+                            .text_size(px(13.))
+                            .text_color(tokens::MUTED)
+                            .py(px(10.))
+                            .text_center()
+                    }))
+                    .child(
+                        (state.loaded && !state.loading && state.error.is_none() && empty).then(
+                            || {
+                                text("暂无记录")
+                                    .text_size(px(13.))
+                                    .text_color(tokens::MUTED)
+                                    .py(px(16.))
+                                    .text_center()
+                            },
+                        ),
+                    )
+                    .child((!state.loading && state.next.is_some()).then(|| {
+                        button(
+                            ctx,
+                            None,
+                            "继续加载",
+                            ButtonVariant::Outlined,
+                            || false,
+                            || false,
+                            || true,
+                            move || load(kind, true),
+                        )
+                        .test_id("reactions-load-more")
+                    }))
+            }))),
+        );
 
     adaptive_sheet(
         ctx,
@@ -735,7 +759,7 @@ fn vote_modal(
         close();
         true
     });
-    on_host_event("giligili.key", move |event| {
+    crate::host::on_event(crate::host::KEY, move |event| {
         if event.as_str() == Some("back") {
             close();
         }
@@ -972,7 +996,7 @@ fn repost_modal(
         close();
         true
     });
-    on_host_event("giligili.key", move |event| {
+    crate::host::on_event(crate::host::KEY, move |event| {
         if event.as_str() == Some("back") {
             close();
         }
@@ -1182,7 +1206,7 @@ fn compose_modal(
         close();
         true
     });
-    on_host_event("giligili.key", move |event| {
+    crate::host::on_event(crate::host::KEY, move |event| {
         if event.as_str() == Some("back") {
             close();
         }
@@ -1582,7 +1606,7 @@ fn compose_modal(
                             }
                             Some(view().flex_row().flex_wrap().gap(px(8.)).children(
                                 list.into_iter().enumerate().map(|(i, pic)| {
-                                    let thumb = mobile_client::rich::thumbnail(&pic.url, 160)
+                                    let thumb = nsh_client::rich::thumbnail(&pic.url, 160)
                                         .unwrap_or(pic.url);
                                     view()
                                         .test_id(&format!("compose-picture-{i}"))
@@ -1753,7 +1777,7 @@ fn report_modal(
         close();
         true
     });
-    on_host_event("giligili.key", move |event| {
+    crate::host::on_event(crate::host::KEY, move |event| {
         if event.as_str() == Some("back") {
             close();
         }
@@ -1964,7 +1988,7 @@ fn delete_confirm_modal(shell: Shell, id: DynamicId, cb: DynamicCallbacks) -> Vi
         });
     };
 
-    on_host_event("giligili.key", move |event| {
+    crate::host::on_event(crate::host::KEY, move |event| {
         if let Some(key) = event.as_str() {
             confirmation_key(key, focus, choose);
         }
@@ -2161,7 +2185,7 @@ mod tests {
     #[test]
     fn headless_modals_validate_compose_edit_report_repost_delete_and_reactions()
     -> Result<(), String> {
-        let private = tempfile::tempdir().map_err(|_| "tempdir")?;
+        let private = crate::fixture_root();
         let root = windowed_root::<ModalHarness>()
             .app_id("io.github.giligili.social.modals.test")
             .capabilities_json(
@@ -2173,17 +2197,17 @@ mod tests {
             width: px(840.),
             height: px(640.),
         };
-        let dir = private.path();
-        cfg.support_dir = Some(dir.join("runtime"));
-        cfg.data_dir = Some(dir.join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         cfg.host.send(
             "giligili.environment",
             json!({
                 "tv": false,
                 "smallest_width_dp": 840,
                 "secure_storage": true,
-                "files": crate::fixture_storage().join("files"),
-                "cache": crate::fixture_storage().join("cache")
+                "offline_replay": true,
+                "files": private.files(),
+                "cache": private.cache()
             }),
         )?;
         cfg.host

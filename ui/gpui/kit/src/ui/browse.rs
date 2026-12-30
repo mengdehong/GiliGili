@@ -73,7 +73,12 @@ fn scroll_control(id: &'static str, icon: IconName) -> Button {
         .large()
         .rounded_full()
         .h(rem(32.))
-        .child(Icon::new(icon).size(rem(18.)))
+        .map(|button| match icon {
+            IconName::ArrowUp => {
+                super::icons::motion::sized(button, &ui_core::motion::glyph::BACK_TOP, 18., false)
+            }
+            _ => button.child(Icon::new(icon).size(rem(18.))),
+        })
 }
 
 pub fn scroll_actions(
@@ -92,7 +97,7 @@ pub fn scroll_actions(
         .rounded_full()
         .border_1()
         .border_color(palette.panel_border())
-        .bg(palette.popover_fill())
+        .bg(rgb(palette.popover))
         .shadow_md()
         .block_mouse_except_scroll()
         .when_some(leading, |capsule, button| {

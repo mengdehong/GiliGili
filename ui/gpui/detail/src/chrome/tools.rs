@@ -628,7 +628,6 @@ impl DetailView {
         let button = |id, label| ui_kit::ui::button(id, label, false);
         let group = || div().flex().flex_col().gap(px(1.));
         let has_video = !self.media.audio_only;
-        let can_list = has_video && self.playback_kind().supports_online_danmaku();
         div()
             .flex()
             .flex_col()
@@ -651,7 +650,8 @@ impl DetailView {
                         )
                     }))
                     .when(
-                        can_list && (fullscreen || (theater_available && self.layout.is_theater())),
+                        (fullscreen || (theater_available && self.layout.is_theater()))
+                            && self.online_danmaku_list_available(),
                         |group| group.child(row(self.danmaku_list_button(cx), "danmaku-on", None)),
                     )
                     .children(

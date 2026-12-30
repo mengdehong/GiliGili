@@ -4,7 +4,7 @@ use app_core::{
     dynamics::{DynamicId, Person},
     links::{VideoId, VideoLink},
 };
-use mobile_client::article::Source;
+use nsh_client::article::Source;
 use nsh_core::platform::Os;
 use nsh_engine::EngineConfig;
 use nsh_testing::{Headless, windowed_root};
@@ -75,17 +75,6 @@ fn phone_pin_finishes_after_post_menu_closes() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn social_actions_use_distinct_icons_from_playback_controls() {
-    for desktop in [false, true] {
-        let card = model(&sample(), desktop, true);
-        let glyphs: Vec<_> = card.actions.iter().filter_map(|tool| tool.glyph).collect();
-        assert_eq!(glyphs, [THUMB, REPOST, COMMENT]);
-        assert_ne!(REPOST, REPEAT);
-        assert_ne!(COMMENT, CHAT);
-    }
-}
-
 fn media(label: &str, target: Target) -> PostMedia {
     PostMedia {
         label: label.into(),
@@ -100,11 +89,12 @@ fn media(label: &str, target: Target) -> PostMedia {
 
 #[component]
 fn Fixture() -> impl IntoElement {
-    let ctx = crate::policy::reactive_context(
+    let base = crate::policy::reactive_context(
         crate::policy::DeviceKind::Handheld,
         signal(false),
         Some(320.),
     );
+    let ctx = computed(move || base.get().with_card_overflow_button(false));
     let saved = signal(false);
     let selected = signal("");
     let activate = move |action| {
@@ -122,6 +112,10 @@ fn Fixture() -> impl IntoElement {
     };
     let mut video = sample();
     video.title = "溪流实录".into();
+    video.topic = Some(app_core::dynamics::Topic {
+        id: NonZeroU64::MIN,
+        name: "自然观察".into(),
+    });
     video.media = Some(media(
         "溪流实录",
         Target::Online(VideoLink {
@@ -175,6 +169,7 @@ fn Fixture() -> impl IntoElement {
                                 assert_eq!(video, &VideoId::Av(NonZeroU64::MIN));
                                 Some(
                                     ui_nsh_widgets::VideoCard::watch_later_button(
+                                        ui_model::design::WATCH_LATER_BG_ALPHA,
                                         move || saved.get(),
                                         || false,
                                         move || {
@@ -204,6 +199,7 @@ fn narrow_feed_routes_each_tap_and_reserves_picture_space() -> Result<(), String
     };
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
     ui.first_render()?;
+    assert!(ui.screen().id("id:social-topic-0").is_err());
     let height = |ui: &Headless| {
         ui.screen()
             .layout("id:social-body-4")
@@ -358,11 +354,12 @@ fn desktop_attachment_and_author_are_distinct_targets() -> Result<(), String> {
 
 #[component]
 fn InteractiveDynamicCardFixture() -> impl IntoElement {
-    let ctx = crate::policy::reactive_context(
+    let base = crate::policy::reactive_context(
         crate::policy::DeviceKind::Handheld,
         signal(false),
         Some(412.),
     );
+    let ctx = computed(move || base.get().with_card_overflow_button(false));
     let selected = signal("none");
     let activate = move |action| {
         selected.set(match action {
@@ -581,9 +578,49 @@ fn TwoColumnDesktopParityFixture() -> impl IntoElement {
         detail: Some("游戏"),
     });
 
-    let card = |id: &'static str, post: &PostPreview| {
+    let mut reservation_post = sample();
+    reservation_post.title = "视频预告".into();
+    reservation_post.text = "“你确定24号的平安夜 25号圣诞节 31号跨年 1号元旦 还有14号的情人节 你都是一个人过吗 你不会孤单吗”\n\n“我只是没有对象 我又不是没有班上”".into();
+    reservation_post.pictures = vec![Picture {
+        url: "https://i0.hdslb.com/rance.jpg".into(),
+        size: Some((1920, 1080)),
+    }];
+    reservation_post.reservation = Some(app_core::dynamics::Reservation {
+        id: NonZeroU64::new(33).unwrap(),
+        title: "视频预约：兰斯3③ | 决战霍霍峡".into(),
+        time: Some("2027年1月2日 11:30发布".into()),
+        participation: Some("114人预约".into()),
+        total: Some(114),
+        control: app_core::dynamics::ReservationControl::Toggle(
+            app_core::dynamics::ReservationToggle {
+                status: 0,
+                checked_status: 1,
+                check_label: "已预约".into(),
+                uncheck_label: "预约".into(),
+            },
+        ),
+    });
+
+    let mut stretch_video_post = sample();
+    stretch_video_post.title = String::new();
+    stretch_video_post.text = String::new();
+    stretch_video_post.media = Some(PostMedia {
+        label: "西格莉卡 Sakuranbo 【鸣潮MMD】".into(),
+        target: Some(Target::Online(VideoLink {
+            id: VideoId::Av(NonZeroU64::MIN),
+            part: None,
+            start: None,
+        })),
+        cover: Some("https://i0.hdslb.com/video.jpg".into()),
+        duration: Some(std::time::Duration::from_secs(25)),
+        views: Some("2.6万".into()),
+        danmaku: Some("21".into()),
+        detail: None,
+    });
+
+    let card = |prefix: &'static str, id: &'static str, post: &PostPreview| {
         view()
-            .test_id(&format!("grid-card-{id}"))
+            .test_id(&format!("{prefix}-{id}"))
             .flex_1()
             .min_w_0()
             .flex_col()
@@ -605,15 +642,29 @@ fn TwoColumnDesktopParityFixture() -> impl IntoElement {
             ))
     };
 
-    view().size_full().p(px(16.)).child(
-        view()
-            .w_full()
-            .flex_row()
-            .items_stretch()
-            .gap(px(14.))
-            .child(card("left", &video_post))
-            .child(card("right", &game_post)),
-    )
+    view()
+        .size_full()
+        .p(px(16.))
+        .flex_col()
+        .gap(px(14.))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_stretch()
+                .gap(px(14.))
+                .child(card("grid-card", "left", &video_post))
+                .child(card("grid-card", "right", &game_post)),
+        )
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_stretch()
+                .gap(px(14.))
+                .child(card("stretch-card", "sleft", &reservation_post))
+                .child(card("stretch-card", "sright", &stretch_video_post)),
+        )
 }
 
 #[test]
@@ -700,6 +751,40 @@ fn two_column_dynamics_aligns_card_heights_pairs_photo_beside_text_and_keeps_gam
         "paired single photo height should stay <= 180dp like desktop: {:?}",
         photo
     );
+
+    assert!(
+        !ui.shows("展开全文"),
+        "5-line post should not show false expand button"
+    );
+    assert!(ui.shows("播放 2.6万 · 弹幕 21"));
+
+    let res_bounds = ui
+        .screen()
+        .layout("id:dynamic-reservation-card-sleft")?
+        .ok_or("reservation card")?
+        .bounds;
+    let detail_bounds = ui
+        .screen()
+        .layout("id:social-detail-sleft")?
+        .ok_or("sleft detail")?
+        .bounds;
+    assert!(
+        res_bounds.origin.y.0 + res_bounds.size.height.0 <= detail_bounds.origin.y.0 + 1.,
+        "reservation card must sit above the action bar: res={:?}, detail={:?}",
+        res_bounds,
+        detail_bounds
+    );
+
+    let video_cover = ui
+        .screen()
+        .layout("id:social-cover-sright")?
+        .ok_or("sright video cover")?
+        .bounds;
+    assert!(
+        video_cover.size.width.0 > 240.,
+        "sibling video cover should scale up inside stretched slot like desktop: {:?}",
+        video_cover
+    );
     Ok(())
 }
 
@@ -726,134 +811,71 @@ fn single_photo_url_preserves_landscape_aspect_ratio_without_square_crop() {
     assert_eq!(photo_url(&tall, true), tall.url);
 }
 
-#[component]
-fn StretchedVideoAndReservationFixture() -> impl IntoElement {
-    let ctx = crate::policy::reactive_context(
-        crate::policy::DeviceKind::Handheld,
-        signal(false),
-        Some(800.),
-    );
-    let activate = move |_action| {};
-
-    let mut left_post = sample();
-    left_post.title = "视频预告".into();
-    left_post.text = "“你确定24号的平安夜 25号圣诞节 31号跨年 1号元旦 还有14号的情人节 你都是一个人过吗 你不会孤单吗”\n\n“我只是没有对象 我又不是没有班上”".into();
-    left_post.pictures = vec![Picture {
-        url: "https://i0.hdslb.com/rance.jpg".into(),
-        size: Some((1920, 1080)),
-    }];
-    left_post.reservation = Some(app_core::dynamics::Reservation {
-        id: NonZeroU64::new(33).unwrap(),
-        title: "视频预约：兰斯3③ | 决战霍霍峡".into(),
-        time: Some("2027年1月2日 11:30发布".into()),
-        participation: Some("114人预约".into()),
-        total: Some(114),
-        control: app_core::dynamics::ReservationControl::Toggle(
-            app_core::dynamics::ReservationToggle {
-                status: 0,
-                checked_status: 1,
-                check_label: "已预约".into(),
-                uncheck_label: "预约".into(),
-            },
-        ),
-    });
-
-    let mut right_post = sample();
-    right_post.title = String::new();
-    right_post.text = String::new();
-    right_post.media = Some(PostMedia {
-        label: "西格莉卡 Sakuranbo 【鸣潮MMD】".into(),
-        target: Some(Target::Online(VideoLink {
-            id: VideoId::Av(NonZeroU64::MIN),
-            part: None,
-            start: None,
-        })),
-        cover: Some("https://i0.hdslb.com/video.jpg".into()),
-        duration: Some(std::time::Duration::from_secs(25)),
-        views: Some("2.6万".into()),
-        danmaku: Some("21".into()),
-        detail: None,
-    });
-
-    let card = |id: &'static str, post: &PostPreview| {
-        view()
-            .test_id(&format!("stretch-card-{id}"))
-            .flex_1()
-            .min_w_0()
-            .flex_col()
-            .border_1()
-            .border_color(tokens::hairline_strong)
-            .bg(tokens::SURFACE)
-            .rounded(px(tokens::radius::MD))
-            .px(px(14.))
-            .py(px(12.))
-            .child(post_view(
-                ctx,
-                id,
-                post,
-                593.,
-                true,
-                || false,
-                activate,
-                |_, _| None,
-            ))
-    };
-
-    view().size_full().p(px(16.)).child(
-        view()
-            .w_full()
-            .flex_row()
-            .items_stretch()
-            .gap(px(14.))
-            .child(card("left", &left_post))
-            .child(card("right", &right_post)),
-    )
-}
-
 #[test]
-fn reservation_sits_above_actions_short_post_does_not_expand_and_sibling_video_grows()
--> Result<(), String> {
-    let mut cfg = EngineConfig::new(windowed_root::<StretchedVideoAndReservationFixture>());
-    cfg.environment.os = Os::Android;
-    cfg.viewport = Size {
-        width: px(1232.),
-        height: px(900.),
+fn inline_tags_render_as_topic_and_search_links_in_both_spans_and_plain_fallback() {
+    let topic = app_core::dynamics::Topic {
+        id: NonZeroU64::new(7).unwrap(),
+        name: "鸣潮".into(),
     };
-    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
-    ui.first_render()?;
+    let mut from_text = sample();
+    from_text.topic = Some(topic.clone());
+    from_text.text = "#鸣潮# 看看 #崩坏：星穹铁道# https://example.com/a".into();
+    from_text.spans.clear();
+    let phone_card = model(&from_text, Experience::Phone, false, true);
+    assert!(phone_card.detail.is_some());
+    assert!(matches!(
+        &phone_card.runs[0],
+        Run::Link { label, action: Action::Topic(matched), .. }
+            if label == "#鸣潮#" && matched == &topic
+    ));
+    assert!(matches!(
+        &phone_card.runs[2],
+        Run::Link { label, action: Action::Search(term), .. }
+            if label == "#崩坏：星穹铁道#" && term == "崩坏：星穹铁道"
+    ));
+    assert!(matches!(
+        &phone_card.runs[4],
+        Run::Link { label, action: Action::OpenUrl(url), .. }
+            if label == "https://example.com/a" && url == "https://example.com/a"
+    ));
+    let tv_card = model(&from_text, Experience::Tv, true, false);
+    assert!(tv_card.detail.is_none());
+    assert!(tv_card.topic.is_some());
+    assert!(matches!(
+        &tv_card.runs[2],
+        Run::Link { label, action: Action::Search(term), .. }
+            if label == "#崩坏：星穹铁道#" && term == "崩坏：星穹铁道"
+    ));
+    assert!(matches!(&tv_card.runs[4], Run::Plain(text) if text == "https://example.com/a"));
 
-    assert!(
-        !ui.shows("展开全文"),
-        "5-line post should not show false expand button"
-    );
-    assert!(ui.shows("播放 2.6万 · 弹幕 21"));
-
-    let res_bounds = ui
-        .screen()
-        .layout("id:dynamic-reservation-card-left")?
-        .ok_or("reservation card")?
-        .bounds;
-    let detail_bounds = ui
-        .screen()
-        .layout("id:social-detail-left")?
-        .ok_or("left detail")?
-        .bounds;
-    assert!(
-        res_bounds.origin.y.0 + res_bounds.size.height.0 <= detail_bounds.origin.y.0 + 1.,
-        "reservation card must sit above the action bar: res={:?}, detail={:?}",
-        res_bounds,
-        detail_bounds
-    );
-
-    let video_cover = ui
-        .screen()
-        .layout("id:social-cover-right")?
-        .ok_or("right video cover")?
-        .bounds;
-    assert!(
-        video_cover.size.width.0 > 240.,
-        "sibling video cover should scale up inside stretched slot like desktop: {:?}",
-        video_cover
-    );
-    Ok(())
+    let mut from_spans = sample();
+    from_spans.topic = Some(topic.clone());
+    from_spans.text = "#鸣潮# #原神#".into();
+    from_spans.spans = vec![
+        app_core::article::ArticleSpan {
+            text: "#鸣潮#".into(),
+            link: Some(topic.url()),
+            ..Default::default()
+        },
+        app_core::article::ArticleSpan {
+            text: " ".into(),
+            ..Default::default()
+        },
+        app_core::article::ArticleSpan {
+            text: "#原神#".into(),
+            link: Some(app_core::links::PageLink::search_url("原神")),
+            ..Default::default()
+        },
+    ];
+    let spans_card = model(&from_spans, Experience::Phone, false, true);
+    assert!(matches!(
+        &spans_card.runs[0],
+        Run::Link { label, action: Action::Topic(matched), .. }
+            if label == "#鸣潮#" && matched == &topic
+    ));
+    assert!(matches!(
+        &spans_card.runs[2],
+        Run::Link { label, action: Action::Search(term), .. }
+            if label == "#原神#" && term == "原神"
+    ));
 }

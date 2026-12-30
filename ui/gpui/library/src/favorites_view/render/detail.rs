@@ -19,6 +19,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
+    rgb,
 };
 use ui_core::services::CurrentSettings;
 use ui_kit::{
@@ -458,7 +459,7 @@ impl FavoritesView {
                         FavoritesEvent::Open(target.clone())
                     }
                 });
-                let cover = if item.target.is_some() {
+                let mut cover = if item.target.is_some() {
                     thumbnail(
                         ui::cover(item.cover.as_ref(), ObjectFit::Cover),
                         item.duration,
@@ -466,12 +467,7 @@ impl FavoritesView {
                         view.palette,
                     )
                 } else {
-                    thumbnail(
-                        div().size_full().bg(view.palette.surface_fill()),
-                        None,
-                        None,
-                        view.palette,
-                    )
+                    thumbnail(div().size_full().bg(rgb(view.palette.surface)), None, None, view.palette)
                 };
                 let mut row = grid.row(("favorite-resource", index));
                 if !selecting && view.panel.is_none() {
@@ -479,19 +475,21 @@ impl FavoritesView {
                         .video_menu(&item.title, item.cover.as_deref(), &event, creator, cx)
                         .map(|video| video.metrics(item.duration, item.views, None));
                     let remove = view.resource_removal(item, cx);
-                    if video.is_some() || remove.is_some() {
+                    let quick;
+                    (cover, quick) = crate::watch_later(view.layout, cover, video.as_ref(), cx);
+                    if quick.is_some() || remove.is_some() {
                         row = row.actions(Some(
                             RowActions::default()
-                                .children(video.as_ref().map(|video| video.later(cx).button()))
-                                .children(remove.as_ref().map(CardRemoval::button)),
+                                .children(quick)
+                                .children(remove.as_ref().map(|remove| remove.button(view.layout))),
                         ));
                     }
                     row = row.menu(CardMenu::managed(video, item.target.as_ref(), remove));
                 }
                 let plays = item.views.map(|views| format!("{}播放", ui::abbreviated_count(views)));
-                let (row, link) = if grid_mode {
+                let link = if grid_mode {
                     let subtitle = grid_subtitle(&item.subtitle, plays.as_deref());
-                    let link = row.content(&item.title, &subtitle, Some(cover)).when_some(
+                    row.content(&item.title, &subtitle, Some(cover)).when_some(
                         item.added_at,
                         |link, date| {
                             let date =
@@ -500,18 +498,14 @@ impl FavoritesView {
                                 Tooltip::new(date.clone()).build(window, cx)
                             })
                         },
-                    );
-                    (row, link)
-                } else {
-                    let link = row.content(&item.title, &item.subtitle, Some(cover));
-                    (
-                        row.metadata(
-                            [item.added_at.map(|time| relative_date(time, now)), plays]
-                                .into_iter()
-                                .flatten(),
-                        ),
-                        link,
                     )
+                } else {
+                    row = row.metadata(
+                        [item.added_at.map(|time| relative_date(time, now)), plays]
+                            .into_iter()
+                            .flatten(),
+                    );
+                    row.content(&item.title, &item.subtitle, Some(cover))
                 };
                 let link = view.card_link(link, &item.title, event, cx);
                 let selection = item.id.filter(|_| selecting && view.can_select_resources()).map(|id| {

@@ -7,6 +7,8 @@ import android.os.Bundle;
 final class WindowRotationTest {
     private static final class FakeHost implements WindowRotation.Host {
         boolean rotatable = true;
+        boolean detectsOrientation = true;
+        boolean watchingPortrait;
         final Configuration config = new Configuration();
         boolean multiWindow;
         boolean pip;
@@ -24,6 +26,8 @@ final class WindowRotationTest {
         @Override public boolean inPip() { return pip; }
         @Override public int requestedOrientation() { return requested; }
         @Override public void setRequestedOrientation(int orientation) { requested = orientation; }
+        @Override public boolean canDetectOrientation() { return detectsOrientation; }
+        @Override public void setPortraitWatcherEnabled(boolean enabled) { watchingPortrait = enabled; }
     }
 
     static void run() {
@@ -105,5 +109,53 @@ final class WindowRotationTest {
         if (!restored.request("release")) throw new AssertionError("release succeeds in multiwindow");
         if (restored.isLocked()) throw new AssertionError("release clears lock");
         if (tablet.requested != ActivityInfo.SCREEN_ORIENTATION_FULL_USER) throw new AssertionError("release restores previous");
+
+        if (!WindowRotation.isAllowedOutsideFullscreen("return_portrait")) throw new AssertionError("return_portrait allowed outside fullscreen");
+        if (!WindowRotation.isUprightPortraitDegrees(0)) throw new AssertionError("0 deg upright");
+        if (!WindowRotation.isUprightPortraitDegrees(350)) throw new AssertionError("350 deg upright");
+        if (WindowRotation.isUprightPortraitDegrees(90)) throw new AssertionError("90 deg not upright");
+        if (WindowRotation.isUprightPortraitDegrees(-1)) throw new AssertionError("unknown not upright");
+
+        FakeHost phone = new FakeHost(390, Configuration.ORIENTATION_LANDSCAPE);
+        phone.requested = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        WindowRotation phoneRot = new WindowRotation(phone, null);
+        if (!phoneRot.request("return_portrait")) throw new AssertionError("return_portrait from landscape");
+        if (!phoneRot.isReturningToPortrait()) throw new AssertionError("returningToPortrait flag");
+        if (phone.requested != ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT) throw new AssertionError("user portrait requested");
+        if (!phone.watchingPortrait) throw new AssertionError("portrait watcher enabled");
+
+        phoneRot.onFullscreenChanged(false);
+        if (!phoneRot.isReturningToPortrait()) throw new AssertionError("fullscreen false preserves portrait hold");
+        if (phone.requested != ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT) throw new AssertionError("portrait hold preserved");
+
+        phone.config.orientation = Configuration.ORIENTATION_PORTRAIT;
+        phoneRot.onPhysicalOrientationChanged(90);
+        if (!phoneRot.isReturningToPortrait()) throw new AssertionError("stays portrait while physically landscape");
+        if (phone.requested != ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT) throw new AssertionError("still user portrait");
+
+        phoneRot.setActive(false);
+        if (phone.watchingPortrait) throw new AssertionError("watcher pauses in background");
+        phoneRot.setActive(true);
+        if (!phone.watchingPortrait) throw new AssertionError("watcher resumes in foreground");
+
+        phoneRot.onPhysicalOrientationChanged(10);
+        if (phoneRot.isReturningToPortrait()) throw new AssertionError("upright releases portrait hold");
+        if (phone.watchingPortrait) throw new AssertionError("watcher disabled after release");
+        if (phone.requested != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) throw new AssertionError("previous restored after upright");
+
+        phone.config.orientation = Configuration.ORIENTATION_LANDSCAPE;
+        if (!phoneRot.request("return_portrait")) throw new AssertionError("second return_portrait");
+        phoneRot.onPhysicalOrientationChanged(355);
+        if (!phoneRot.isReturningToPortrait()) throw new AssertionError("waits for portrait configuration before releasing");
+        phone.config.orientation = Configuration.ORIENTATION_PORTRAIT;
+        phoneRot.onConfigurationChanged();
+        if (phoneRot.isReturningToPortrait()) throw new AssertionError("configuration change releases when already upright");
+        if (phone.requested != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) throw new AssertionError("restored on config change");
+
+        phone.config.orientation = Configuration.ORIENTATION_LANDSCAPE;
+        phone.detectsOrientation = false;
+        if (!phoneRot.request("return_portrait")) throw new AssertionError("return_portrait without sensor falls back to release");
+        if (phoneRot.isReturningToPortrait()) throw new AssertionError("no hold without orientation sensor");
+        if (phone.watchingPortrait) throw new AssertionError("no watcher without sensor");
     }
 }

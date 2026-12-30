@@ -442,3 +442,212 @@ fn binary_limit_does_not_mask_json_errors() -> Result<(), http::Error> {
     assert!(matches!(danmaku_bytes(json.into(), &bytes), Err(RequestError::SignIn(_))));
     Ok(())
 }
+
+mod property_tests {
+    use super::*;
+    use crate::bilibili::danmaku::{
+        MAX_RGB, WireExpression, WireExpressions, WireIndex, WireIndexConfig, WirePeriod,
+    };
+    use app_core::danmaku::Picture;
+    use proptest::prelude::*;
+
+    fn wire_danmaku_strategy() -> impl Strategy<Value = WireDanmaku> {
+        let animation = prop_oneof![
+            Just(String::new()),
+            Just(r#"{"id":20004,"resource":"//i0.hdslb.com/a.png"}"#.to_owned()),
+            Just(r#"{"id":20005,"resource":"https://i0.hdslb.com:8443/a.png"}"#.to_owned()),
+            Just(r#"{"id":20006,"resource":"https://evil.example/a.png"}"#.to_owned()),
+            ".{0,40}",
+        ];
+        (
+            any::<i64>(),
+            -10i32..=1_000_000i32,
+            -2i32..=12i32,
+            -2i32..=64i32,
+            prop::option::of(0u32..=0x200_0000u32),
+            "[0-9a-fA-Fz]{0,10}",
+            ".{0,48}",
+            animation,
+            prop_oneof![Just(0i32), Just(60001i32), Just(1i32)],
+        )
+            .prop_map(
+                |(id, progress, mode, font_size, color, user_hash, text, animation, colorful)| {
+                    WireDanmaku {
+                        id,
+                        progress,
+                        mode,
+                        font_size,
+                        color,
+                        user_hash,
+                        text,
+                        weight: 0,
+                        id_str: String::new(),
+                        likes: 0,
+                        animation,
+                        colorful,
+                    }
+                },
+            )
+    }
+
+    fn json_scalar_strategy() -> impl Strategy<Value = serde_json::Value> {
+        prop_oneof![
+            Just(serde_json::Value::Null),
+            any::<bool>().prop_map(serde_json::Value::Bool),
+            (-1_000_000i64..=1_000_000i64).prop_map(|n| serde_json::json!(n)),
+            prop_oneof![
+                Just(0.0f64),
+                Just(0.5f64),
+                Just(1.0f64),
+                Just(-1.0f64),
+                Just(1e30f64),
+                Just(1e100f64),
+            ]
+            .prop_map(|n| serde_json::json!(n)),
+            prop_oneof![
+                Just("0-1".to_owned()),
+                Just("1-0".to_owned()),
+                Just("1.5--0.2".to_owned()),
+                Just("true".to_owned()),
+                Just("SimHei".to_owned()),
+                Just("M0,0L10,20L10,20".to_owned()),
+                Just("M0,0L1e100,2".to_owned()),
+                Just("M1".to_owned()),
+                Just("hello\r\nworld".to_owned()),
+                Just("   ".to_owned()),
+                ".{0,24}",
+            ]
+            .prop_map(serde_json::Value::String),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn arbitrary_protobuf_bytes_never_panic_and_enforce_segment_invariants(
+            bytes in prop::collection::vec(any::<u8>(), 0..=512),
+        ) {
+            let valid = validate_segment(&bytes).is_ok();
+            let decoded = decode_segment(&bytes);
+            prop_assert_eq!(decoded.is_ok(), valid);
+            if let Ok(segment) = decoded {
+                for pair in segment.comments.windows(2) {
+                    prop_assert!(pair[0].position <= pair[1].position);
+                }
+                for comment in &segment.comments {
+                    prop_assert!(comment.color <= MAX_RGB);
+                    if let Some(picture) = comment.picture.as_deref() {
+                        let url = match picture {
+                            Picture::Replace(u) | Picture::Prefix(u) | Picture::Suffix(u) => u,
+                        };
+                        prop_assert!(app_core::bili_image_host(url));
+                        prop_assert!(url.port().is_none());
+                    }
+                    if comment.text.trim().is_empty() {
+                        prop_assert!(matches!(comment.picture.as_deref(), Some(Picture::Replace(_))));
+                    }
+                }
+            }
+            if let Ok(index) = decode_index(&bytes) {
+                for expr in &index.expressions {
+                    prop_assert!(!expr.keywords.is_empty());
+                    prop_assert!(!expr.periods.is_empty());
+                    prop_assert!(app_core::bili_image_host(&expr.url));
+                    prop_assert!(expr.url.port().is_none());
+                    for period in &expr.periods {
+                        prop_assert!(period.start() <= period.end());
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn structured_wire_segments_and_indexes_enforce_filter_and_sort_invariants(
+            comments in prop::collection::vec(wire_danmaku_strategy(), 0..=12),
+            state in -1i32..=3i32,
+            segments in -5i64..=100i64,
+            url in prop_oneof![
+                Just("//i0.hdslb.com/a.webp".to_owned()),
+                Just("https://i0.hdslb.com:444/a.webp".to_owned()),
+                Just("https://evil.example/a.webp".to_owned()),
+            ],
+            periods in prop::collection::vec((-2i64..=1000i64, -2i64..=1000i64), 0..=4),
+        ) {
+            let bytes = WireSegment { comments, state }.encode_to_vec();
+            prop_assert!(validate_segment(&bytes).is_ok());
+            let segment = decode_segment(&bytes).unwrap();
+            prop_assert_eq!(segment.closed, state == 1);
+            for pair in segment.comments.windows(2) {
+                prop_assert!(pair[0].position <= pair[1].position);
+            }
+            for comment in &segment.comments {
+                prop_assert!(comment.color <= MAX_RGB);
+                if let Some(picture) = comment.picture.as_deref() {
+                    let u = match picture {
+                        Picture::Replace(u) | Picture::Prefix(u) | Picture::Suffix(u) => u,
+                    };
+                    prop_assert!(app_core::bili_image_host(u));
+                    prop_assert!(u.port().is_none());
+                }
+            }
+
+            let idx_bytes = WireIndex {
+                state,
+                config: Some(WireIndexConfig { segments }),
+                expressions: vec![WireExpressions {
+                    data: vec![WireExpression {
+                        keywords: vec!["k".into(), "  ".into()],
+                        url,
+                        periods: periods
+                            .into_iter()
+                            .map(|(start, end)| WirePeriod { start, end })
+                            .collect(),
+                    }],
+                }],
+            }
+            .encode_to_vec();
+            let index = decode_index(&idx_bytes).unwrap();
+            prop_assert_eq!(index.closed, state == 1);
+            prop_assert_eq!(index.segments, u64::try_from(segments).unwrap_or_default());
+            for expr in &index.expressions {
+                prop_assert!(app_core::bili_image_host(&expr.url));
+                prop_assert!(expr.url.port().is_none());
+            }
+        }
+
+        #[test]
+        fn parse_advanced_produces_finite_bounded_samples_on_adversarial_inputs(
+            raw in prop_oneof![
+                ".*",
+                prop::collection::vec(json_scalar_strategy(), 0..=16)
+                    .prop_map(|arr| serde_json::Value::Array(arr).to_string()),
+            ],
+        ) {
+            if let Some(adv) = parse_advanced(&raw) {
+                prop_assert!(adv.duration.is_finite() && adv.duration > 0.0);
+                prop_assert!(adv.alpha.0.is_finite() && (0.0..=1.0).contains(&adv.alpha.0));
+                prop_assert!(adv.alpha.1.is_finite() && (0.0..=1.0).contains(&adv.alpha.1));
+                prop_assert!(adv.travel.is_finite() && adv.travel >= 0.0);
+                prop_assert!(adv.delay.is_finite() && adv.delay >= 0.0);
+                prop_assert!(adv.rotation.is_finite());
+                prop_assert!(adv.horizontal_scale.is_finite());
+                prop_assert!(!adv.text.trim().is_empty());
+                prop_assert!(
+                    adv.family
+                        .as_deref()
+                        .is_none_or(|f| !f.is_empty() && !f.contains(char::is_control))
+                );
+                for elapsed in [0.0, adv.delay, adv.duration * 0.5, adv.duration] {
+                    let ([x, y], alpha) = adv.sample(elapsed, [800.0, 450.0], [100.0, 24.0]);
+                    prop_assert!(x.is_finite() && y.is_finite());
+                    prop_assert!(alpha.is_finite() && (0.0..=1.0).contains(&alpha));
+                }
+            }
+        }
+    }
+}

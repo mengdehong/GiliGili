@@ -170,6 +170,11 @@ impl SearchPrompt {
         cx.notify();
     }
 
+    #[cfg(feature = "playback-test")]
+    pub fn input_bounds(&self, cx: &App) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+        self.input.read(cx).input_bounds()
+    }
+
     pub fn toolbar_input(
         &self,
         view: &Entity<Self>,
@@ -926,7 +931,7 @@ impl Render for SearchPrompt {
             .child(
                 div()
                     .w_full()
-                    .bg(self.palette.popover_fill())
+                    .bg(rgb(self.palette.popover))
                     .text_color(rgb(self.palette.ink))
                     .rounded_b_lg()
                     .border_x_1()

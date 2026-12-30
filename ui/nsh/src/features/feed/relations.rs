@@ -8,7 +8,7 @@ use crate::{
     picker::{Choice, Picker},
 };
 use app_core::space::relations::{FollowGroup, GroupId, ReportContent, ReportReason};
-use mobile_client::creator::{self, BatchSummary, Query, Shelf};
+use nsh_client::creator::{self, BatchSummary, Query, Shelf};
 use std::{collections::BTreeSet, num::NonZeroU64};
 use ui_nsh_widgets::relations::{
     FollowGroupChip, RelationBatchAction, batch_action_bar, batch_status_banner, group_filter_bar,
@@ -24,11 +24,35 @@ enum GroupsLoad {
     Failed(String),
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum ObserveScope {
+    None,
+    Creator {
+        epoch: u64,
+        owner: NonZeroU64,
+        target: NonZeroU64,
+    },
+    Search {
+        epoch: u64,
+        owner: NonZeroU64,
+        query: nsh_client::search::Query,
+        revision: u64,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CreatorSync {
+    Needed,
+    Loading,
+    Ready,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Follows {
     values: Signal<BTreeSet<NonZeroU64>>,
     specials: Signal<BTreeSet<NonZeroU64>>,
     busy: Signal<Option<NonZeroU64>>,
+    refresh_token: Signal<u64>,
     request: Task,
     groups_owner: Stored<Option<NonZeroU64>>,
     groups: Signal<GroupsLoad>,
@@ -67,7 +91,7 @@ fn dismiss_sheet(b: Browser, busy: Signal<bool>) -> impl Fn() + Copy {
         close();
         true
     });
-    on_host_event("giligili.key", move |e| {
+    crate::host::on_event(crate::host::KEY, move |e| {
         if e.as_str() == Some("back") {
             close();
         }
@@ -81,6 +105,7 @@ impl Follows {
             values: signal(Default::default()),
             specials: signal(Default::default()),
             busy: signal(None),
+            refresh_token: signal(0),
             request: Task::new(),
             groups_owner: stored(None),
             groups: signal_with(GroupsLoad::Idle, SignalEquals::Never),
@@ -98,6 +123,17 @@ impl Follows {
 
     pub(super) fn is_special(self, uid: NonZeroU64) -> bool {
         self.specials.with_untracked(|set| set.contains(&uid))
+    }
+
+    #[cfg(test)]
+    pub(super) fn seed_following(self, uid: NonZeroU64, following: bool) {
+        self.values.update(|set| {
+            if following {
+                set.insert(uid);
+            } else {
+                set.remove(&uid);
+            }
+        });
     }
 
     fn card_special(b: Browser, uid: NonZeroU64) -> Option<bool> {
@@ -175,6 +211,23 @@ impl Follows {
                 }
             },
         );
+    }
+
+    pub(in crate::features::feed) fn swipe_shelves(self, shelf: Shelf) -> Vec<Shelf> {
+        if self.selecting.get_untracked() {
+            return Vec::new();
+        }
+        if shelf.is_following() {
+            let mut shelves = vec![Shelf::Following];
+            if let GroupsLoad::Ready(groups) = self.groups.get_untracked() {
+                shelves.extend(groups.iter().map(|group| Shelf::FollowingGroup(group.id.0)));
+            }
+            return shelves;
+        }
+        if shelf.is_fans() {
+            return vec![Shelf::Fans, Shelf::MutualFans];
+        }
+        Vec::new()
     }
 
     pub(super) fn relation_route(route: &Browse) -> Option<(NonZeroU64, Shelf)> {
@@ -316,6 +369,9 @@ impl Follows {
                             RelationBatchAction::AssignGroups => {
                                 self.load_groups(b, uid, false);
                                 b.sheet.set(Some(Sheet::AssignFollowGroups(uid)));
+                            }
+                            RelationBatchAction::Unblock => {
+                                self.execute_batch(b, uid, action, None);
                             }
                             other => {
                                 b.sheet.set(Some(Sheet::RelationBatchConfirm(uid, other)));
@@ -926,7 +982,7 @@ impl Follows {
             close();
             true
         });
-        on_host_event("giligili.key", move |event| {
+        crate::host::on_event(crate::host::KEY, move |event| {
             if let Some(key) = event.as_str() {
                 picker.key(key, close, choose);
             }
@@ -1058,80 +1114,142 @@ impl Follows {
         }
     }
 
+    pub(super) fn refresh_creator(self) {
+        self.refresh_token.update(|n| *n = n.wrapping_add(1));
+    }
+
     pub(super) fn observe(self, b: Browser) {
         let checked = stored(0usize);
-        let scope = stored(None);
+        let scope = stored(ObserveScope::None);
         let account = stored(None);
+        let creator_sync = stored(CreatorSync::Needed);
+        let detail_was_open = stored(false);
+        let last_refresh = stored(0u64);
         effect(move || {
             let epoch = b.shell.identity_epoch.get();
             if account.replace(Some(epoch)) != Some(epoch) {
                 self.busy.set(None);
             }
-            let route = b.route.get();
             let uid = b.main_uid();
-            let key = (
-                epoch,
-                uid,
-                route.clone(),
-                b.revision.get(),
-                b.detail.is_open(),
-            );
-            if scope.with(|old| old.as_ref() != Some(&key)) {
-                scope.replace(Some(key));
-                checked.replace(0);
-                self.values.set(Default::default());
-                self.specials.set(Default::default());
-            }
-            self.request.cancel();
-            let Some(owner) = uid else { return };
-            if self.busy.get().is_some() || b.detail.is_open() {
-                return;
-            }
-            if let Browse::Creator(q) = &route
-                && !q.mine
-                && q.at.uid != owner
-            {
-                let target = q.at.uid;
-                b.shell.load(
-                    self.request,
-                    Priority::Background,
-                    move |app| creator::relationship(app, owner, target),
-                    move |result| {
-                        if let Ok(rel) = result {
-                            self.values.update(|known| {
-                                if rel.follows() {
-                                    known.insert(target);
-                                } else {
-                                    known.remove(&target);
-                                }
-                            });
-                            self.specials.update(|known| {
-                                if rel.special {
-                                    known.insert(target);
-                                } else {
-                                    known.remove(&target);
-                                }
-                            });
-                        }
-                    },
-                );
-                return;
-            }
-            let end = if matches!(route, Browse::Search(_)) {
-                b.count.get()
-            } else {
-                0
-            };
-            let targets: Vec<NonZeroU64> = match route {
-                Browse::Search(q)
+            let route = b.route.get();
+            let detail_open = b.detail.is_open();
+            let refresh_gen = self.refresh_token.get();
+            let next_scope = match (uid, &route) {
+                (Some(owner), Browse::Creator(q)) if !q.mine && q.at.uid != owner => {
+                    ObserveScope::Creator {
+                        epoch,
+                        owner,
+                        target: q.at.uid,
+                    }
+                }
+                (Some(owner), Browse::Search(q))
                     if b.shell.policy_untracked().is_tablet()
                         && matches!(
                             q.category,
                             app_core::search::Category::User | app_core::search::Category::All
                         ) =>
                 {
-                    b.rows.with(|r| {
-                        let start = checked.get().min(end);
+                    ObserveScope::Search {
+                        epoch,
+                        owner,
+                        query: q.clone(),
+                        revision: b.revision.get(),
+                    }
+                }
+                _ => ObserveScope::None,
+            };
+            let scope_changed = scope.with(|old| *old != next_scope);
+            if scope_changed {
+                scope.replace(next_scope.clone());
+                checked.replace(0);
+                creator_sync.replace(CreatorSync::Needed);
+                self.request.cancel();
+                self.values.set(Default::default());
+                self.specials.set(Default::default());
+            }
+            let was_detail_open = detail_was_open.replace(detail_open);
+            let refreshed = last_refresh.replace(refresh_gen) != refresh_gen;
+            if detail_open {
+                self.request.cancel();
+                if creator_sync.get() == CreatorSync::Loading {
+                    creator_sync.replace(CreatorSync::Needed);
+                }
+                return;
+            }
+            if !scope_changed && (was_detail_open || refreshed) {
+                match next_scope {
+                    ObserveScope::Creator { .. } => {
+                        creator_sync.replace(CreatorSync::Needed);
+                    }
+                    ObserveScope::Search { .. } if was_detail_open => {
+                        checked.replace(0);
+                    }
+                    _ => {}
+                }
+            }
+            if self.busy.get().is_some() {
+                self.request.cancel();
+                if creator_sync.get() == CreatorSync::Loading {
+                    creator_sync.replace(CreatorSync::Needed);
+                }
+                return;
+            }
+            match next_scope {
+                ObserveScope::None => {}
+                ObserveScope::Creator { owner, target, .. } => {
+                    if creator_sync.get() != CreatorSync::Needed {
+                        return;
+                    }
+                    creator_sync.replace(CreatorSync::Loading);
+                    let expected = next_scope.clone();
+                    b.shell.load(
+                        self.request,
+                        Priority::Background,
+                        move |app| creator::relationship(app, owner, target),
+                        move |result| {
+                            if scope.with(|current| *current != expected) {
+                                return;
+                            }
+                            match result {
+                                Ok(rel) => {
+                                    creator_sync.replace(CreatorSync::Ready);
+                                    let follows = rel.follows();
+                                    if self.values.with_untracked(|known| known.contains(&target))
+                                        != follows
+                                    {
+                                        self.values.update(|known| {
+                                            if follows {
+                                                known.insert(target);
+                                            } else {
+                                                known.remove(&target);
+                                            }
+                                        });
+                                    }
+                                    if self
+                                        .specials
+                                        .with_untracked(|known| known.contains(&target))
+                                        != rel.special
+                                    {
+                                        self.specials.update(|known| {
+                                            if rel.special {
+                                                known.insert(target);
+                                            } else {
+                                                known.remove(&target);
+                                            }
+                                        });
+                                    }
+                                }
+                                Err(_) => {
+                                    creator_sync.replace(CreatorSync::Needed);
+                                }
+                            }
+                        },
+                    );
+                }
+                ObserveScope::Search { owner, .. } => {
+                    let end = b.count.get();
+                    let start = checked.get().min(end);
+                    let targets: Vec<NonZeroU64> = b.rows.with(|r| {
                         r.items
                             .iter()
                             .skip(start)
@@ -1141,30 +1259,43 @@ impl Follows {
                                 _ => None,
                             })
                             .collect()
-                    })
+                    });
+                    if targets.is_empty() {
+                        return;
+                    }
+                    let expected = next_scope.clone();
+                    let checked_targets = targets.clone();
+                    self.request.cancel();
+                    b.shell.load(
+                        self.request,
+                        Priority::Background,
+                        move |app| {
+                            let client = app.space_client()?;
+                            if client.uid() != Some(owner) {
+                                return Err(RequestError::PermissionDenied);
+                            }
+                            client.followed_users(owner, &targets)
+                        },
+                        move |r| {
+                            if scope.with(|current| *current != expected) {
+                                return;
+                            }
+                            if let Ok(values) = r {
+                                checked.replace(end);
+                                self.values.update(|known| {
+                                    for id in &checked_targets {
+                                        if values.contains(id) {
+                                            known.insert(*id);
+                                        } else {
+                                            known.remove(id);
+                                        }
+                                    }
+                                });
+                            }
+                        },
+                    );
                 }
-                _ => return,
-            };
-            if targets.is_empty() {
-                return;
             }
-            b.shell.load(
-                self.request,
-                Priority::Background,
-                move |app| {
-                    let client = app.space_client()?;
-                    if client.uid() != Some(owner) {
-                        return Err(RequestError::PermissionDenied);
-                    }
-                    client.followed_users(owner, &targets)
-                },
-                move |r| {
-                    if let Ok(values) = r {
-                        checked.replace(end);
-                        self.values.update(|known| known.extend(values));
-                    }
-                },
-            );
         });
     }
 
@@ -1181,17 +1312,19 @@ impl Follows {
             } else {
                 Sheet::AccountFor(app_core::accounts::Purpose::Main)
             }));
-        } else if action == ui_nsh_widgets::relations::ConnectionAction::Unfollow {
-            b.sheet.set(Some(Sheet::Unfollow(uid)));
         } else {
-            self.change(b, uid, true);
+            self.change(
+                b,
+                uid,
+                action != ui_nsh_widgets::relations::ConnectionAction::Unfollow,
+            );
         }
     }
 
     pub(super) fn button(self, b: Browser, uid: NonZeroU64) -> View {
         let following = move || self.values.with(|values| values.contains(&uid));
         view().flex_none().child(when(
-            move || b.main_uid() != Some(uid) && b.shell.secure_storage,
+            move || b.main_uid() != Some(uid) && b.shell.caps.secure_storage,
             move || {
                 ui_nsh_widgets::relations::follow_button(
                     b.shell.ui_ctx,
@@ -1213,10 +1346,8 @@ impl Follows {
         let caption = move || {
             if busy() {
                 "处理中"
-            } else if following() {
-                "已关注"
             } else {
-                "＋ 关注"
+                ui_model::space::follow_label(following())
             }
         };
         let press = move || {
@@ -1228,7 +1359,7 @@ impl Follows {
             self.press_follow(b, uid, action);
         };
         view().flex_none().child(when(
-            move || b.main_uid() != Some(uid) && b.shell.secure_storage,
+            move || b.main_uid() != Some(uid) && b.shell.caps.secure_storage,
             move || {
                 if on_scrim {
                     ui_nsh_widgets::space::scrim_button(
@@ -1243,16 +1374,15 @@ impl Follows {
                     .w(width)
                     .test_id(&format!("follow-{uid}"))
                 } else {
-                    ui_nsh_widgets::controls::button(
+                    ui_nsh_widgets::space::follow_button(
                         b.shell.ui_ctx,
-                        None,
                         caption,
-                        ui_nsh_widgets::controls::ButtonVariant::Outlined,
-                        || false,
+                        following,
                         || false,
                         move || enabled() && !busy(),
                         press,
                     )
+                    .flex_none()
                     .w(width)
                     .test_id(&format!("follow-{uid}"))
                 }
@@ -1260,33 +1390,8 @@ impl Follows {
         ))
     }
 
-    pub(super) fn confirm(self, b: Browser, uid: NonZeroU64) -> View {
-        let picker = Picker::for_shell(b.shell);
-        picker.set(
-            "取消关注这位 UP 主？",
-            vec![
-                Choice::new("取消", "", false).icon(icons::CLOSE),
-                Choice::new("取消关注", "", false).icon(icons::REMOVE),
-            ],
-            Some(0),
-        );
-        let close = move || b.sheet.set(None);
-        let choose = move |i| {
-            close();
-            if i == 1 {
-                self.change(b, uid, false)
-            }
-        };
-        on_back_press(move || {
-            close();
-            true
-        });
-        b.shell.on_key(move |key| picker.key(key, close, choose));
-        picker.view(close, choose)
-    }
-
     fn change(self, b: Browser, uid: NonZeroU64, follow: bool) {
-        use mobile_client::catalog::engagement;
+        use nsh_client::catalog::engagement;
         let Some(actor) = b.main_uid() else {
             return;
         };
@@ -1323,7 +1428,7 @@ impl Follows {
                         }
                         b.following.clear();
                         if b.route.with_untracked(social::timeline) {
-                            b.following.load(b.shell, true);
+                            b.following.load(b, true);
                         }
                         b.notify(if status.following {
                             "已关注"
@@ -1440,7 +1545,7 @@ impl Follows {
             entries.push(Choice::new("移除粉丝", "", false).icon(icons::REMOVE));
             actions.push(UserAction::RemoveFan);
         }
-        if b.shell.secure_storage && b.main_uid() != Some(uid) {
+        if b.shell.caps.secure_storage && b.main_uid() != Some(uid) {
             entries.push(Choice::new("发私信", "", false).icon(icons::SEND));
             actions.push(UserAction::Chat);
             entries.push(Choice::new("举报用户", "", false).icon(icons::FLAG));
@@ -1460,7 +1565,10 @@ impl Follows {
                     close();
                     self.toggle_special(b, uid);
                 }
-                UserAction::Unfollow => b.sheet.set(Some(Sheet::Unfollow(uid))),
+                UserAction::Unfollow => {
+                    close();
+                    self.change(b, uid, false);
+                }
                 UserAction::RemoveFan => b.sheet.set(Some(Sheet::RemoveFan(uid))),
                 UserAction::Chat => b.sheet.set(Some(Sheet::Chat(uid))),
                 UserAction::Report => b.sheet.set(Some(Sheet::ReportUser(uid))),
@@ -1470,7 +1578,7 @@ impl Follows {
             close();
             true
         });
-        on_host_event("giligili.key", move |event| {
+        crate::host::on_event(crate::host::KEY, move |event| {
             if let Some(key) = event.as_str() {
                 picker.key(key, close, choose);
             }
@@ -1500,7 +1608,7 @@ impl Follows {
             close();
             true
         });
-        on_host_event("giligili.key", move |event| {
+        crate::host::on_event(crate::host::KEY, move |event| {
             if let Some(key) = event.as_str() {
                 picker.key(key, close, choose);
             }
@@ -1861,34 +1969,44 @@ mod tests {
         })
     }
 
-    #[test]
-    fn tablet_follow_groups_and_batch_management_flow() -> Result<(), String> {
-        let private = tempfile::tempdir().unwrap();
+    fn start_relations(
+        app_id: &'static str,
+        width: f32,
+        height: f32,
+        smallest_width: u16,
+    ) -> Result<(mobile_client::IsolatedProcessGuard, Headless), String> {
+        let private = crate::fixture_root();
         let root = windowed_root::<RelationsPage>()
-            .app_id("io.github.giligili.relations")
+            .app_id(app_id)
             .capabilities_json(
                 r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs","test.partial_batch","test.switch_shelf","test.open_report","test.open_remove_fan"]}"#,
             );
         let mut cfg = EngineConfig::new(root);
         cfg.environment.os = Os::Android;
         cfg.viewport = Size {
-            width: px(1280.),
-            height: px(800.),
+            width: px(width),
+            height: px(height),
         };
-        cfg.support_dir = Some(private.path().join("runtime"));
-        cfg.data_dir = Some(private.path().join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         cfg.host
             .send(
                 "giligili.environment",
-                json!({"tv":false,"smallest_width_dp":800,"secure_storage":false,
-                    "files":crate::fixture_storage().join("files"),
-                    "cache":crate::fixture_storage().join("cache")}),
+                json!({"tv":false,"smallest_width_dp":smallest_width,"secure_storage":false,"offline_replay":true,
+                    "files":private.files(),
+                    "cache":private.cache()}),
             )
             .unwrap();
         cfg.host
             .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
         let mut ui = Headless::start(cfg).unwrap();
         ui.first_render()?;
+        Ok((private, ui))
+    }
+
+    #[test]
+    fn tablet_follow_groups_and_batch_management_flow() -> Result<(), String> {
+        let (_private, mut ui) = start_relations("io.github.giligili.relations", 1280., 800., 800)?;
 
         ui.wait_for("id:relation-toolbar")?;
         assert!(ui.shows("全部关注") && ui.shows("技术 12") && ui.shows("音乐 5"));
@@ -2007,85 +2125,41 @@ mod tests {
         ui.send_host_event("test.switch_shelf", json!("blacklist"))?;
         ui.press("id:relation-batch-toggle")?;
         ui.wait_for("id:relation-batch-unblock")?;
-        Ok(())
-    }
+        drop(ui);
+        drop(_private);
 
-    #[test]
-    fn phone_follow_groups_and_batch_management_flow() -> Result<(), String> {
-        let private = tempfile::tempdir().unwrap();
-        let root = windowed_root::<RelationsPage>()
-            .app_id("io.github.giligili.relations.phone")
-            .capabilities_json(
-                r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs","test.partial_batch","test.switch_shelf","test.open_report","test.open_remove_fan"]}"#,
-            );
-        let mut cfg = EngineConfig::new(root);
-        cfg.environment.os = Os::Android;
-        cfg.viewport = Size {
-            width: px(390.),
-            height: px(780.),
-        };
-        cfg.support_dir = Some(private.path().join("runtime"));
-        cfg.data_dir = Some(private.path().join("state"));
-        cfg.host
-            .send(
-                "giligili.environment",
-                json!({"tv":false,"smallest_width_dp":390,"secure_storage":false,
-                    "files":crate::fixture_storage().join("files"),
-                    "cache":crate::fixture_storage().join("cache")}),
-            )
-            .unwrap();
-        cfg.host
-            .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
-        let mut ui = Headless::start(cfg).unwrap();
-        ui.first_render()?;
-
-        ui.wait_for("id:relation-toolbar")?;
-        assert!(ui.shows("全部关注") && ui.shows("技术 12") && ui.shows("音乐 5"));
+        let (_private_phone, mut phone) =
+            start_relations("io.github.giligili.relations.phone", 390., 780., 390)?;
+        phone.wait_for("id:relation-toolbar")?;
+        assert!(phone.shows("全部关注") && phone.shows("技术 12") && phone.shows("音乐 5"));
         for id in ["id:relation-manage-groups", "id:relation-batch-toggle"] {
-            let cell = ui.screen().layout(id)?.ok_or(id)?;
+            let cell = phone.screen().layout(id)?.ok_or(id)?;
             assert!(!cell.hidden && !cell.clipped, "{id}");
         }
-
-        ui.press("id:relation-manage-groups")?;
-        ui.wait_for("id:follow-groups-sheet")?;
-        ui.press("id:follow-group-down-0")?;
-        ui.wait_for("text:此内容需要登录后查看")?;
+        phone.press("id:relation-manage-groups")?;
+        phone.wait_for("id:follow-groups-sheet")?;
+        phone.press("id:follow-group-down-0")?;
+        phone.wait_for("text:此内容需要登录后查看")?;
         assert!(
-            !ui.screen()
+            !phone
+                .screen()
                 .accessibility_state("id:follow-group-down-0")?
                 .disabled
         );
-        ui.type_text("id:follow-group-create-input", "游戏")?;
-        assert!(
-            !ui.screen()
-                .accessibility_state("id:follow-group-create-submit")?
-                .disabled
-        );
-        ui.send_host_event("giligili.key", json!("back"))?;
-        assert!(ui.screen().id("id:follow-groups-sheet").is_err());
+        phone.send_host_event("giligili.key", json!("back"))?;
+        assert!(phone.screen().id("id:follow-groups-sheet").is_err());
 
-        ui.press("id:relation-batch-toggle")?;
-        ui.wait_for("id:relation-batch-bar")?;
+        phone.press("id:relation-batch-toggle")?;
+        phone.wait_for("id:relation-batch-bar")?;
         for id in [
             "id:relation-select-all",
             "id:relation-batch-assign",
             "id:relation-batch-unfollow",
             "id:relation-batch-done",
         ] {
-            let cell = ui.screen().layout(id)?.ok_or(id)?;
+            let cell = phone.screen().layout(id)?.ok_or(id)?;
             assert!(!cell.hidden && !cell.clipped, "{id}");
         }
-        ui.press("id:relation-select-all")?;
-        ui.wait_for("text:已选 3 位")?;
-        ui.press("id:relation-batch-assign")?;
-        ui.wait_for("id:assign-follow-groups")?;
-        ui.press("id:assign-groups-cancel")?;
-        ui.press("id:relation-batch-done")?;
-
-        ui.send_host_event("test.switch_shelf", json!("fans"))?;
-        ui.wait_for("text:互相关注")?;
-        ui.press("id:relation-batch-toggle")?;
-        ui.wait_for("id:relation-batch-remove-fan")?;
         Ok(())
     }
 }

@@ -49,6 +49,7 @@ pub(super) struct CachedPlayback {
     pub(super) completed: Vec<CachedEpisode>,
     pub(super) info: Metadata,
     pub(super) cover: Option<PathBuf>,
+    save_task: Option<Task<()>>,
     _events: [Subscription; 2],
 }
 
@@ -173,6 +174,7 @@ impl DetailView {
                     completed,
                     info: Metadata::default(),
                     cover: None,
+                    save_task: None,
                     _events: [refreshed, observed],
                 },
                 info: LocalInfo::new(cx),
@@ -272,11 +274,44 @@ impl DetailView {
         let millis = u64::try_from(position.as_millis()).unwrap_or(u64::MAX);
         let point = resume(entry, millis);
         let result = downloads::global(cx).update(cx, |queue, cx| queue.save_position(&key, millis, cx));
-        let error = result.as_ref().err().cloned();
-        if let Load::Ready(video) = &mut self.detail {
-            video.saved = result.map(|()| point);
+        match result {
+            Ok(Some(rx)) => {
+                if let Load::Ready(video) = &mut self.detail {
+                    video.saved = Ok(point);
+                }
+                if let Some(cached) = self.mode.cached_mut() {
+                    cached.save_task = Some(cx.spawn(async move |view, cx| {
+                        if let Ok(Err(error)) = rx.recv().await {
+                            eprintln!("{error}");
+                            let _ = view.update(cx, |view, cx| {
+                                if view
+                                    .mode
+                                    .cached()
+                                    .is_some_and(|cached| *cached.playlist.current() == key)
+                                    && let Load::Ready(video) = &mut view.detail
+                                {
+                                    video.saved = Err(error);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    }));
+                }
+                None
+            }
+            Ok(None) => {
+                if let Load::Ready(video) = &mut self.detail {
+                    video.saved = Ok(point);
+                }
+                None
+            }
+            Err(error) => {
+                if let Load::Ready(video) = &mut self.detail {
+                    video.saved = Err(error.clone());
+                }
+                Some(error)
+            }
         }
-        error
     }
 
     pub(super) fn select_cached(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -346,6 +381,9 @@ impl DetailView {
     }
 
     pub(super) fn download_source(&self) -> Option<Source> {
+        if !ui_core::capabilities().offline_downloads {
+            return None;
+        }
         let Load::Ready(video) = &self.detail else {
             return None;
         };

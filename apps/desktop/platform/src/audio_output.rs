@@ -15,6 +15,11 @@ pub fn watch(cx: &App, disconnected: impl Fn() + 'static) -> Task<()> {
     platform::watch(cx, disconnected)
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn watch(_cx: &App, _disconnected: impl Fn() + 'static) -> Task<()> {
+    Task::ready(())
+}
+
 #[cfg(target_os = "windows")]
 pub fn watch(cx: &App, disconnected: impl Fn() + 'static) -> Task<()> {
     use std::time::Duration;

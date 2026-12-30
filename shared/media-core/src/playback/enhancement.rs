@@ -1,4 +1,6 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
@@ -184,7 +186,9 @@ pub enum EnhancementPipeline {
     CasCflDeband,
     MetalCas(EnhancementTier),
     Anime4kRestore(AnimeRestore),
+    Anime4kRestoreS { upscale: bool },
     MetalAnime4kRestore(AnimeRestore),
+    MobileFsr(EnhancementTier),
     MetalAnime4kS,
     MetalAnime4kM,
     Spatial([u32; 2]),
@@ -226,6 +230,10 @@ impl EnhancementPipeline {
             Self::MetalFsrcnnx | Self::FsrcnnxCfl => "FSRCNNX 8 + CfL",
             Self::MetalArtCnn | Self::ArtCnnCfl => "ArtCNN C4F16 + CfL",
             Self::Anime4kRestore(plan) | Self::MetalAnime4kRestore(plan) => plan.label(),
+            Self::Anime4kRestoreS { upscale: false } => "Anime4K Restore S",
+            Self::Anime4kRestoreS { upscale: true } => "Anime4K Restore S + Upscale ×2 S",
+            Self::MobileFsr(EnhancementTier::Performance) => "AMD FSR 1.0 · 均衡",
+            Self::MobileFsr(EnhancementTier::Quality) => "AMD FSR 1.0 · 锐利",
             Self::MetalAnime4kS | Self::Anime4kSCfl => "Anime4K ×2 S + CfL",
             Self::Spatial(_) => "Metal 空间缩放",
             Self::MetalAnime4kM | Self::Anime4kMCfl => "Anime4K ×2 M + CfL",
@@ -560,6 +568,400 @@ impl PerformanceMonitor {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MobilePlatform {
+    AndroidGles,
+    AppleMetal,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MobileDecodePath {
+    ZeroCopy,
+    CopyBack,
+    Software,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MobileEnhancementProfile {
+    pub platform: MobilePlatform,
+    pub decode: MobileDecodePath,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MobileVideoContext {
+    pub source: Option<[u32; 2]>,
+    pub output: Option<[u32; 2]>,
+    pub effective_fps: Option<f64>,
+    pub range: Option<super::DynamicRange>,
+    pub bit_depth: Option<u8>,
+    pub rgb: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MobileBudget {
+    Software,
+    CopyBack,
+    ZeroCopy,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SourceTier {
+    Low,
+    Hd720,
+    FullHd1080,
+}
+
+impl MobileEnhancementProfile {
+    const REPAIR_MIN_SCALE: f64 = 0.90;
+    const UPSCALE_THRESHOLD: f64 = 1.05;
+    const STANDARD_FPS_CEILING: f64 = 36.0;
+    const MAX_EFFECTIVE_FPS: f64 = 75.0;
+    const PREOPEN_MAX_FPS: f64 = 65.0;
+
+    pub fn prefers_gpu_output(
+        mode: SuperResolution,
+        source_height: Option<u32>,
+        source_fps: Option<f64>,
+        hdr_content: bool,
+    ) -> bool {
+        if mode == SuperResolution::Off || hdr_content {
+            return false;
+        }
+        if source_height.is_some_and(|height| height > 1080) {
+            return false;
+        }
+        if source_fps.is_some_and(|fps| fps.is_finite() && fps > Self::PREOPEN_MAX_FPS) {
+            return false;
+        }
+        true
+    }
+
+    fn budget(self) -> MobileBudget {
+        match (self.platform, self.decode) {
+            (_, MobileDecodePath::Software) => MobileBudget::Software,
+            (MobilePlatform::AppleMetal, MobileDecodePath::ZeroCopy) => MobileBudget::ZeroCopy,
+            (MobilePlatform::AndroidGles, _)
+            | (MobilePlatform::AppleMetal, MobileDecodePath::CopyBack) => MobileBudget::CopyBack,
+        }
+    }
+
+    pub fn lighter(pipeline: EnhancementPipeline, rgb: bool) -> Option<EnhancementPipeline> {
+        use EnhancementPipeline as P;
+        use EnhancementTier::{Performance, Quality};
+        use SuperResolution as M;
+        let next = match pipeline {
+            P::Anime4kRestore(plan) if plan.tier == Quality => {
+                Some(P::Anime4kRestoreS { upscale: plan.upscale })
+            }
+            P::Anime4kRestoreS { upscale } => Some(P::Anime4kRestore(AnimeRestore {
+                tier: Performance,
+                downscale: None,
+                upscale,
+            })),
+            P::Anime4kRestore(plan) if plan.upscale => Some(P::Preset(M::Anime4kS)),
+            P::Anime4kMCfl => Some(P::Preset(M::Anime4kM)),
+            P::Preset(M::Anime4kM) => Some(P::Preset(M::Anime4kS)),
+            P::FsrcnnxCfl => Some(P::Preset(M::Fsrcnnx)),
+            P::Preset(M::Fsrcnnx) => Some(P::MobileFsr(Quality)),
+            P::Preset(M::Anime4kS) => Some(P::MobileFsr(Performance)),
+            P::MobileFsr(Quality) => Some(P::MobileFsr(Performance)),
+            P::CasCflDeband => Some(P::CasDeband),
+            P::Anime4kRestore(_) | P::MobileFsr(Performance) | P::Preset(M::Fsr) | P::CasDeband => {
+                if rgb { None } else { Some(P::Cas) }
+            }
+            P::Cas => None,
+            _ => None,
+        };
+        if rgb && matches!(next, Some(P::Cas | P::CasDeband | P::CasCflDeband | P::Preset(M::Fsrcnnx))) {
+            None
+        } else {
+            next
+        }
+    }
+
+    pub fn select(
+        self,
+        mode: SuperResolution,
+        ctx: MobileVideoContext,
+        demotions: u8,
+    ) -> (EnhancementState, Option<EnhancementPipeline>) {
+        use EnhancementPipeline as P;
+        use EnhancementState::*;
+        use EnhancementTier::{Performance, Quality};
+        use SuperResolution as M;
+
+        if mode == M::Off {
+            return (Off, None);
+        }
+        let Some(source) = ctx.source else {
+            return (Pending, None);
+        };
+        let short = source[0].min(source[1]);
+        let long = source[0].max(source[1]);
+        if short == 0 || long == 0 {
+            return (Unavailable, None);
+        }
+        let sdr = matches!(ctx.range, None | Some(super::DynamicRange::Sdr));
+        if !sdr || ctx.bit_depth.is_some_and(|depth| depth > 8) {
+            return (Direct, None);
+        }
+        if short > 1080 || long > 1920 {
+            return (Direct, None);
+        }
+        let fps = ctx.effective_fps.filter(|v| v.is_finite() && *v > 0.).unwrap_or(30.);
+        if fps > Self::MAX_EFFECTIVE_FPS {
+            return (Bypassed, None);
+        }
+        let Some(output) = ctx.output.filter(|[w, h]| *w > 0 && *h > 0) else {
+            return (Pending, None);
+        };
+        let fitted = fit_video(source, output);
+        let scale = (f64::from(fitted[0]) / f64::from(source[0]))
+            .min(f64::from(fitted[1]) / f64::from(source[1]));
+        let source_tier = if short <= 540 && long <= 960 {
+            SourceTier::Low
+        } else if short <= 720 && long <= 1280 {
+            SourceTier::Hd720
+        } else {
+            SourceTier::FullHd1080
+        };
+        let needs_upscale = scale > Self::UPSCALE_THRESHOLD;
+        let allow_native_repair =
+            source_tier == SourceTier::FullHd1080 && scale >= Self::REPAIR_MIN_SCALE;
+        if !needs_upscale && !allow_native_repair {
+            return (Bypassed, None);
+        }
+
+        let high_fps = fps > Self::STANDARD_FPS_CEILING;
+        let restore_soft_s = P::Anime4kRestore(AnimeRestore::native(Performance));
+        let restore_s = P::Anime4kRestoreS { upscale: false };
+        let restore_m = P::Anime4kRestore(AnimeRestore::native(Quality));
+        let restore_up_soft_s =
+            P::Anime4kRestore(AnimeRestore { tier: Performance, downscale: None, upscale: true });
+        let restore_up_s = P::Anime4kRestoreS { upscale: true };
+        let restore_up_m =
+            P::Anime4kRestore(AnimeRestore { tier: Quality, downscale: None, upscale: true });
+        let fsr_perf = P::MobileFsr(Performance);
+        let fsr_qual = P::MobileFsr(Quality);
+        let mut pipeline = match (self.budget(), source_tier, high_fps, mode) {
+            (MobileBudget::Software, SourceTier::FullHd1080, _, _) => None,
+            (MobileBudget::Software, SourceTier::Hd720, true, M::Anime4kM | M::ArtCnnC4F16) => {
+                Some(P::Cas)
+            }
+            (MobileBudget::Software, SourceTier::Hd720, true, _) => None,
+            (
+                MobileBudget::Software,
+                SourceTier::Hd720,
+                false,
+                M::Anime4kM | M::ArtCnnC4F16 | M::Fsr,
+            ) => Some(fsr_perf),
+            (MobileBudget::Software, SourceTier::Hd720, false, M::Anime4kS | M::Fsrcnnx) => Some(P::Cas),
+            (MobileBudget::Software, SourceTier::Low, true, M::Anime4kM) => Some(fsr_perf),
+            (
+                MobileBudget::Software,
+                SourceTier::Low,
+                true,
+                M::Anime4kS | M::ArtCnnC4F16 | M::Fsrcnnx | M::Fsr,
+            ) => Some(P::Cas),
+            (MobileBudget::Software, SourceTier::Low, false, M::Anime4kM) => {
+                Some(P::Preset(M::Anime4kS))
+            }
+            (MobileBudget::Software, SourceTier::Low, false, M::Anime4kS | M::ArtCnnC4F16 | M::Fsr) => {
+                Some(fsr_perf)
+            }
+            (MobileBudget::Software, SourceTier::Low, false, M::Fsrcnnx) => Some(P::Cas),
+
+            (
+                MobileBudget::CopyBack,
+                SourceTier::FullHd1080,
+                true,
+                M::Anime4kM | M::ArtCnnC4F16 | M::Fsr,
+            ) => Some(fsr_perf),
+            (MobileBudget::CopyBack, SourceTier::FullHd1080, true, M::Anime4kS | M::Fsrcnnx) => {
+                Some(P::Cas)
+            }
+            (MobileBudget::CopyBack, SourceTier::FullHd1080, false, M::Anime4kM) => Some(restore_s),
+            (MobileBudget::CopyBack, SourceTier::FullHd1080, false, M::Anime4kS) => Some(restore_soft_s),
+            (MobileBudget::CopyBack, SourceTier::FullHd1080, false, M::ArtCnnC4F16) => Some(fsr_qual),
+            (MobileBudget::CopyBack, SourceTier::FullHd1080, false, M::Fsrcnnx | M::Fsr) => {
+                Some(fsr_perf)
+            }
+
+            (MobileBudget::CopyBack, SourceTier::Hd720, true, M::Anime4kM) => {
+                Some(P::Preset(M::Anime4kS))
+            }
+            (MobileBudget::CopyBack, SourceTier::Hd720, true, M::Anime4kS | M::ArtCnnC4F16 | M::Fsr) => {
+                Some(fsr_perf)
+            }
+            (MobileBudget::CopyBack, SourceTier::Hd720, true, M::Fsrcnnx) => Some(P::Cas),
+            (MobileBudget::CopyBack, SourceTier::Hd720, false, M::Anime4kM) => Some(restore_up_s),
+            (MobileBudget::CopyBack, SourceTier::Hd720, false, M::Anime4kS) => Some(restore_up_soft_s),
+            (MobileBudget::CopyBack, SourceTier::Hd720, false, M::ArtCnnC4F16) => Some(fsr_qual),
+            (MobileBudget::CopyBack, SourceTier::Hd720, false, M::Fsrcnnx | M::Fsr) => Some(fsr_perf),
+
+            (MobileBudget::CopyBack, SourceTier::Low, true, M::Anime4kM) => Some(restore_up_s),
+            (MobileBudget::CopyBack, SourceTier::Low, true, M::Anime4kS) => Some(P::Preset(M::Anime4kS)),
+            (MobileBudget::CopyBack, SourceTier::Low, true, M::ArtCnnC4F16) => Some(fsr_qual),
+            (MobileBudget::CopyBack, SourceTier::Low, true, M::Fsrcnnx | M::Fsr) => Some(fsr_perf),
+            (MobileBudget::CopyBack, SourceTier::Low, false, M::Anime4kM) => Some(restore_up_m),
+            (MobileBudget::CopyBack, SourceTier::Low, false, M::Anime4kS) => Some(restore_up_soft_s),
+            (MobileBudget::CopyBack, SourceTier::Low, false, M::ArtCnnC4F16) => {
+                Some(P::Preset(M::Fsrcnnx))
+            }
+            (MobileBudget::CopyBack, SourceTier::Low, false, M::Fsrcnnx | M::Fsr) => Some(fsr_perf),
+
+            (MobileBudget::ZeroCopy, SourceTier::FullHd1080, true, M::Anime4kM) => Some(restore_soft_s),
+            (MobileBudget::ZeroCopy, SourceTier::FullHd1080, true, M::ArtCnnC4F16 | M::Fsr) => {
+                Some(fsr_perf)
+            }
+            (MobileBudget::ZeroCopy, SourceTier::FullHd1080, true, M::Anime4kS | M::Fsrcnnx) => {
+                Some(P::Cas)
+            }
+            (MobileBudget::ZeroCopy, SourceTier::FullHd1080, false, M::Anime4kM) => Some(restore_m),
+            (MobileBudget::ZeroCopy, SourceTier::FullHd1080, false, M::Anime4kS) => Some(restore_soft_s),
+            (MobileBudget::ZeroCopy, SourceTier::FullHd1080, false, M::ArtCnnC4F16) => Some(fsr_qual),
+            (MobileBudget::ZeroCopy, SourceTier::FullHd1080, false, M::Fsrcnnx | M::Fsr) => {
+                Some(fsr_perf)
+            }
+
+            (MobileBudget::ZeroCopy, SourceTier::Hd720, true, M::Anime4kM) => Some(restore_up_s),
+            (MobileBudget::ZeroCopy, SourceTier::Hd720, true, M::Anime4kS) => {
+                Some(P::Preset(M::Anime4kS))
+            }
+            (MobileBudget::ZeroCopy, SourceTier::Hd720, true, M::ArtCnnC4F16) => Some(fsr_qual),
+            (MobileBudget::ZeroCopy, SourceTier::Hd720, true, M::Fsrcnnx | M::Fsr) => Some(fsr_perf),
+            (MobileBudget::ZeroCopy, SourceTier::Hd720, false, M::Anime4kM) => Some(restore_up_s),
+            (MobileBudget::ZeroCopy, SourceTier::Hd720, false, M::Anime4kS) => Some(restore_up_soft_s),
+            (MobileBudget::ZeroCopy, SourceTier::Hd720, false, M::ArtCnnC4F16) => {
+                Some(P::Preset(M::Fsrcnnx))
+            }
+            (MobileBudget::ZeroCopy, SourceTier::Hd720, false, M::Fsrcnnx | M::Fsr) => Some(fsr_perf),
+
+            (MobileBudget::ZeroCopy, SourceTier::Low, true, M::Anime4kM) => Some(restore_up_s),
+            (MobileBudget::ZeroCopy, SourceTier::Low, true, M::Anime4kS) => Some(P::Preset(M::Anime4kS)),
+            (MobileBudget::ZeroCopy, SourceTier::Low, true, M::ArtCnnC4F16) => Some(fsr_qual),
+            (MobileBudget::ZeroCopy, SourceTier::Low, true, M::Fsrcnnx | M::Fsr) => Some(fsr_perf),
+            (MobileBudget::ZeroCopy, SourceTier::Low, false, M::Anime4kM) => Some(restore_up_m),
+            (MobileBudget::ZeroCopy, SourceTier::Low, false, M::Anime4kS) => Some(restore_up_soft_s),
+            (MobileBudget::ZeroCopy, SourceTier::Low, false, M::ArtCnnC4F16) => {
+                Some(P::Preset(M::Fsrcnnx))
+            }
+            (MobileBudget::ZeroCopy, SourceTier::Low, false, M::Fsrcnnx | M::Fsr) => Some(fsr_perf),
+
+            (_, _, _, M::Off | M::Automatic | M::Apple | M::Eco | M::ClassicAnime(_)) => None,
+        };
+
+        if ctx.rgb {
+            pipeline = match pipeline {
+                Some(P::Preset(M::Fsrcnnx) | P::FsrcnnxCfl) => Some(fsr_qual),
+                Some(P::Cas | P::CasDeband | P::CasCflDeband) => None,
+                other => other,
+            };
+        }
+
+        for _ in 0..demotions {
+            pipeline = pipeline.and_then(|current| Self::lighter(current, ctx.rgb));
+        }
+
+        match pipeline {
+            Some(selected) if demotions > 0 => (Recovered, Some(selected)),
+            Some(selected) => (Submitted, Some(selected)),
+            None => (Bypassed, None),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OverloadSeverity {
+    None,
+    Mild,
+    Severe,
+}
+
+impl OverloadSeverity {
+    pub fn demotion_steps(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Mild => 1,
+            Self::Severe => 2,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct MobilePerformanceGuard {
+    previous: Option<(Instant, u64)>,
+    grace_until: Option<Instant>,
+    slow: u8,
+}
+
+impl MobilePerformanceGuard {
+    pub const DEFAULT_GRACE: Duration = Duration::from_millis(1500);
+
+    pub fn reset(&mut self) {
+        self.previous = None;
+        self.grace_until = None;
+        self.slow = 0;
+    }
+
+    pub fn arm_grace(&mut self, now: Instant, duration: Duration) {
+        self.previous = None;
+        self.grace_until = Some(now + duration);
+        self.slow = 0;
+    }
+
+    pub fn observe(
+        &mut self,
+        now: Instant,
+        total_dropped: u64,
+        actual_fps: Option<f64>,
+        expected_fps: Option<f64>,
+    ) -> OverloadSeverity {
+        if self.grace_until.is_some_and(|until| now < until) {
+            self.previous = Some((now, total_dropped));
+            self.slow = 0;
+            return OverloadSeverity::None;
+        }
+        self.grace_until = None;
+        let Some((last, previous)) = self.previous else {
+            self.previous = Some((now, total_dropped));
+            return OverloadSeverity::None;
+        };
+        let elapsed = now.saturating_duration_since(last);
+        if elapsed < Duration::from_millis(800) {
+            return OverloadSeverity::None;
+        }
+        self.previous = Some((now, total_dropped));
+        if elapsed > Duration::from_secs(4) || total_dropped < previous {
+            self.slow = 0;
+            return OverloadSeverity::None;
+        }
+        let expected = expected_fps.filter(|fps| fps.is_finite() && *fps > 0.).unwrap_or(30.);
+        let dt = elapsed.as_secs_f64();
+        let missed = total_dropped.saturating_sub(previous);
+        let severe_drops = missed >= 5 && (missed as f64) >= expected * dt * 0.20;
+        let severe_fps = missed >= 3
+            && actual_fps.is_some_and(|fps| fps.is_finite() && fps > 0. && fps < expected * 0.65);
+        if severe_drops || severe_fps {
+            self.arm_grace(now, Self::DEFAULT_GRACE);
+            return OverloadSeverity::Severe;
+        }
+        let mild_drops = missed >= 2 && (missed as f64) >= expected * dt * 0.05;
+        let mild_fps = missed >= 1
+            && actual_fps.is_some_and(|fps| fps.is_finite() && fps > 0. && fps < expected * 0.85);
+        if mild_drops || mild_fps {
+            self.slow = self.slow.saturating_add(1);
+        } else {
+            self.slow = 0;
+        }
+        if self.slow >= 2 {
+            self.arm_grace(now, Self::DEFAULT_GRACE);
+            return OverloadSeverity::Mild;
+        }
+        OverloadSeverity::None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -891,19 +1293,6 @@ mod tests {
     }
 
     #[test]
-    fn performance_fallback_preserves_the_preset_family() {
-        use SuperResolution::*;
-        assert_eq!(Anime4kM.lighter(), Anime4kS);
-        assert_eq!(Anime4kS.lighter(), Off);
-        assert_eq!(ArtCnnC4F16.lighter(), Fsrcnnx);
-        assert_eq!(Fsrcnnx.lighter(), Off);
-        assert_eq!(Automatic.lighter(), Eco);
-        assert_eq!(Fsr.lighter(), Eco);
-        assert_eq!(Eco.lighter(), Off);
-        assert_eq!(Off.lighter(), Off);
-    }
-
-    #[test]
     fn only_consecutive_slow_windows_trigger_a_downgrade() {
         let mut monitor = PerformanceMonitor::default();
         let start = Instant::now();
@@ -933,5 +1322,272 @@ mod tests {
         assert!(!sample(14, 40., 120));
         assert!(!sample(15, 40., 120));
         assert!(sample(16, 40., 120));
+    }
+
+    #[test]
+    fn mobile_policy_avoids_heavy_desktop_cnns_and_respects_scaling_and_pipeline() {
+        use super::super::DynamicRange::*;
+        use EnhancementPipeline as P;
+        use EnhancementState::*;
+        use MobileDecodePath::*;
+        use MobilePlatform::*;
+        use SuperResolution::*;
+
+        let android = MobileEnhancementProfile { platform: AndroidGles, decode: CopyBack };
+        let android_sw = MobileEnhancementProfile { platform: AndroidGles, decode: Software };
+        let apple = MobileEnhancementProfile { platform: AppleMetal, decode: ZeroCopy };
+        let apple_copy = MobileEnhancementProfile { platform: AppleMetal, decode: CopyBack };
+
+        assert!(!MobileEnhancementProfile::prefers_gpu_output(
+            SuperResolution::Off,
+            Some(720),
+            Some(30.),
+            false
+        ));
+        assert!(!MobileEnhancementProfile::prefers_gpu_output(
+            ArtCnnC4F16,
+            Some(2160),
+            Some(30.),
+            false
+        ));
+        assert!(!MobileEnhancementProfile::prefers_gpu_output(
+            ArtCnnC4F16,
+            Some(1080),
+            Some(30.),
+            true
+        ));
+        assert!(!MobileEnhancementProfile::prefers_gpu_output(
+            ArtCnnC4F16,
+            Some(1080),
+            Some(120.),
+            false
+        ));
+        assert!(MobileEnhancementProfile::prefers_gpu_output(
+            ArtCnnC4F16,
+            Some(1080),
+            Some(60.),
+            false
+        ));
+        assert!(MobileEnhancementProfile::prefers_gpu_output(Anime4kM, None, None, false));
+
+        let ctx = |source, output, fps| MobileVideoContext {
+            source: Some(source),
+            output: Some(output),
+            effective_fps: Some(fps),
+            range: Some(Sdr),
+            bit_depth: Some(8),
+            rgb: false,
+        };
+
+        let restore_soft_s = P::Anime4kRestore(AnimeRestore::native(EnhancementTier::Performance));
+        let restore_s = P::Anime4kRestoreS { upscale: false };
+        let restore_m = P::Anime4kRestore(AnimeRestore::native(EnhancementTier::Quality));
+        let restore_up_soft_s = P::Anime4kRestore(AnimeRestore {
+            tier: EnhancementTier::Performance,
+            downscale: None,
+            upscale: true,
+        });
+        let restore_up_s = P::Anime4kRestoreS { upscale: true };
+        let restore_up_m = P::Anime4kRestore(AnimeRestore {
+            tier: EnhancementTier::Quality,
+            downscale: None,
+            upscale: true,
+        });
+        let fsr_perf = P::MobileFsr(EnhancementTier::Performance);
+        let fsr_qual = P::MobileFsr(EnhancementTier::Quality);
+
+        assert_eq!(
+            android.select(ArtCnnC4F16, ctx([1920, 1080], [1264, 711], 30.), 0),
+            (Bypassed, None)
+        );
+        assert_eq!(
+            android.select(ArtCnnC4F16, ctx([1920, 1080], [1920, 1080], 30.), 0),
+            (Submitted, Some(fsr_qual))
+        );
+        assert_eq!(
+            android.select(Anime4kM, ctx([1920, 1080], [1920, 1080], 24.), 0),
+            (Submitted, Some(restore_s))
+        );
+        assert_eq!(
+            android.select(ArtCnnC4F16, ctx([1920, 1080], [2247, 1264], 30.), 0),
+            (Submitted, Some(fsr_qual))
+        );
+        assert_eq!(
+            android.select(Fsrcnnx, ctx([1920, 1080], [2247, 1264], 30.), 0),
+            (Submitted, Some(fsr_perf))
+        );
+        assert_eq!(
+            android.select(ArtCnnC4F16, ctx([1920, 1080], [2247, 1264], 60.), 0),
+            (Submitted, Some(fsr_perf))
+        );
+        assert_eq!(
+            android.select(ArtCnnC4F16, ctx([1920, 1080], [2247, 1264], 90.), 0),
+            (Bypassed, None)
+        );
+        assert_eq!(
+            android.select(Anime4kS, ctx([1920, 1080], [2247, 1264], 30.), 0),
+            (Submitted, Some(restore_soft_s))
+        );
+        assert_eq!(
+            android.select(Anime4kM, ctx([1920, 1080], [2247, 1264], 30.), 0),
+            (Submitted, Some(restore_s))
+        );
+        assert_eq!(
+            android.select(Anime4kM, ctx([1920, 1080], [2247, 1264], 60.), 0),
+            (Submitted, Some(fsr_perf))
+        );
+        assert_eq!(
+            android.select(Anime4kS, ctx([1280, 720], [2247, 1264], 30.), 0),
+            (Submitted, Some(restore_up_soft_s))
+        );
+        assert_eq!(
+            android.select(Anime4kM, ctx([1280, 720], [2247, 1264], 30.), 0),
+            (Submitted, Some(restore_up_s))
+        );
+        assert_eq!(
+            android.select(ArtCnnC4F16, ctx([1280, 720], [2247, 1264], 30.), 0),
+            (Submitted, Some(fsr_qual))
+        );
+        assert_eq!(
+            android.select(ArtCnnC4F16, ctx([1280, 720], [1264, 711], 30.), 0),
+            (Bypassed, None)
+        );
+        assert_eq!(
+            android.select(Anime4kM, ctx([854, 480], [2247, 1264], 24.), 0),
+            (Submitted, Some(restore_up_m))
+        );
+        assert_eq!(
+            android.select(ArtCnnC4F16, ctx([854, 480], [2247, 1264], 24.), 0),
+            (Submitted, Some(P::Preset(Fsrcnnx)))
+        );
+        assert_eq!(
+            android.select(Anime4kS, ctx([854, 480], [1264, 711], 30.), 0),
+            (Submitted, Some(restore_up_soft_s))
+        );
+        assert_eq!(
+            android.select(ArtCnnC4F16, ctx([3840, 2160], [2247, 1264], 30.), 0),
+            (Direct, None)
+        );
+        assert_eq!(
+            android.select(
+                ArtCnnC4F16,
+                MobileVideoContext {
+                    range: Some(Pq),
+                    ..ctx([1920, 1080], [2247, 1264], 30.)
+                },
+                0
+            ),
+            (Direct, None)
+        );
+        assert_eq!(
+            android.select(
+                ArtCnnC4F16,
+                MobileVideoContext {
+                    bit_depth: Some(10),
+                    ..ctx([1920, 1080], [2247, 1264], 30.)
+                },
+                0
+            ),
+            (Direct, None)
+        );
+
+        assert_eq!(
+            android_sw.select(ArtCnnC4F16, ctx([1920, 1080], [2247, 1264], 30.), 0),
+            (Bypassed, None)
+        );
+        assert_eq!(
+            android_sw.select(ArtCnnC4F16, ctx([1280, 720], [2247, 1264], 30.), 0),
+            (Submitted, Some(fsr_perf))
+        );
+        assert_eq!(
+            android_sw.select(Fsrcnnx, ctx([1280, 720], [2247, 1264], 60.), 0),
+            (Bypassed, None)
+        );
+
+        assert_eq!(
+            apple.select(Anime4kM, ctx([1920, 1080], [2560, 1440], 24.), 0),
+            (Submitted, Some(restore_m))
+        );
+        assert_eq!(
+            apple.select(ArtCnnC4F16, ctx([1280, 720], [2560, 1440], 30.), 0),
+            (Submitted, Some(P::Preset(Fsrcnnx)))
+        );
+        assert_eq!(
+            apple_copy.select(ArtCnnC4F16, ctx([1920, 1080], [2560, 1440], 60.), 0),
+            (Submitted, Some(fsr_perf))
+        );
+
+        assert_eq!(
+            android.select(Anime4kM, ctx([1280, 720], [2247, 1264], 30.), 1),
+            (Recovered, Some(restore_up_soft_s))
+        );
+        assert_eq!(
+            android.select(Anime4kM, ctx([1280, 720], [2247, 1264], 30.), 2),
+            (Recovered, Some(P::Preset(Anime4kS)))
+        );
+        assert_eq!(
+            android.select(Anime4kM, ctx([1280, 720], [2247, 1264], 30.), 3),
+            (Recovered, Some(fsr_perf))
+        );
+        assert_eq!(
+            android.select(Anime4kM, ctx([1280, 720], [2247, 1264], 30.), 4),
+            (Recovered, Some(P::Cas))
+        );
+        assert_eq!(
+            android.select(Anime4kM, ctx([1280, 720], [2247, 1264], 30.), 5),
+            (Bypassed, None)
+        );
+
+        assert_eq!(
+            android.select(
+                ArtCnnC4F16,
+                MobileVideoContext { rgb: true, ..ctx([1920, 1080], [2247, 1264], 60.) },
+                0
+            ),
+            (Submitted, Some(fsr_perf))
+        );
+        assert_eq!(
+            android.select(
+                ArtCnnC4F16,
+                MobileVideoContext { rgb: true, ..ctx([1920, 1080], [2247, 1264], 30.) },
+                2
+            ),
+            (Bypassed, None)
+        );
+    }
+
+    #[test]
+    fn mobile_performance_guard_distinguishes_grace_vfr_mild_and_severe_overload() {
+        let mut guard = MobilePerformanceGuard::default();
+        let start = Instant::now();
+        guard.arm_grace(start, Duration::from_millis(1500));
+        assert_eq!(
+            guard.observe(start + Duration::from_secs(1), 25, Some(15.), Some(60.)),
+            OverloadSeverity::None
+        );
+        assert_eq!(
+            guard.observe(start + Duration::from_secs(2), 25, Some(24.), Some(30.)),
+            OverloadSeverity::None
+        );
+        assert_eq!(
+            guard.observe(start + Duration::from_secs(3), 25, Some(22.), Some(30.)),
+            OverloadSeverity::None
+        );
+        assert_eq!(
+            guard.observe(start + Duration::from_secs(4), 28, Some(29.), Some(30.)),
+            OverloadSeverity::None
+        );
+        assert_eq!(
+            guard.observe(start + Duration::from_secs(5), 31, Some(29.), Some(30.)),
+            OverloadSeverity::Mild
+        );
+        assert_eq!(
+            guard.observe(start + Duration::from_secs(6), 60, Some(10.), Some(60.)),
+            OverloadSeverity::None
+        );
+        assert_eq!(
+            guard.observe(start + Duration::from_secs(7), 85, Some(20.), Some(60.)),
+            OverloadSeverity::Severe
+        );
     }
 }

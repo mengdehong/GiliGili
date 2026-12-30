@@ -131,7 +131,9 @@ fn asset_belongs_to_platform(name: &str, platform: UpdatePlatform) -> bool {
                 || name.starts_with("giligili-windows-")
                 || name.starts_with("giligili-arch-")
         }
-        UpdatePlatform::Android => name.starts_with("giligili-android-"),
+        UpdatePlatform::Android => {
+            name == PackageKind::AndroidArm64Apk.asset_name() || name.starts_with("giligili-android-")
+        }
         UpdatePlatform::Ios => name.starts_with("giligili-ios-"),
         UpdatePlatform::Tvos => name.starts_with("giligili-tvos-"),
     }
@@ -225,7 +227,10 @@ fn fetch_manifest(
         let Ok(request) = requests.get(url) else {
             continue;
         };
-        let Ok(mut response) = request.header(header::CACHE_CONTROL, "no-cache").call_allow_not_found()
+        let Ok(mut response) = request
+            .no_retry()
+            .header(header::CACHE_CONTROL, "no-cache")
+            .call_allow_not_found()
         else {
             continue;
         };
@@ -665,8 +670,8 @@ mod tests {
             (PackageKind::AppImageX64, "giligili-linux-x64.AppImage"),
             (PackageKind::WindowsArm64, "giligili-windows-arm64.exe"),
             (PackageKind::WindowsX64, "giligili-windows-x64.exe"),
-            (PackageKind::AndroidArm64Apk, "giligili-android-arm64-v8a.apk"),
-            (PackageKind::AndroidTvArm64Apk, "giligili-android-tv-arm64-v8a.apk"),
+            (PackageKind::AndroidArm64Apk, "giligili-android.apk"),
+            (PackageKind::AndroidTvArm64Apk, "giligili-android-tv.apk"),
         ];
         for (kind, expected) in packages {
             let release = ReleaseResponse {
@@ -731,7 +736,8 @@ mod tests {
     }
 
     pub(super) fn with_staging<T>(run: impl FnOnce(&mut File) -> T) -> (T, Vec<u8>) {
-        let staging_path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let dir = tempfile::tempdir().unwrap();
+        let staging_path = dir.path().join("staging");
         let mut output = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -741,7 +747,6 @@ mod tests {
         let result = run(&mut output);
         drop(output);
         let staged = std::fs::read(&staging_path).unwrap();
-        std::fs::remove_file(staging_path).unwrap();
         (result, staged)
     }
 
@@ -905,19 +910,22 @@ mod tests {
             draft: false,
             prerelease: false,
             assets: vec![Asset {
-                name: "giligili-android-universal.apk".into(),
+                name: "giligili-android.apk".into(),
                 state: "uploaded".into(),
                 size: 3,
                 digest: Some(digest),
                 browser_download_url: format!(
-                    "https://github.com/{REPOSITORY}/releases/download/v0.2.2/giligili-android-universal.apk"
+                    "https://github.com/{REPOSITORY}/releases/download/v0.2.2/giligili-android.apk"
                 ),
             }],
         };
         assert!(android_only.matches_platform(UpdatePlatform::Android, None));
         assert!(
-            android_only
-                .matches_platform(UpdatePlatform::Android, Some(PackageKind::AndroidUniversalApk))
+            android_only.matches_platform(UpdatePlatform::Android, Some(PackageKind::AndroidArm64Apk))
+        );
+        assert!(
+            !android_only
+                .matches_platform(UpdatePlatform::Android, Some(PackageKind::AndroidTvArm64Apk))
         );
         assert!(!android_only.matches_platform(UpdatePlatform::Desktop, None));
         assert!(!android_only.matches_platform(UpdatePlatform::Desktop, Some(PackageKind::AppImageX64)));

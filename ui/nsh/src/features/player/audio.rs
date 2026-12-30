@@ -1,7 +1,7 @@
 use nsh_core::{ResizeMode, element::ImageSrc};
 
 use super::*;
-use mobile_client::playback::Choice;
+use nsh_client::playback::Choice;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Item {
@@ -16,7 +16,7 @@ impl Player {
     pub(in crate::features) fn can_browse_audio(self) -> bool {
         !self.shell.tv
             && (self.offline == Some(Kind::Audio)
-                || self.shell.online_audio && self.choices().is_some_and(Choices::audio_only))
+                || self.shell.caps.online_audio && self.choices().is_some_and(Choices::audio_only))
     }
 
     pub(in crate::features) fn audio_key(self, key: &str) {
@@ -83,13 +83,12 @@ impl Player {
                 .as_ref()
                 .map(|cover| ImageSrc::from(cover.uri().to_owned()))
         } else {
-            mobile_client::catalog::thumbnail(detail.video.cover.as_deref(), width)
-                .map(ImageSrc::from)
+            nsh_client::catalog::thumbnail(detail.video.cover.as_deref(), width).map(ImageSrc::from)
         }
     }
 
     pub(super) fn can_listen(self) -> bool {
-        self.shell.online_audio && self.with_catalog(|c| c.is_some_and(Playback::can_listen))
+        self.shell.caps.online_audio && self.with_catalog(|c| c.is_some_and(Playback::can_listen))
     }
 
     pub(super) fn toggle_audio(self) {
@@ -106,6 +105,17 @@ impl Player {
             let Some(playback) = c else {
                 return vec![];
             };
+            if self.shell.family == UiFamily::Phone && menu == Menu::Video && !playback.audio_only()
+            {
+                let qualities = playback.qualities();
+                if qualities.len() < 2 {
+                    return Vec::new();
+                }
+                return qualities
+                    .into_iter()
+                    .map(|(quality, label)| (label.to_owned(), Item::Track(Choice::Video(quality))))
+                    .collect();
+            }
             let mut items = vec![];
             if menu == Menu::Audio || playback.audio_only() {
                 if menu == Menu::Video {
@@ -118,12 +128,14 @@ impl Player {
                         .enumerate()
                         .map(|(index, label)| (label, Item::Track(Choice::Audio(index)))),
                 );
-                if playback.audio_routes().len() > 1 {
+                if (self.shell.family != UiFamily::Phone || playback.audio_only())
+                    && playback.audio_routes().len() > 1
+                {
                     items.push(("切换音频线路".into(), Item::AudioRoutesMenu));
                 }
             } else {
-                if self.shell.online_audio && playback.can_listen() {
-                    items.push(("仅播放音频".into(), Item::Track(Choice::AudioOnly(true))));
+                if self.shell.caps.online_audio && playback.can_listen() {
+                    items.push(("听视频".into(), Item::Track(Choice::AudioOnly(true))));
                 }
                 let automatic = if playback.video_choice().is_none() {
                     format!("自动 · {}", self.quality.get_untracked())
@@ -162,6 +174,8 @@ impl Player {
             let playback = c?;
             if menu == Menu::Audio || playback.audio_only() {
                 playback.audio_choice().map(Choice::Audio)
+            } else if self.shell.family == UiFamily::Phone {
+                playback.current_video_quality().map(Choice::Video)
             } else {
                 Some(
                     playback
@@ -188,53 +202,6 @@ impl Player {
         }
     }
 
-    pub(super) fn toggle_background(self) {
-        if !self.shell.background_audio || !self.audio_only() {
-            return;
-        }
-        if let Some(id) = self.session_id()
-            && self.with_native_untracked(|s| {
-                s.is_some_and(|s| s.background_audio || (s.audio_ready && s.playing))
-            })
-        {
-            self.video.command("backgroundAudio", json!(id));
-        } else {
-            self.message("开始播放音频后可开启后台播放");
-        }
-        self.reveal();
-    }
-
-    pub(super) fn background_button(self) -> View {
-        let ctx = self.shell.ui_ctx;
-        let active = computed(move || self.with_native(|s| s.is_some_and(|s| s.background_audio)));
-        let focused = move || self.tool.get() == Some(Tool::Background);
-        kit::player_chrome::hud_chip(
-            ctx,
-            move || {
-                if active.get() {
-                    "后台已开"
-                } else {
-                    "后台播放"
-                }
-            },
-            focused,
-            move || active.get(),
-            move || {
-                self.shell.note_touch_input();
-                self.tool.set(None);
-                self.toggle_background();
-            },
-        )
-        .test_id("background-audio")
-        .label(move || {
-            if active.get() {
-                "关闭后台播放"
-            } else {
-                "本集后台播放"
-            }
-        })
-    }
-
     pub(super) fn audio_artwork(self, height: Signal<f32>) -> View {
         let tv = self.shell.tv;
         let detail = self.detail.get();
@@ -243,7 +210,7 @@ impl Player {
         let title = if local.is_some() {
             "离线音频"
         } else {
-            "仅播放音频"
+            "听视频"
         };
         let header = move || if self.is_fullscreen() { 64. } else { 54. };
         let space = move || (height.get() - header() - self.controls_height.get()).max(0.);

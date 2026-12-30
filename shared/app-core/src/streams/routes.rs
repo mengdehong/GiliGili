@@ -1,8 +1,9 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use media_core::{
     playback::{CdnEndpoint, PlaybackInfo},
     source::Media,
+    time::Instant,
 };
 use url::{Origin, Url};
 

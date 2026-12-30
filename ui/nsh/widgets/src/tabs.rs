@@ -257,14 +257,7 @@ impl ScrollableTabs {
                                             .absolute()
                                             .pointer_events(PointerEvents::None)
                                             .follow(target)
-                                            .follow_transition(move || {
-                                                (!reduce_motion()).then(|| {
-                                                    nsh_core::LayoutTransition::new(
-                                                        nsh_core::LayoutCurve::EaseOut,
-                                                        130.,
-                                                    )
-                                                })
-                                            })
+                                            .follow_transition(tokens::motion::follow_selection)
                                             .top(px(3.))
                                             .bottom(px(3.))
                                             .rounded(move || px(ctx.get().controls().radii.small))
@@ -297,14 +290,7 @@ impl ScrollableTabs {
                                                 .absolute()
                                                 .pointer_events(PointerEvents::None)
                                                 .follow(target)
-                                                .follow_transition(move || {
-                                                    (!reduce_motion()).then(|| {
-                                                        nsh_core::LayoutTransition::new(
-                                                            nsh_core::LayoutCurve::EaseOut,
-                                                            130.,
-                                                        )
-                                                    })
-                                                })
+                                                .follow_transition(tokens::motion::follow_selection)
                                                 .mx(px(tokens::space::MD))
                                                 .bottom(px(if layout == ControlLayout::Phone {
                                                     2.
@@ -393,14 +379,15 @@ impl ScrollableTabs {
                                 if is_selected() {
                                     tokens::transparent()
                                 } else {
-                                    tokens::INK.rgba().opacity(0.04)
+                                    tokens::HOVER.rgba()
                                 }
                             } else {
                                 tokens::HOVER.rgba().opacity(0.65)
                             }
                         })
                     })
-                    .active(|s| s.opacity(0.75))
+                    .active(|s| s.bg(tokens::PRESSED))
+                    .map(crate::focus::feedback)
             })
             .role(AccessibilityRole::Tab)
             .label(label_text.clone())
@@ -425,13 +412,9 @@ impl ScrollableTabs {
                         text(label_text.clone())
                             .text_size(move || px(ctx.get().tabs().font))
                             .text_color(move || {
-                                (if (self.tinted
-                                    || layout == ControlLayout::Tv
-                                    || (layout == ControlLayout::Desktop && !self.leading))
-                                    && is_selected()
-                                {
+                                (if is_selected() {
                                     tokens::ACCENT
-                                } else if self.tinted || is_selected() || is_focused() {
+                                } else if self.tinted || is_focused() {
                                     tokens::INK
                                 } else {
                                     tokens::MUTED
@@ -503,6 +486,7 @@ impl ScrollableTabs {
 pub struct TopTabItem {
     pub label: Reactive<SharedString>,
     pub test_id: Option<SharedString>,
+    unread: Option<Memo<bool>>,
     long_press: Option<(&'static str, Rc<dyn Fn()>)>,
 }
 
@@ -511,12 +495,18 @@ impl TopTabItem {
         Self {
             label: label.into_reactive(),
             test_id: None,
+            unread: None,
             long_press: None,
         }
     }
 
     pub fn with_test_id(mut self, id: impl Into<SharedString>) -> Self {
         self.test_id = Some(id.into());
+        self
+    }
+
+    pub fn with_unread(mut self, unread: Memo<bool>) -> Self {
+        self.unread = Some(unread);
         self
     }
 
@@ -527,11 +517,18 @@ impl TopTabItem {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct TopTabs;
+pub struct TopTabs {
+    position: Option<AnimatedNode>,
+}
 
 impl TopTabs {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    pub fn position(mut self, position: impl Animated) -> Self {
+        self.position = Some(position.animated_node());
+        self
     }
 
     pub fn view<S: Into<Option<usize>>>(
@@ -545,21 +542,35 @@ impl TopTabs {
         let selected: Reactive<Option<usize>> = (move || selected().into()).into_reactive();
         let count = items.len();
         let stride = signal(0.);
-        let offset = animated_value(0.);
-        let previous = stored(None);
-        let active_index = selected.clone();
-        effect(move || {
-            let width = stride.get();
-            let index = active_index.get();
-            let last = previous.replace(index.map(|i| (i, width)));
-            let Some(index) = index else { return };
-            let x = width * index as f32;
-            if !reduce_motion() && last.is_some_and(|(i, w)| i != index && w == width) {
-                let _ = offset.timing(x, 125., Easing::EaseOut);
-            } else {
-                offset.set(x);
+        let slot_width = animated_value(0.);
+        let position = match self.position {
+            Some(external) => external,
+            None => {
+                let index = animated_value(0.);
+                let previous = stored(None);
+                let active_index = selected.clone();
+                effect(move || {
+                    let current = active_index.get();
+                    let last = previous.replace(current);
+                    let Some(current) = current else { return };
+                    let target = current as f32;
+                    if !reduce_motion()
+                        && last.is_some_and(|i| i != current)
+                        && stride.get_untracked() > 0.
+                    {
+                        let _ = index.timing(
+                            target,
+                            tokens::motion::TOP_TAB_MS,
+                            tokens::motion::DECELERATE,
+                        );
+                    } else {
+                        index.set(target);
+                    }
+                });
+                index.animated_node()
             }
-        });
+        };
+        let offset = position.mul(&slot_width);
 
         let indicator = (count > 0).then(|| {
             let selected_indicator = selected.clone();
@@ -568,7 +579,11 @@ impl TopTabs {
                 .inset_0()
                 .pointer_events(PointerEvents::None)
                 .on_layout(move |bounds: &Bounds<Points>| {
-                    stride.set(bounds.size.width.0 / count as f32)
+                    let width = bounds.size.width.0 / count as f32;
+                    if stride.get_untracked() != width {
+                        slot_width.set(width);
+                        stride.set(width);
+                    }
                 })
                 .child(
                     view()
@@ -660,6 +675,19 @@ impl TopTabs {
                                 .rgba()
                             })
                     })));
+                if let Some(unread) = item.unread {
+                    tab = tab.child(when(unread, || {
+                        view()
+                            .absolute()
+                            .left(relative(0.5))
+                            .ml(px(14.))
+                            .top(relative(0.25))
+                            .size(px(5.))
+                            .rounded_full()
+                            .bg(tokens::ACCENT)
+                            .pointer_events(PointerEvents::None)
+                    }));
+                }
                 if let Some((hint, action)) = item.long_press {
                     tab = hold_feedback(tab.hint(hint), &state, action);
                 }

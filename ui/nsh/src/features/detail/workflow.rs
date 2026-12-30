@@ -45,7 +45,7 @@ impl Details {
         self.observe_episode();
         effect(move || {
             let wide = self.inline.get().two_pane;
-            let visible = !self.player.fills_window();
+            let visible = !self.player_fills_window();
             untracked(|| {
                 if wide
                     && visible
@@ -154,7 +154,7 @@ impl Details {
 
     pub(super) fn workspace_nav_key(self, key: &str) -> bool {
         if !self.inline.get_untracked().two_pane
-            || self.player.fills_window()
+            || untracked(|| self.player_fills_window())
             || self.player.showing_story()
         {
             return false;

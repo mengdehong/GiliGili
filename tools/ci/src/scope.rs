@@ -23,7 +23,29 @@ fn all_previews() -> PreviewPlatforms {
 
 fn affected(path: &str) -> Jobs {
     let under = |roots: &[&str]| roots.iter().any(|p| path.starts_with(p));
-    if path.starts_with("docs/") || (!path.contains('/') && path.ends_with(".md")) {
+    if under(&["docs/", "website/", "apps/web/", "scripts/web/"])
+        || (!path.contains('/') && path.ends_with(".md"))
+        || matches!(
+            path,
+            ".gitignore"
+                | ".gitattributes"
+                | "LICENSE"
+                | ".github/publish-release"
+                | ".github/test-release"
+                | ".github/preview-tags.jq"
+                | ".github/android-installers"
+                | ".github/desktop-installers"
+                | ".github/select-runners"
+                | ".github/workflows/release.yml"
+                | ".github/workflows/preview.yml"
+                | ".github/workflows/website.yml"
+                | ".github/workflows/release-publish.yml"
+                | ".github/workflows/flatpak.yml"
+                | ".github/workflows/microsoft-store.yml"
+                | ".github/workflows/rife.yml"
+                | ".github/workflows/full-tests.yml"
+        )
+    {
         return Jobs::new();
     }
     if path.starts_with("apps/tvos/") && path.ends_with(".swift") {
@@ -45,7 +67,7 @@ fn affected(path: &str) -> Jobs {
     }
     if path == "Cargo.toml"
         || matches!(path, "scripts/libmpv-sources" | "scripts/desktop/fetch-source")
-        || under(&["shared/", "vendor/libmpv2-sys/"])
+        || under(&["shared/", "vendor/libmpv2-sys/", "assets/"])
     {
         return DESKTOP.into_iter().chain(["mobile"]).collect();
     }
@@ -119,9 +141,14 @@ fn affected(path: &str) -> Jobs {
     }
     if matches!(
         path,
-        ".github/workflows/linux-libmpv.yml" | ".github/actions/use-linux-libmpv/action.yml"
+        ".github/workflows/linux-libmpv.yml"
+            | ".github/actions/use-linux-libmpv/action.yml"
+            | ".github/actions/install-rustup/action.yml"
     ) {
         return Jobs::from(["linux"]);
+    }
+    if path == ".github/actions/build-libmpv/action.yml" {
+        return DESKTOP.into();
     }
     all()
 }
@@ -329,7 +356,21 @@ mod tests {
     fn select_affected_platforms() {
         for (path, jobs) in [
             ("docs/readme.md", Jobs::new()),
+            ("website/src/pages/index.astro", Jobs::new()),
+            ("apps/web/nsh/src/live.rs", Jobs::new()),
+            ("scripts/web/package-site.py", Jobs::new()),
             ("README.md", Jobs::new()),
+            (".gitignore", Jobs::new()),
+            ("LICENSE", Jobs::new()),
+            (".github/workflows/release.yml", Jobs::new()),
+            (".github/workflows/preview.yml", Jobs::new()),
+            (".github/publish-release", Jobs::new()),
+            (".github/actions/build-libmpv/action.yml", DESKTOP.into()),
+            (".github/actions/install-rustup/action.yml", Jobs::from(["linux"])),
+            (
+                "assets/icons/iconoir/wifi.svg",
+                Jobs::from(["linux", "macos", "windows", "mobile"]),
+            ),
             ("apps/tvos/Tests/MediaTests.swift", Jobs::from(["apple"])),
             ("scripts/mobile/tvos", MOBILE.into()),
             ("apps/tvos/Cargo.toml", Jobs::from(["mobile"])),

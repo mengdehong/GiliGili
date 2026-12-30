@@ -1,76 +1,34 @@
-mod selection;
-pub use selection::{Batch, Field, Item, MAX_BATCH, Selection};
+pub use nsh_client::downloads::*;
 
 use std::{
     collections::BTreeSet,
+    num::NonZeroU32,
     path::{Component, Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, MutexGuard, atomic::Ordering},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
 
-pub use app_core::offline::{Key, Options, Progress, State, UpdateKind};
 use app_core::{
-    Application, RequestError, VideoDetail,
-    offline::{Entry, FetchContext, GroupKey, Metadata, Query, QueueStore, Scheduler},
+    Application, RequestError,
+    accounts::Purpose,
+    offline::{Entry, FetchContext, Query, QueueStore, Scheduler},
     streams::VideoQuality,
 };
-use media_core::source::{LocalMedia, LocalTracks};
+use media_core::source::LocalTracks;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum NetworkKind {
-    #[default]
-    Unknown,
-    Offline,
-    Wifi,
-    Cellular,
-    Wired,
-    Other,
-}
+const MAX_TASKS: usize = 1000;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NetworkState {
-    pub kind: NetworkKind,
-    pub metered: bool,
-}
-
-impl NetworkState {
-    pub const fn new(kind: NetworkKind, metered: bool) -> Self {
-        Self { kind, metered }
-    }
-
-    pub const fn allows_wifi_only(self) -> bool {
-        !self.metered && !matches!(self.kind, NetworkKind::Cellular | NetworkKind::Offline)
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct BackgroundProgress {
-    pub active: bool,
-    pub background_running: bool,
-    pub waiting_for_wifi: bool,
-    pub active_count: usize,
-    pub current_title: Option<String>,
-    pub bytes: u64,
-    pub total: Option<u64>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct BatchReport {
-    pub succeeded: usize,
-    pub skipped: usize,
-    pub failed: usize,
-}
-
-type BackgroundObserver = Arc<dyn Fn(BackgroundProgress) + Send + Sync>;
-
-#[derive(Clone)]
-pub struct Downloads(Arc<Owner>);
-
-struct Owner {
+struct NativeDownloads {
     shared: Arc<Shared>,
     app: Application,
     root: PathBuf,
+    #[cfg(any(test, feature = "test-fixtures"))]
+    worker: Mutex<Option<thread::JoinHandle<()>>>,
+    legacy_progress_hydrated: AtomicBool,
 }
 
 struct Shared {
@@ -206,6 +164,7 @@ impl Queue {
         });
         BackgroundProgress {
             active,
+            transferring: current.is_some_and(|entry| entry.state == State::Downloading),
             background_running: active
                 && !self.lifecycle.is_foreground()
                 && self.background_download_active(),
@@ -234,8 +193,6 @@ impl Queue {
     }
 }
 
-/// Reserve only the affected entry. Never hold the queue lock over HTTP.
-/// Other entries can transfer, update progress or be removed concurrently.
 struct UpdateGuard<'a>(&'a Shared);
 
 impl Drop for UpdateGuard<'_> {
@@ -246,61 +203,14 @@ impl Drop for UpdateGuard<'_> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Updated {
-    pub subtitles: usize,
-    pub chapters: usize,
-}
-
-/// A local image candidate. Never use the remote URL from the download
-/// catalog when rendering offline content.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Poster(String);
-
-impl Poster {
-    pub fn uri(&self) -> &str {
-        &self.0
+fn poster_for_entry(entry: &Entry, root: &Path, host: &Path) -> Option<Poster> {
+    if entry.state != State::Complete || entry.episode.cover.is_none() {
+        return None;
     }
-
-    fn for_entry(entry: &Entry, root: &Path, host: &Path) -> Option<Self> {
-        if entry.state != State::Complete || entry.episode.cover.is_none() {
-            return None;
-        }
-        let path = host_path(&storage::offline::cover_path(entry), root, host).ok()?;
-        url::Url::from_file_path(path)
-            .ok()
-            .map(|url| Self(url.into()))
-    }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub struct Row {
-    pub key: Key,
-    pub title: String,
-    pub cover: Option<Poster>,
-    pub quality: Option<VideoQuality>,
-    pub order: (u32, u32),
-    pub group: GroupKey,
-    pub state: State,
-    pub progress: Progress,
-    pub duration_ms: u64,
-    pub position_ms: u64,
-}
-
-pub struct Snapshot {
-    pub rows: Vec<Row>,
-    pub hidden_complete: Vec<Row>,
-    pub notice: Option<String>,
-    pub waiting_for_wifi: bool,
-}
-
-pub struct OfflinePlayback {
-    pub cover: Option<Poster>,
-    pub season_kind: Option<app_core::pgc::SeasonKind>,
-    pub detail: VideoDetail,
-    pub media: LocalMedia,
-    pub metadata: Metadata,
-    pub position_ms: u64,
+    let path = host_path(&storage::offline::cover_path(entry), root, host).ok()?;
+    url::Url::from_file_path(path)
+        .ok()
+        .map(|url| Poster::new(url.into()))
 }
 
 fn failure(message: &str) -> RequestError {
@@ -364,7 +274,7 @@ fn emit_background(notification: Option<(BackgroundObserver, BackgroundProgress)
     }
 }
 
-impl Drop for Owner {
+impl Drop for NativeDownloads {
     fn drop(&mut self) {
         let notification = if let Ok(mut queue) = self.shared.state.lock() {
             let _ = pause_all(&mut queue);
@@ -375,6 +285,12 @@ impl Drop for Owner {
             None
         };
         self.shared.wake.notify_all();
+        #[cfg(any(test, feature = "test-fixtures"))]
+        if let Some(worker) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take()
+            && worker.thread().id() != thread::current().id()
+        {
+            let _ = worker.join();
+        }
         emit_background(notification);
     }
 }
@@ -387,8 +303,6 @@ fn hold_active(queue: &mut Queue) -> Result<(), String> {
     queue.scheduler.hold_active(queue.store.as_mut())
 }
 
-// Android may bind-mount the same files under /data/data and /data/user/… .
-// Storage uses the canonical directory. Hand the host its own spelling of it.
 fn host_path(path: &Path, canonical: &Path, host: &Path) -> Result<PathBuf, RequestError> {
     let invalid = || failure("离线文件不在本机下载目录中。");
     let relative = path.strip_prefix(canonical).map_err(|_| invalid())?;
@@ -402,59 +316,136 @@ fn host_path(path: &Path, canonical: &Path, host: &Path) -> Result<PathBuf, Requ
     Ok(host.join(relative))
 }
 
-impl Downloads {
-    pub fn open(app: Application) -> Result<Self, RequestError> {
-        let root = app.offline().default_path().map_err(queue_error)?;
-        let root = app
-            .offline()
-            .prepare_directory(&root)
-            .map_err(|_| failure("无法创建应用私有离线目录。"))?;
-        let store = app.offline().open_queue().map_err(queue_error)?;
-        if store
+pub fn open(app: Application) -> Result<Downloads, RequestError> {
+    let root = app.offline().default_path().map_err(queue_error)?;
+    let root = app
+        .offline()
+        .prepare_directory(&root)
+        .map_err(|_| failure("无法创建应用私有离线目录。"))?;
+    let store = app.offline().open_queue().map_err(queue_error)?;
+    if store
+        .entries()
+        .iter()
+        .any(|entry| !entry.directory().starts_with(root.join("giligili-cache")))
+    {
+        return Err(failure("离线索引引用了应用私有目录以外的位置。"));
+    }
+    from_store(app, root, store)
+}
+
+#[cfg(test)]
+pub(crate) fn open_in(app: Application, root: PathBuf) -> Result<Downloads, RequestError> {
+    let store = storage::offline::Queue::open(&root).map_err(queue_error)?;
+    from_store(app, root, Box::new(store))
+}
+
+fn from_store(
+    app: Application,
+    root: PathBuf,
+    store: Box<dyn QueueStore>,
+) -> Result<Downloads, RequestError> {
+    let mut queue = Queue {
+        store,
+        scheduler: Scheduler::default(),
+        lifecycle: QueueLifecycle::Background,
+        background_supported: false,
+        background_active: false,
+        wifi_only: false,
+        network: NetworkState::default(),
+        notice: None,
+        observer: None,
+        last_emit: None,
+    };
+    pause_all(&mut queue).map_err(queue_error)?;
+    let shared = Arc::new(Shared {
+        state: Mutex::new(queue),
+        wake: Condvar::new(),
+    });
+    let worker = shared.clone();
+    let remote = app.clone();
+    let handle = thread::Builder::new()
+        .name("giligili-download".into())
+        .spawn(move || run(worker, remote))
+        .map_err(|_| failure("无法启动离线工作线程。"))?;
+    #[cfg(not(any(test, feature = "test-fixtures")))]
+    let _ = handle;
+    Ok(Downloads::new(Arc::new(NativeDownloads {
+        shared,
+        app,
+        root,
+        #[cfg(any(test, feature = "test-fixtures"))]
+        worker: Mutex::new(Some(handle)),
+        legacy_progress_hydrated: AtomicBool::new(false),
+    })))
+}
+
+impl NativeDownloads {
+    fn hydrate_legacy_progress(&self, queue: &mut Queue) {
+        if self.legacy_progress_hydrated.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let missing: Vec<Key> = queue
+            .store
             .entries()
             .iter()
-            .any(|entry| !entry.directory().starts_with(root.join("giligili-cache")))
-        {
-            return Err(failure("离线索引引用了应用私有目录以外的位置。"));
+            .filter(|entry| {
+                entry.state == State::Complete
+                    && entry.progress.bytes == 0
+                    && entry.progress.total.is_none()
+            })
+            .map(Entry::key)
+            .collect();
+        for key in missing {
+            queue.store.refresh_progress(&key);
         }
-        let mut queue = Queue {
-            store,
-            scheduler: Scheduler::default(),
-            lifecycle: QueueLifecycle::Background,
-            background_supported: false,
-            background_active: false,
-            wifi_only: false,
-            network: NetworkState::default(),
-            notice: None,
-            observer: None,
-            last_emit: None,
-        };
-        pause_all(&mut queue).map_err(queue_error)?;
-        let shared = Arc::new(Shared {
-            state: Mutex::new(queue),
-            wake: Condvar::new(),
-        });
-        let worker = shared.clone();
-        let remote = app.clone();
-        thread::Builder::new()
-            .name("giligili-download".into())
-            .spawn(move || run(worker, remote))
-            .map_err(|_| failure("无法启动离线工作线程。"))?;
-        Ok(Self(Arc::new(Owner { shared, app, root })))
     }
 
-    pub fn media_bytes(&self) -> Result<u64, RequestError> {
-        let queue = self.0.shared.lock()?;
+    fn refresh_one(
+        &self,
+        entry: &Entry,
+        kind: UpdateKind,
+        sponsor_server: Option<&url::Url>,
+    ) -> Result<(), RequestError> {
+        let change = if kind == UpdateKind::Sponsor && entry.episode.episode_id.is_none() {
+            self.app
+                .refresh_offline(
+                    entry,
+                    kind,
+                    FetchContext {
+                        cookie: None,
+                        sponsor_server,
+                    },
+                )
+                .map_err(queue_error)?
+        } else {
+            self.app
+                .refresh_download(entry, kind)
+                .map_err(queue_error)?
+        };
+        if matches!(change, app_core::offline::RefreshChange::Group(_)) {
+            let mut queue = self.shared.lock()?;
+            Scheduler::record_refresh(queue.store.as_mut(), &entry.key(), change)
+                .map_err(queue_error)?;
+        }
+        Ok(())
+    }
+}
+
+impl Backend for NativeDownloads {
+    fn media_bytes(&self) -> Result<u64, RequestError> {
+        let mut queue = self.shared.lock()?;
+        self.hydrate_legacy_progress(&mut queue);
         Ok(queue.store.entries().iter().fold(0u64, |bytes, entry| {
             bytes.saturating_add(entry.progress.bytes)
         }))
     }
 
-    pub fn snapshot(&self, search: &str) -> Result<Snapshot, RequestError> {
+    fn snapshot(&self, search: &str) -> Result<Snapshot, RequestError> {
         let search = Query::new(search);
         let host = storage::offline::media_root().map_err(queue_error)?;
-        let media = self.0.root.join("giligili-cache");
-        let queue = self.0.shared.lock()?;
+        let media = self.root.join("giligili-cache");
+        let mut queue = self.shared.lock()?;
+        self.hydrate_legacy_progress(&mut queue);
         let mut rows = Vec::new();
         let mut hidden_complete = Vec::new();
         for entry in queue.store.entries() {
@@ -474,7 +465,7 @@ impl Downloads {
                 } else {
                     format!("{} · {}", entry.episode.title, entry.episode.video_title)
                 },
-                cover: Poster::for_entry(entry, &media, &host),
+                cover: poster_for_entry(entry, &media, &host),
                 quality: match entry.options {
                     Options::Video { video, .. } => VideoQuality::from_code(video),
                     Options::Audio { .. } => None,
@@ -501,8 +492,8 @@ impl Downloads {
         })
     }
 
-    pub fn set_background_supported(&self, supported: bool) -> Result<(), RequestError> {
-        let mut queue = self.0.shared.lock()?;
+    fn set_background_supported(&self, supported: bool) -> Result<(), RequestError> {
+        let mut queue = self.shared.lock()?;
         queue.background_supported = supported;
         if !supported && queue.background_active {
             queue.background_active = false;
@@ -510,16 +501,13 @@ impl Downloads {
         }
         let notification = queue.take_notification(false);
         drop(queue);
-        self.0.shared.wake.notify_one();
+        self.shared.wake.notify_one();
         emit_background(notification);
         Ok(())
     }
 
-    pub fn set_background_observer(
-        &self,
-        observer: BackgroundObserver,
-    ) -> Result<(), RequestError> {
-        let mut queue = self.0.shared.lock()?;
+    fn set_background_observer(&self, observer: BackgroundObserver) -> Result<(), RequestError> {
+        let mut queue = self.shared.lock()?;
         queue.observer = Some(observer);
         queue.last_emit = None;
         let notification = queue.take_notification(false);
@@ -528,24 +516,24 @@ impl Downloads {
         Ok(())
     }
 
-    pub fn background_progress(&self) -> Result<BackgroundProgress, RequestError> {
-        let queue = self.0.shared.lock()?;
+    fn background_progress(&self) -> Result<BackgroundProgress, RequestError> {
+        let queue = self.shared.lock()?;
         Ok(queue.background_progress())
     }
 
-    pub fn suspend_background(&self) -> Result<(), RequestError> {
-        let mut queue = self.0.shared.lock()?;
+    fn suspend_background(&self) -> Result<(), RequestError> {
+        let mut queue = self.shared.lock()?;
         queue.background_active = false;
         pause_all(&mut queue).map_err(queue_error)?;
         let notification = queue.take_notification(false);
         drop(queue);
-        self.0.shared.wake.notify_one();
+        self.shared.wake.notify_one();
         emit_background(notification);
         Ok(())
     }
 
-    pub fn set_foreground(&self, foreground: bool) -> Result<(), RequestError> {
-        let mut queue = self.0.shared.lock()?;
+    fn set_foreground(&self, foreground: bool) -> Result<(), RequestError> {
+        let mut queue = self.shared.lock()?;
         queue.lifecycle.set_foreground(foreground);
         if foreground {
             queue.background_active = false;
@@ -557,13 +545,13 @@ impl Downloads {
         }
         let notification = queue.take_notification(false);
         drop(queue);
-        self.0.shared.wake.notify_one();
+        self.shared.wake.notify_one();
         emit_background(notification);
         Ok(())
     }
 
-    pub fn set_wifi_only(&self, wifi_only: bool) -> Result<(), RequestError> {
-        let mut queue = self.0.shared.lock()?;
+    fn set_wifi_only(&self, wifi_only: bool) -> Result<(), RequestError> {
+        let mut queue = self.shared.lock()?;
         if queue.wifi_only == wifi_only {
             return Ok(());
         }
@@ -573,13 +561,13 @@ impl Downloads {
         }
         let notification = queue.take_notification(false);
         drop(queue);
-        self.0.shared.wake.notify_one();
+        self.shared.wake.notify_one();
         emit_background(notification);
         Ok(())
     }
 
-    pub fn set_network(&self, network: NetworkState) -> Result<(), RequestError> {
-        let mut queue = self.0.shared.lock()?;
+    fn set_network(&self, network: NetworkState) -> Result<(), RequestError> {
+        let mut queue = self.shared.lock()?;
         if queue.network == network {
             return Ok(());
         }
@@ -589,13 +577,13 @@ impl Downloads {
         }
         let notification = queue.take_notification(false);
         drop(queue);
-        self.0.shared.wake.notify_one();
+        self.shared.wake.notify_one();
         emit_background(notification);
         Ok(())
     }
 
-    pub fn set_paused(&self, paused: bool) -> Result<(), RequestError> {
-        let mut queue = self.0.shared.lock()?;
+    fn set_paused(&self, paused: bool) -> Result<(), RequestError> {
+        let mut queue = self.shared.lock()?;
         if !paused && !queue.lifecycle.is_foreground() && !queue.background_download_active() {
             return Err(failure("请返回应用前台后继续下载。"));
         }
@@ -610,13 +598,13 @@ impl Downloads {
         }
         let notification = queue.take_notification(false);
         drop(queue);
-        self.0.shared.wake.notify_one();
+        self.shared.wake.notify_one();
         emit_background(notification);
         Ok(())
     }
 
-    pub fn pause(&self, key: &Key) -> Result<(), RequestError> {
-        let mut queue = self.0.shared.lock()?;
+    fn pause(&self, key: &Key) -> Result<(), RequestError> {
+        let mut queue = self.shared.lock()?;
         let Some(mut entry) = queue.store.get(key).cloned() else {
             return Err(failure("离线任务不存在。"));
         };
@@ -640,8 +628,8 @@ impl Downloads {
         Ok(())
     }
 
-    pub fn resume(&self, key: &Key) -> Result<(), RequestError> {
-        let mut queue = self.0.shared.lock()?;
+    fn resume(&self, key: &Key) -> Result<(), RequestError> {
+        let mut queue = self.shared.lock()?;
         if !queue.lifecycle.is_foreground() && !queue.background_download_active() {
             return Err(failure("请返回应用前台后继续下载。"));
         }
@@ -669,13 +657,13 @@ impl Downloads {
         }
         let notification = queue.take_notification(false);
         drop(queue);
-        self.0.shared.wake.notify_one();
+        self.shared.wake.notify_one();
         emit_background(notification);
         Ok(())
     }
 
-    pub fn remove(&self, key: &Key) -> Result<(), RequestError> {
-        let mut queue = self.0.shared.lock()?;
+    fn remove(&self, key: &Key) -> Result<(), RequestError> {
+        let mut queue = self.shared.lock()?;
         if queue.lifecycle.is_updating(key) {
             return Err(failure("正在更新这条视频的离线数据，请稍后再试。"));
         }
@@ -692,7 +680,7 @@ impl Downloads {
         Ok(())
     }
 
-    pub fn remove_many(&self, keys: &[Key]) -> Result<BatchReport, RequestError> {
+    fn remove_many(&self, keys: &[Key]) -> Result<BatchReport, RequestError> {
         if keys.is_empty() {
             return Err(failure("请先选择要删除的离线任务。"));
         }
@@ -710,39 +698,7 @@ impl Downloads {
         Ok(report)
     }
 
-    fn refresh_one(
-        &self,
-        entry: &Entry,
-        kind: UpdateKind,
-        sponsor_server: Option<&url::Url>,
-    ) -> Result<(), RequestError> {
-        let change = if kind == UpdateKind::Sponsor && entry.episode.episode_id.is_none() {
-            self.0
-                .app
-                .refresh_offline(
-                    entry,
-                    kind,
-                    FetchContext {
-                        cookie: None,
-                        sponsor_server,
-                    },
-                )
-                .map_err(queue_error)?
-        } else {
-            self.0
-                .app
-                .refresh_download(entry, kind)
-                .map_err(queue_error)?
-        };
-        if matches!(change, app_core::offline::RefreshChange::Group(_)) {
-            let mut queue = self.0.shared.lock()?;
-            Scheduler::record_refresh(queue.store.as_mut(), &entry.key(), change)
-                .map_err(queue_error)?;
-        }
-        Ok(())
-    }
-
-    pub fn refresh_entry(
+    fn refresh_entry(
         &self,
         key: &Key,
         kind: UpdateKind,
@@ -753,11 +709,11 @@ impl Downloads {
                 "仅音频任务不下载字幕和分段。".into(),
             ));
         }
-        let (entry, _guard) = self.0.shared.start_update(key)?;
+        let (entry, _guard) = self.shared.start_update(key)?;
         self.refresh_one(&entry, kind, sponsor_server)
     }
 
-    pub fn refresh_entries(
+    fn refresh_entries(
         &self,
         keys: &[Key],
         kind: UpdateKind,
@@ -766,7 +722,7 @@ impl Downloads {
         if keys.is_empty() {
             return Err(failure("请先选择要更新的离线任务。"));
         }
-        let (entries, _guard) = self.0.shared.start_updates(keys)?;
+        let (entries, _guard) = self.shared.start_updates(keys)?;
         let mut report = BatchReport::default();
         for entry in entries {
             if kind == UpdateKind::PlayInfo
@@ -783,19 +739,17 @@ impl Downloads {
         Ok(report)
     }
 
-    pub fn update_play_info(&self, key: &Key) -> Result<Updated, RequestError> {
+    fn update_play_info(&self, key: &Key) -> Result<Updated, RequestError> {
         if key.kind != app_core::offline::Kind::Video {
             return Err(RequestError::Unavailable(
                 "仅音频任务不下载字幕和分段。".into(),
             ));
         }
-        let (entry, _guard) = self.0.shared.start_update(key)?;
-        self.0
-            .app
+        let (entry, _guard) = self.shared.start_update(key)?;
+        self.app
             .refresh_download(&entry, UpdateKind::PlayInfo)
             .map_err(|_| failure("字幕和分段信息未能完整更新，原有内容已保留。"))?;
         let metadata = self
-            .0
             .app
             .offline()
             .metadata(&entry)
@@ -806,9 +760,9 @@ impl Downloads {
         })
     }
 
-    pub fn local(&self, key: &Key, remember: bool) -> Result<OfflinePlayback, RequestError> {
+    fn local(&self, key: &Key, remember: bool) -> Result<OfflinePlayback, RequestError> {
         let entry = {
-            let queue = self.0.shared.lock()?;
+            let queue = self.shared.lock()?;
             queue
                 .store
                 .get(key)
@@ -817,14 +771,13 @@ impl Downloads {
                 .ok_or_else(|| failure("离线任务尚未完成。"))?
         };
         let mut media = self
-            .0
             .app
             .offline()
             .media(&entry)
             .map_err(|_| failure("离线媒体缺失或损坏，请删除后重新下载。"))?;
-        let host = self.0.app.offline().default_path().map_err(queue_error)?;
+        let host = self.app.offline().default_path().map_err(queue_error)?;
         let adapt = |path: &mut PathBuf| -> Result<(), RequestError> {
-            *path = host_path(path, &self.0.root, &host)?;
+            *path = host_path(path, &self.root, &host)?;
             Ok(())
         };
         match &mut media.tracks {
@@ -839,13 +792,12 @@ impl Downloads {
             LocalTracks::Audio(path) => adapt(path)?,
         }
         let metadata = self
-            .0
             .app
             .offline()
             .metadata(&entry)
             .map_err(|_| failure("无法读取离线播放信息。"))?;
         Ok(OfflinePlayback {
-            cover: Poster::for_entry(&entry, &self.0.root, &host),
+            cover: poster_for_entry(&entry, &self.root, &host),
             season_kind: entry
                 .episode
                 .group
@@ -862,41 +814,77 @@ impl Downloads {
         })
     }
 
-    pub fn danmaku(&self, key: &Key) -> Option<app_core::danmaku::Segment> {
+    fn danmaku(&self, key: &Key) -> Option<app_core::danmaku::Segment> {
         let entry = {
-            let queue = self.0.shared.lock().ok()?;
+            let queue = self.shared.lock().ok()?;
             queue
                 .store
                 .get(key)
                 .filter(|entry| entry.state == State::Complete)?
                 .clone()
         };
-        let bytes = self.0.app.offline().danmaku(&entry).ok()?;
+        let bytes = self.app.offline().danmaku(&entry).ok()?;
         if bytes.len() > 16 * 1024 * 1024 {
             return None;
         }
-        self.0.app.danmaku().decode_danmaku_segment(&bytes).ok()
+        self.app.danmaku().decode_danmaku_segment(&bytes).ok()
     }
 
-    /// Device downloads have their own progress, independent of the
-    /// account-scoped history. Reject any late writes from older players.
-    pub fn clear_positions(&self) -> Result<(), RequestError> {
-        let mut queue = self.0.shared.lock()?;
+    fn clear_positions(&self) -> Result<(), RequestError> {
+        let mut queue = self.shared.lock()?;
         crate::history::invalidate();
         Scheduler::clear_positions(queue.store.as_mut()).map_err(queue_error)
     }
 
-    pub fn save_position(
+    fn save_position(
         &self,
         key: &Key,
         position_ms: u64,
         recording: crate::history::Recording,
     ) -> Result<(), RequestError> {
         recording.check()?;
-        let mut queue = self.0.shared.lock()?;
+        let mut queue = self.shared.lock()?;
         recording.check()?;
         Scheduler::save_position(queue.store.as_mut(), key, position_ms).map_err(queue_error)?;
         Ok(())
+    }
+
+    fn selection(
+        &self,
+        detail: &crate::catalog::Detail,
+        part: NonZeroU32,
+        preferred: (u32, Option<u32>),
+    ) -> Result<Selection, RequestError> {
+        let is_foreground = self.shared.lock()?.lifecycle.is_foreground();
+        Selection::build(&self.app, detail, part, preferred, is_foreground, || {
+            let queue = self.shared.lock()?;
+            Ok(queue.store.entries().to_vec())
+        })
+    }
+
+    fn enqueue(&self, batch: Batch) -> Result<usize, RequestError> {
+        let (mut episodes, options, identity) = batch.into_parts();
+        self.app.verify_reader(Purpose::Playback, identity)?;
+        let mut queue = self.shared.lock()?;
+        if !queue.lifecycle.is_foreground() {
+            return Err(failure("应用已离开前台，未添加下载。"));
+        }
+        episodes.retain(|ep| queue.store.get(&options.kind().key(ep)).is_none());
+        if episodes.is_empty() {
+            return Ok(0);
+        }
+        if queue.store.entries().len() + episodes.len() > MAX_TASKS {
+            return Err(failure("任务总数将超过 1000，请减少选择或移除旧任务。"));
+        }
+        let count = queue
+            .store
+            .enqueue(episodes, options, identity, &self.root)
+            .map_err(queue_error)?;
+        let notification = queue.take_notification(false);
+        drop(queue);
+        self.shared.wake.notify_one();
+        emit_background(notification);
+        Ok(count)
     }
 }
 
@@ -1005,7 +993,7 @@ mod tests {
     use super::*;
     use app_core::accounts::Identity;
     use app_core::{download::Episode, links::Bvid, offline::Kind};
-    use std::num::{NonZeroU32, NonZeroU64};
+    use std::num::NonZeroU64;
 
     fn episode() -> Episode {
         Episode {
@@ -1020,6 +1008,70 @@ mod tests {
             duration_ms: 10000,
             group: None,
         }
+    }
+
+    #[test]
+    fn deferred_downloads_apply_pending_policies_and_recover_entries() -> Result<(), String> {
+        use app_core::offline::OfflineFiles;
+        use storage::offline::LocalFiles;
+
+        let dir = crate::IsolatedProcessGuard::new().unwrap();
+        crate::set_roots(dir.files(), dir.cache()).unwrap();
+        let root = LocalFiles
+            .prepare_directory(&LocalFiles.default_path()?)
+            .unwrap();
+        let mut queue = LocalFiles.open_queue()?;
+        let complete = episode();
+        let active = Episode {
+            cid: NonZeroU64::MIN,
+            ..episode()
+        };
+        queue.enqueue(
+            vec![complete.clone(), active],
+            Options::Video {
+                video: 80,
+                audio: Some(30280),
+                play_info: true,
+            },
+            Identity::Guest,
+            &root,
+        )?;
+        for mut entry in queue.entries().to_vec() {
+            std::fs::create_dir_all(entry.directory()).unwrap();
+            entry.state = if entry.episode.cid == complete.cid {
+                State::Complete
+            } else {
+                State::Downloading
+            };
+            queue.replace(entry)?;
+        }
+        drop(queue);
+
+        let client = futures_executor::block_on(crate::open_with_replay(
+            dir.files(),
+            dir.cache(),
+            true,
+            true,
+        ))
+        .unwrap();
+        client.set_background_downloads(true);
+        let mut stream = client.background_download_stream();
+        client.set_network(NetworkState::new(NetworkKind::Wifi, false));
+        client.set_visible(true);
+        client.start_downloads();
+        let downloads = client.downloads().ok_or("downloads unavailable")?;
+        let rows = downloads.snapshot("").unwrap().rows;
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|row| row.state == State::Complete));
+        assert!(rows.iter().any(|row| row.state == State::Paused));
+        assert_eq!(
+            futures_executor::block_on(stream.next_change()),
+            Some(downloads.background_progress().unwrap().into())
+        );
+        downloads.set_paused(false).unwrap();
+        client.suspend_background_downloads();
+        assert!(!downloads.background_progress().unwrap().active);
+        Ok(())
     }
 
     #[test]
@@ -1039,17 +1091,17 @@ mod tests {
             Identity::Guest,
             root.to_path_buf(),
         );
-        assert!(Poster::for_entry(&entry, &canonical, host).is_none());
+        assert!(poster_for_entry(&entry, &canonical, host).is_none());
         entry.state = State::Complete;
-        assert!(Poster::for_entry(&entry, Path::new("/other"), host).is_none());
-        let poster = Poster::for_entry(&entry, &canonical, host).unwrap();
+        assert!(poster_for_entry(&entry, Path::new("/other"), host).is_none());
+        let poster = poster_for_entry(&entry, &canonical, host).unwrap();
         let local = url::Url::parse(poster.uri())
             .unwrap()
             .to_file_path()
             .unwrap();
         assert_eq!(local, host.join("BV1B7411m7LV/41/cover.img"));
         entry.episode.cover = None;
-        assert!(Poster::for_entry(&entry, &canonical, host).is_none());
+        assert!(poster_for_entry(&entry, &canonical, host).is_none());
     }
 
     #[test]
@@ -1325,27 +1377,6 @@ mod tests {
     }
 
     #[test]
-    fn network_policy_distinguishes_unmetered_links_from_cellular_metered_and_offline() {
-        for allowed in [
-            NetworkState::new(NetworkKind::Wifi, false),
-            NetworkState::new(NetworkKind::Wired, false),
-            NetworkState::new(NetworkKind::Unknown, false),
-            NetworkState::new(NetworkKind::Other, false),
-        ] {
-            assert!(allowed.allows_wifi_only(), "{allowed:?} should be allowed");
-        }
-        for blocked in [
-            NetworkState::new(NetworkKind::Cellular, false),
-            NetworkState::new(NetworkKind::Cellular, true),
-            NetworkState::new(NetworkKind::Wifi, true),
-            NetworkState::new(NetworkKind::Wired, true),
-            NetworkState::new(NetworkKind::Offline, false),
-        ] {
-            assert!(!blocked.allows_wifi_only(), "{blocked:?} should be blocked");
-        }
-    }
-
-    #[test]
     fn wifi_only_on_cellular_holds_and_pauses_active_without_failing_and_resumes_on_wifi() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = storage::offline::Queue::open(dir.path()).unwrap();
@@ -1530,6 +1561,7 @@ mod tests {
         let progress = queue.background_progress();
         assert!(progress.active);
         assert!(progress.background_running);
+        assert!(progress.transferring);
         assert_eq!(progress.active_count, 2);
 
         queue.network = NetworkState::new(NetworkKind::Cellular, true);

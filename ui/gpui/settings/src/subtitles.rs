@@ -3,11 +3,11 @@ use media_core::playback::{SubtitleOptions, SubtitlePolicy};
 
 use crate::{
     Card, SettingsView,
-    controls::{disclosure_row, segmented, step_control},
+    controls::{CONTROL_WIDTH, disclosure_row, editable_presets, segmented, Adjustment, Unit},
     ui::{
         Palette,
         player::subtitles::caption as subtitle_caption,
-        settings::{grouped_controls, action_flow, row_inset, settings_switch},
+        settings::{grouped_controls, row_inset, setting_label, settings_switch},
     },
     watching::{Detail, WatchRows},
 };
@@ -70,6 +70,14 @@ impl Typography {
             Self::SideMargin => &mut options.side_margin,
             Self::BottomMargin => &mut options.bottom_margin,
         }
+    }
+}
+
+fn default_style(options: SubtitleOptions) -> SubtitleOptions {
+    SubtitleOptions {
+        policy: options.policy,
+        draggable: options.draggable,
+        ..SubtitleOptions::default()
     }
 }
 
@@ -136,6 +144,14 @@ impl SettingsView {
         rows.add((Card::Subtitles, "允许拖拽字幕", "", draggable.into_any_element()), cx);
 
         let card = Card::SubtitleStyle;
+        if options != default_style(options) {
+            let reset = crate::controls::group_reset("恢复默认字幕样式").on_click(cx.listener(
+                |view, _, _, cx| {
+                    view.edit_player_options(cx, |p| p.subtitles = default_style(p.subtitles));
+                },
+            ));
+            rows.resets.push((card, reset));
+        }
         let fullscreen = self.subtitle_fullscreen_preview;
         let sizes = size_choices(fullscreen);
         let size = Typography::Size { fullscreen };
@@ -166,12 +182,9 @@ impl SettingsView {
             .when(!sizes.iter().any(|&(size, _)| size == current), |button| {
                 button.text_color(rgb(palette.accent))
             });
-        let controls = rows.matches(card, SIZE).then(|| {
-            action_flow()
-                .justify_end()
-                .child(presets)
-                .when(!direct, |controls| controls.child(custom))
-        });
+        let controls = rows
+            .matches(card, SIZE)
+            .then(|| editable_presets(presets, (!direct).then_some(custom)));
         let details = precise.then(|| {
             let fields = Typography::ALL.map(|field| {
                 let value = *field.field(&mut options);
@@ -181,12 +194,14 @@ impl SettingsView {
                 } else {
                     " px"
                 };
-                let control = step_control(
-                    label,
+                let control = Adjustment {
+                    id: label,
                     label,
                     value,
-                    field.range(),
-                    format!("{value}{unit}"),
+                    range: field.range(),
+                    unit: Unit::Suffix(unit),
+                }
+                .control(
                     move |view, next, _, cx| {
                         if let Typography::Size { fullscreen } = field {
                             view.subtitle_fullscreen_preview = fullscreen;
@@ -202,18 +217,20 @@ impl SettingsView {
         if let Some(row) = disclosure_row(SIZE, controls, details, palette, cx) {
             rows.push(card, row.id(SIZE));
         }
-        let opacity = step_control(
-            "subtitle-opacity",
-            OPACITY,
-            options.opacity,
-            (0, SubtitleOptions::MAX_OPACITY, 5),
-            format!("{}%", options.opacity),
+        let opacity = Adjustment {
+            id: "subtitle-opacity",
+            label: OPACITY,
+            value: options.opacity,
+            range: (0, SubtitleOptions::MAX_OPACITY, 5),
+            unit: Unit::Suffix("%"),
+        }
+        .control(
             |view, next, _, cx| {
                 view.edit_player_options(cx, |o| o.subtitles.opacity = next);
             },
             cx,
         );
-        rows.add((card, OPACITY, "", opacity.into_any_element()), cx);
+        rows.add((card, OPACITY, "", opacity.w(CONTROL_WIDTH).into_any_element()), cx);
     }
 
     fn subtitle_preview(
@@ -228,20 +245,29 @@ impl SettingsView {
         let scale = preview_scale(options, fullscreen, width * self.content_scale());
         let side = px(f32::from(options.side_margin) * scale);
         let bottom = px(f32::from(options.bottom_margin) * scale);
+        let mode = segmented(
+            "subtitle-preview-mode",
+            [(false, "窗口"), (true, "全屏")],
+            fullscreen,
+            |view, fullscreen, _, cx| {
+                view.subtitle_fullscreen_preview = fullscreen;
+                cx.notify();
+            },
+            cx,
+        );
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(segmented(
-                "subtitle-preview-mode",
-                [(false, "窗口"), (true, "全屏")],
-                fullscreen,
-                |view, fullscreen, _, cx| {
-                    view.subtitle_fullscreen_preview = fullscreen;
-                    cx.notify();
-                },
-                cx,
-            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(setting_label(PREVIEW, None, cx))
+                    .child(mode.ml_auto().w(CONTROL_WIDTH)),
+            )
             .child(
                 div()
                     .relative()
@@ -282,6 +308,22 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn style_reset_preserves_behavior_and_exact_margins() {
+        let options = SubtitleOptions {
+            policy: SubtitlePolicy::WhenMuted,
+            draggable: false,
+            bottom_margin: 45,
+            opacity: 5,
+            ..SubtitleOptions::default()
+        };
+        let restored = default_style(options);
+        assert_eq!(restored.policy, options.policy);
+        assert_eq!(restored.draggable, options.draggable);
+        assert_eq!(restored.bottom_margin, SubtitleOptions::default().bottom_margin);
+        assert_eq!(restored.opacity, SubtitleOptions::default().opacity);
+    }
 
     #[test]
     fn changing_size_only_affects_the_previewed_mode() {

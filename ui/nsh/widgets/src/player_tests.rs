@@ -38,20 +38,101 @@ fn PlayerFixture() -> impl IntoElement {
 }
 
 type Result<T = ()> = std::result::Result<T, &'static str>;
+fn drawings(batch: &MountBatch) -> usize {
+    batch
+        .items
+        .iter()
+        .filter(|item| {
+            matches!(
+                item,
+                MountItem::Canvas { .. }
+                    | MountItem::Image {
+                        source: Some(_),
+                        ..
+                    }
+            )
+        })
+        .count()
+}
+
+#[component]
+fn GlyphCatalog() -> impl IntoElement {
+    view()
+        .flex_row()
+        .flex_wrap()
+        .children(crate::icons::glyph::ALL.iter().flat_map(|glyph| {
+            [glyph.svg(false), glyph.svg(true)]
+                .into_iter()
+                .chain(glyph.layers.iter().map(|layer| layer.svg(false)))
+                .map(|source| crate::icons::icon(source, 18., || rgb(0xffffff)))
+        }))
+}
+
 #[test]
-fn playback_and_shortened_menu_keep_working() -> Result {
-    let mut core = Core::new(
-        ApproxTextEngine,
-        Size {
-            width: px(600.),
-            height: px(400.),
-        },
-    );
-    core.mount_root(&Root::of::<PlayerFixture>());
-    let batch = core.commit().ok_or("mount")?;
-    let update = press(&mut core, &batch, "播放")?;
-    press(&mut core, &update, "暂停")?;
+fn all_motion_layers_mount() -> Result {
+    let (_, batch) = fixture(Root::of::<GlyphCatalog>())?;
+    let count: usize = crate::icons::glyph::ALL
+        .iter()
+        .map(|g| 2 + g.layers.len())
+        .sum();
+    assert_eq!(drawings(&batch), count);
+    Ok(())
+}
+
+#[test]
+fn playback_glyph_respects_reduced_motion_and_shortened_menu_restores_focus() -> Result {
+    let (mut core, batch) = fixture(Root::of::<PlayerFixture>())?;
+    assert_eq!(drawings(&batch), 1);
+    let animated = press(&mut core, &batch, "播放")?;
+    assert!(drawings(&animated) > 1);
+    core.set_environment(Environment {
+        reduce_motion: true,
+        ..Environment::default()
+    });
+    let cancelled = core.commit().ok_or("missing static glyph")?;
+    assert_eq!(drawings(&cancelled), 1);
+    let paused = press(&mut core, &animated, "暂停")?;
+    assert_eq!(drawings(&paused), 1);
     assert!(contains(&press(&mut core, &batch, "previous")?, "row 0"));
+    Ok(())
+}
+
+#[component]
+fn IconPressFixture() -> impl IntoElement {
+    use crate::tokens::ControlLayout;
+    let pressed = signal("");
+    view()
+        .children(
+            [("phone", ControlLayout::Phone), ("tv", ControlLayout::Tv)].map(|(name, layout)| {
+                let ctx = computed(move || ControlStyle {
+                    layout,
+                    ..ControlStyle::default()
+                });
+                floating_icon_button(
+                    ctx,
+                    crate::icons::ANIME,
+                    name,
+                    || false,
+                    || false,
+                    move || pressed.set(name),
+                )
+            }),
+        )
+        .child(text(move || format!("pressed {}", pressed.get())))
+}
+
+#[test]
+fn a_phone_press_animates_once_and_remote_activation_keeps_the_action() -> Result {
+    let (mut core, batch) = fixture(Root::of::<IconPressFixture>())?;
+    for (name, animated) in [("tv", false), ("phone", true)] {
+        let (target, _) = crate::test_support::find(&batch, name)?;
+        core.component_event(target, EventKind::PressDown, &EventPayload::None);
+        assert_eq!(core.commit().is_some_and(|b| drawings(&b) > 1), animated);
+        assert!(contains(
+            &press(&mut core, &batch, name)?,
+            &format!("pressed {name}")
+        ));
+    }
     Ok(())
 }
 
@@ -84,9 +165,172 @@ fn scrub_and_markers_are_bounded_by_real_media_time() {
     assert_eq!(Span::new(61., 63., 60., 0.), None);
     let mut values = vec![0.; 25000];
     values[12501] = 1.;
+    let graph = heat_graph(&values, 0.1, 5000.).unwrap();
+    assert!(graph.contains(r##"fill="#ffffff""##) && graph.contains(r##"stroke="#ffffff""##));
     assert!(
-        heat_graph(&values, 0.1, 5000.).is_some_and(|v| v.len() < 4096 && v.contains("L250 1L"))
+        graph.len() < 4096
+            && graph.contains('C')
+            && graph.contains("fill-opacity=")
+            && graph.contains("fill=\"none\" stroke=")
+            && graph.contains("stroke-opacity=")
     );
+    let dense: Vec<f32> = (0..256).map(|i| ((i % 7) as f32) / 6.).collect();
+    assert!(
+        heat_graph(&dense, 1., 256.)
+            .is_some_and(|v| { v.len() < 6144 && v.matches('C').count() >= 100 })
+    );
+}
+
+#[test]
+fn heat_wave_only_colors_watched_intervals_and_extends_them_in_place() -> Result {
+    use timeline::Span;
+
+    #[component]
+    fn HeatFixture() -> impl IntoElement {
+        let end = signal(0.);
+        let watched = computed(move || {
+            if end.get() == 0. {
+                return vec![];
+            }
+            vec![
+                Span {
+                    left: 0.,
+                    width: 0.25,
+                },
+                Span {
+                    left: 0.5,
+                    width: end.get() - 0.5,
+                },
+            ]
+        });
+        let graph = timeline::heat_graph(&[0.1, 0.9, 0.3], 1., 3.).unwrap();
+        view()
+            .size_full()
+            .child(timeline::watched_strip(
+                Some(nsh_core::element::ImageSrc::svg_markup(&graph)),
+                14.,
+                watched,
+            ))
+            .child(view().label("seek").on_press(move || end.set(0.75)))
+            .child(view().label("play").on_press(move || end.set(1.)))
+            .child(view().label("clear").on_press(move || end.set(0.)))
+    }
+
+    let clips = |batch: &MountBatch| {
+        batch
+            .items
+            .iter()
+            .filter_map(|item| {
+                let MountItem::ViewStyle { id, style } = item else {
+                    return None;
+                };
+                let nsh_core::ClipPath::Inset(clip) = style.clip_path()? else {
+                    return None;
+                };
+                assert!(style.tint_color.is_some());
+                Some((*id, clip.fractions.left.0, clip.fractions.right.0))
+            })
+            .collect::<Vec<_>>()
+    };
+    let (mut core, batch) = fixture(Root::of::<HeatFixture>())?;
+    assert!(clips(&batch).is_empty());
+    let mut ranges = clips(&press(&mut core, &batch, "seek")?);
+    ranges.sort_by(|a, b| a.1.total_cmp(&b.1));
+    assert_eq!(ranges.len(), 2);
+    assert_eq!((ranges[0].1, ranges[0].2), (0., 0.75));
+    assert_eq!((ranges[1].1, ranges[1].2), (0.5, 0.25));
+    let play = press(&mut core, &batch, "play")?;
+    assert_eq!(clips(&play), [(ranges[1].0, 0.5, 0.)]);
+    assert!(
+        !play
+            .items
+            .iter()
+            .any(|item| matches!(item, MountItem::Image { .. }))
+    );
+    let clear = press(&mut core, &batch, "clear")?;
+    for (range, _, _) in ranges {
+        assert!(
+            clear
+                .items
+                .iter()
+                .any(|item| matches!(item, MountItem::Delete { id, .. } if *id == range))
+        );
+    }
+    Ok(())
+}
+
+#[component]
+fn UnlockAndScrimFixture() -> impl IntoElement {
+    let style = computed(ControlStyle::default);
+    let unlocked = signal(false);
+    let markup = timeline::heat_graph(&[0.1, 0.9, 0.3], 1., 3.).unwrap();
+    view()
+        .size_full()
+        .child(top_scrim(68.).test_id("test-top-scrim"))
+        .child(bottom_scrim(98.).test_id("test-bottom-scrim"))
+        .child(timeline::watched_strip(
+            Some(nsh_core::element::ImageSrc::svg_markup(&markup)),
+            18.,
+            computed(Vec::new),
+        ))
+        .child(unlock_button(style, move || unlocked.set(true)))
+        .child(text(
+            move || {
+                if unlocked.get() { "unlocked" } else { "locked" }
+            },
+        ))
+}
+
+#[test]
+fn unlock_button_is_icon_only_and_scrims_stay_light() -> Result {
+    let (mut core, batch) = fixture(Root::of::<UnlockAndScrimFixture>())?;
+    assert!(!contains(&batch, "解锁控件"));
+    assert!(contains(&batch, "locked"));
+    assert!(node(&batch, "player-heat-strip").is_some());
+    assert!(batch.items.iter().any(|item| matches!(
+        item,
+        MountItem::ViewProps { props, .. }
+            if props.test_id.as_deref() == Some("unlock-controls")
+                && props.accessibility.label.as_deref() == Some("解锁控件")
+    )));
+    let unlock_id = node(&batch, "unlock-controls").ok_or("missing unlock button")?;
+    let unlock_frame = batch
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Frame { id, frame } if *id == unlock_id => Some(*frame),
+            _ => None,
+        })
+        .ok_or("missing unlock frame")?;
+    assert_eq!(unlock_frame.size.width, unlock_frame.size.height);
+
+    for (id, max_alpha) in [
+        ("test-top-scrim", 0.55_f32),
+        ("test-bottom-scrim", 0.68_f32),
+    ] {
+        let scrim_id = node(&batch, id).ok_or("missing scrim")?;
+        let effects = batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == scrim_id => style.effects.as_ref(),
+                _ => None,
+            })
+            .ok_or("missing scrim effects")?;
+        let gradient = effects
+            .background_images
+            .first()
+            .ok_or("missing scrim gradient")?;
+        assert!(!gradient.stops.is_empty());
+        let first_alpha = (gradient.stops.first().unwrap().color.0 & 0xff) as f32 / 255.;
+        let last_alpha = (gradient.stops.last().unwrap().color.0 & 0xff) as f32 / 255.;
+        assert!(first_alpha > 0.25 && first_alpha <= max_alpha);
+        assert_eq!(last_alpha, 0.);
+    }
+
+    let updated = press(&mut core, &batch, "解锁控件")?;
+    assert!(contains(&updated, "unlocked"));
+    Ok(())
 }
 
 #[component]

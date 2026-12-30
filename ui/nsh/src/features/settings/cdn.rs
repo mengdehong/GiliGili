@@ -3,7 +3,7 @@ use app_core::{
     links::{VideoId, VideoLink},
     streams::CdnTarget,
 };
-use mobile_client::maintenance::Node;
+use nsh_client::maintenance::Node;
 
 #[derive(Clone, PartialEq)]
 enum Report {

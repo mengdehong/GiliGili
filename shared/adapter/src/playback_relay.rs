@@ -32,7 +32,11 @@ use url::Url;
 use crate::media_http::{is_identity, is_redirect, media_url, parse_range, redirect_url, serve};
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
-const RESPONSE_BUDGET: Duration = VOD_TIMEOUT.saturating_sub(Duration::from_millis(300));
+const RESPONSE_BUDGET: Duration = if cfg!(test) {
+    Duration::from_millis(400)
+} else {
+    VOD_TIMEOUT.saturating_sub(Duration::from_millis(300))
+};
 
 const BLOCK: usize = 64 * 1024;
 const HEAD: u64 = 512 * 1024;
@@ -1317,7 +1321,7 @@ mod tests {
         let server = thread::spawn(move || {
             let mut socket = request(&listener, "one", "bytes=0-");
             write!(socket,"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-9/10\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123").unwrap();
-            thread::sleep(Duration::from_millis(900));
+            thread::sleep(Duration::from_millis(100));
             socket.write_all(b"456789").unwrap();
         });
         let response = get(&relay.candidate().url, "bytes=0-");
@@ -1465,5 +1469,161 @@ mod tests {
         assert_eq!(get(&relay.candidate().url, "bytes=0-").text().unwrap(), "0123456789");
         assert_eq!(relay.exhausted(false), None);
         server.join().unwrap();
+    }
+
+    mod property_tests {
+        use super::*;
+        use proptest::prelude::*;
+        use std::collections::{BTreeSet, HashMap};
+
+        #[derive(Clone, Debug)]
+        enum SlotOp {
+            Write { block: u64, intra: usize, len: usize, seed: u8 },
+            Read { block: u64, intra: usize, span: u64 },
+        }
+
+        fn slot_op_strategy() -> impl Strategy<Value = SlotOp> {
+            let max_block = (MAX_BLOCKS as u64) + 16;
+            prop_oneof![
+                (0u64..max_block, 0usize..BLOCK, 1usize..=64, any::<u8>())
+                    .prop_map(|(block, intra, len, seed)| SlotOp::Write { block, intra, len, seed }),
+                (0u64..max_block, 0usize..BLOCK, 0u64..=128)
+                    .prop_map(|(block, intra, span)| { SlotOp::Read { block, intra, span } }),
+            ]
+        }
+
+        fn url_strategy() -> impl Strategy<Value = Url> {
+            prop_oneof![
+                (0u8..8).prop_map(|i| Url::parse(&format!("https://cdn{i}.example/v.m4s")).unwrap()),
+                (0u8..8).prop_map(|i| Url::parse(&format!("https://upos-{i}.bilivideo.com/v.m4s")).unwrap()),
+                (0u8..8).prop_map(|i| Url::parse(&format!("https://xy{i}.mcdn.bilivideo.cn/v.m4s")).unwrap()),
+                (0u8..8).prop_map(|i| Url::parse(&format!("https://b-peer{i}.bilivideo.com/v.m4s")).unwrap()),
+            ]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 64,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn audio_slot_respects_budget_preserves_head_and_never_fills_holes(
+                ops in prop::collection::vec(slot_op_strategy(), 1..=30),
+            ) {
+                let mut slot = AudioSlot::default();
+                let mut model: HashMap<u64, u8> = HashMap::new();
+                let mut head_blocks: BTreeSet<u64> = BTreeSet::new();
+
+                for op in ops {
+                    match op {
+                        SlotOp::Write { block, intra, len, seed } => {
+                            let offset = block * BLOCK as u64 + intra as u64;
+                            let payload: Vec<u8> =
+                                (0..len).map(|i| seed.wrapping_add(i as u8)).collect();
+                            slot.write(offset, &payload);
+                            for (i, &byte) in payload.iter().enumerate() {
+                                let pos = offset + i as u64;
+                                model.insert(pos, byte);
+                                let blk_start = pos - (pos % BLOCK as u64);
+                                if blk_start < HEAD {
+                                    head_blocks.insert(blk_start);
+                                }
+                            }
+                        }
+                        SlotOp::Read { block, intra, span } => {
+                            let offset = block * BLOCK as u64 + intra as u64;
+                            let end = offset.saturating_add(span);
+                            if let Some(bytes) = slot.read(offset, end) {
+                                prop_assert!(!bytes.is_empty());
+                                prop_assert!(offset + bytes.len() as u64 - 1 <= end);
+                                for (i, &byte) in bytes.iter().enumerate() {
+                                    let pos = offset + i as u64;
+                                    prop_assert_eq!(model.get(&pos).copied(), Some(byte));
+                                }
+                            }
+                        }
+                    }
+
+                    prop_assert!(slot.blocks.len() <= MAX_BLOCKS);
+                    let allocated = slot
+                        .blocks
+                        .iter()
+                        .map(|b| b.data.len() + b.valid.capacity() * size_of::<Range<usize>>())
+                        .sum::<usize>()
+                        + slot.blocks.capacity() * size_of::<Block>();
+                    prop_assert!(allocated <= LIMIT);
+
+                    let mut starts = BTreeSet::new();
+                    for blk in &slot.blocks {
+                        prop_assert_eq!(blk.start % BLOCK as u64, 0);
+                        prop_assert!(starts.insert(blk.start));
+                        prop_assert!(blk.valid.len() <= MAX_SPANS);
+                        for r in &blk.valid {
+                            prop_assert!(r.start < r.end && r.end <= BLOCK);
+                        }
+                        for pair in blk.valid.windows(2) {
+                            prop_assert!(pair[0].end < pair[1].start);
+                        }
+                    }
+                    for &head_start in &head_blocks {
+                        prop_assert!(starts.contains(&head_start));
+                    }
+                }
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 128,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn route_attempts_covers_every_route_and_prioritizes_regular_before_pcdn(
+                (urls, current) in prop::collection::vec(url_strategy(), 1..=10)
+                    .prop_flat_map(|urls| {
+                        let len = urls.len();
+                        (Just(urls), 0usize..len)
+                    }),
+            ) {
+                let attempts = route_attempts(&urls, current);
+                let is_pcdn = |i: usize| urls[i].host_str().is_some_and(is_pcdn_host);
+
+                for &i in &attempts {
+                    prop_assert!(i < urls.len());
+                }
+                for i in 0..urls.len() {
+                    let count = attempts.iter().filter(|&&x| x == i).count();
+                    if is_pcdn(i) {
+                        prop_assert_eq!(count, 1);
+                    } else {
+                        prop_assert_eq!(count, 2);
+                    }
+                }
+
+                let pinned_peer = current == 0 && is_pcdn(0);
+                let tail = if pinned_peer {
+                    prop_assert_eq!(attempts[0], 0);
+                    &attempts[1..]
+                } else {
+                    if !is_pcdn(current) {
+                        prop_assert_eq!(attempts[0], current);
+                    }
+                    &attempts[..]
+                };
+
+                let mut seen_pcdn = false;
+                for &i in tail {
+                    if is_pcdn(i) {
+                        seen_pcdn = true;
+                    } else {
+                        prop_assert!(!seen_pcdn);
+                    }
+                }
+            }
+        }
     }
 }

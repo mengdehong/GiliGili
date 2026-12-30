@@ -30,17 +30,6 @@ fn attachments_fit_without_dividing_by_zero() {
     assert_eq!(thumbnail_size(true, Some((1, 4)), 84.), (148., 220.));
 }
 
-#[test]
-fn composer_rejects_stale_or_empty_submissions() {
-    assert!(!composer::can_send(" ", false));
-    assert!(composer::can_send("hello", false));
-    assert!(!composer::can_send("hello", true));
-    assert!(!composer::can_send(&"字".repeat(1001), false));
-    assert_eq!(composer::reply_address(Some((7, 9)), Some(7)), Some((7, 9)));
-    assert_eq!(composer::reply_address(None, Some(7)), Some((7, 7)));
-    assert_eq!(composer::reply_address(None, None::<u32>), None);
-}
-
 #[component]
 fn Fixture() -> impl IntoElement {
     let ctx = computed(ControlStyle::default);

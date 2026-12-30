@@ -1,5 +1,5 @@
 use super::*;
-use mobile_client::playlist::Move;
+use nsh_client::playlist::Move;
 use ui_model::playlist::{ORDERS, playback_position};
 
 impl Details {
@@ -14,7 +14,7 @@ impl Details {
                 .entries()
                 .iter()
                 .map(|clip| match clip {
-                    mobile_client::playlist::Clip::Online(episode) => Some(episode.clone()),
+                    nsh_client::playlist::Clip::Online(episode) => Some(episode.clone()),
                     _ => None,
                 })
                 .collect::<Option<Vec<_>>>()

@@ -31,6 +31,7 @@ impl FilterItem {
 pub struct FilterStrip {
     role: AccessibilityRole,
     padding_x: f32,
+    inline: bool,
 }
 
 impl Default for FilterStrip {
@@ -44,6 +45,7 @@ impl FilterStrip {
         Self {
             role: AccessibilityRole::Tab,
             padding_x: 0.,
+            inline: false,
         }
     }
 
@@ -57,6 +59,11 @@ impl FilterStrip {
         self
     }
 
+    pub fn inline(mut self, inline: bool) -> Self {
+        self.inline = inline;
+        self
+    }
+
     pub fn chip(
         ctx: Memo<impl ControlContext>,
         item: FilterItem,
@@ -66,7 +73,7 @@ impl FilterStrip {
         on_press: impl Fn() + 'static,
     ) -> View {
         let state = Control::new(ctx, focused, selected, || true);
-        Self::chip_inner(ctx, item, role, &state, on_press.into_listener())
+        Self::chip_inner(ctx, item, role, &state, false, on_press.into_listener())
     }
 
     fn chip_inner(
@@ -74,6 +81,7 @@ impl FilterStrip {
         item: FilterItem,
         role: AccessibilityRole,
         state: &Control,
+        inline: bool,
         on_press: Listener<PressEvent>,
     ) -> View {
         let target = element_ref();
@@ -136,11 +144,12 @@ impl FilterStrip {
                     if s.active() {
                         tokens::active_fill_rgba()
                     } else {
-                        tokens::INK.rgba().opacity(0.04)
+                        tokens::HOVER.rgba()
                     }
                 }))
             })
-            .group_active(|s| s.opacity(0.76))
+            .group_active(|s| s.bg(tokens::PRESSED))
+            .map(crate::focus::feedback)
             .child(dynamic(state.bind(move |s| {
                 let style = ctx.get().controls();
                 let active = s.active();
@@ -169,16 +178,28 @@ impl FilterStrip {
                     })
             })));
         let highlighted = state.bind(|s| s.active() || s.ring());
+        let chip_height = move || match ctx.get().controls().layout {
+            ControlLayout::Tv => 38.,
+            ControlLayout::Desktop => 28.,
+            ControlLayout::Phone => 30.,
+        };
         let mut wrapper = view()
             .element_ref(&target)
             .flex_none()
             .justify_center()
             .items_center()
             .h(move || {
-                px(match ctx.get().controls().layout {
-                    ControlLayout::Tv => 46.,
-                    ControlLayout::Desktop | ControlLayout::Phone => tokens::MIN_TOUCH_TARGET,
+                px(if inline {
+                    chip_height()
+                } else {
+                    match ctx.get().controls().layout {
+                        ControlLayout::Tv => 46.,
+                        ControlLayout::Desktop | ControlLayout::Phone => tokens::MIN_TOUCH_TARGET,
+                    }
                 })
+            })
+            .when(inline, |v| {
+                v.hit_slop(move || touch_insets(ctx.get(), chip_height(), Some(0.)))
             })
             .role(role)
             .label(move || a11y_label.clone().unwrap_or_else(|| label_for_a11y.get()))
@@ -208,31 +229,38 @@ impl FilterStrip {
         let selected = move || selected().into();
         let role = self.role;
         let padding_x = self.padding_x;
+        let inline = self.inline;
+        let row = move || {
+            dynamic(move || {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(tokens::space::XS))
+                    .when(padding_x > 0., |v| v.px(px(padding_x)))
+                    .children(items().into_iter().enumerate().map(move |(index, item)| {
+                        let state = Control::new(
+                            ctx,
+                            move || focused(index),
+                            move || selected() == Some(index),
+                            || true,
+                        );
+                        Self::chip_inner(
+                            ctx,
+                            item,
+                            role,
+                            &state,
+                            inline,
+                            (move || on_select(index)).into_listener(),
+                        )
+                    }))
+            })
+        };
+        if inline {
+            return view().flex_none().child(row());
+        }
         view()
             .w_full()
             .min_w_0()
-            .child(
-                scroll()
-                    .horizontal()
-                    .scrollbar(false)
-                    .w_full()
-                    .child(dynamic(move || {
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(tokens::space::XS))
-                            .when(padding_x > 0., |v| v.px(px(padding_x)))
-                            .children(items().into_iter().enumerate().map(move |(index, item)| {
-                                Self::chip(
-                                    ctx,
-                                    item,
-                                    role,
-                                    move || selected() == Some(index),
-                                    move || focused(index),
-                                    move || on_select(index),
-                                )
-                            }))
-                    })),
-            )
+            .child(scroll().horizontal().scrollbar(false).w_full().child(row()))
     }
 }

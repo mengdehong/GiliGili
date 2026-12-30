@@ -14,8 +14,33 @@ pub fn search_trigger(
     press: impl Fn() + 'static,
 ) -> View {
     if ctx.get_untracked().family() == UiFamily::Phone {
-        let button = view()
+        let plate = view()
+            .pointer_events(PointerEvents::None)
+            .size(px(32.))
+            .items_center()
+            .justify_center()
+            .rounded(px(tokens::radius::SM))
+            .border(move || px(super::focus::focus_border_width(ctx.get())))
+            .border_color(move || {
+                if shows_focus(ctx.get(), focused()) {
+                    tokens::FOCUS_RING.rgba()
+                } else {
+                    tokens::transparent()
+                }
+            })
+            .bg(move || {
+                if shows_focus(ctx.get(), focused()) {
+                    tokens::FOCUS_SURFACE.rgba()
+                } else {
+                    tokens::transparent()
+                }
+            })
+            .group_hover(|s| s.bg(tokens::HOVER))
+            .group_active(|s| s.bg(tokens::PRESSED))
+            .child(icon(SEARCH, 20., || tokens::INK.rgba()));
+        return view()
             .test_id("search-open")
+            .group()
             .size(move || px(ctx.get().top_bar_height().min(48.)))
             .flex_none()
             .items_center()
@@ -24,8 +49,7 @@ pub fn search_trigger(
             .label("搜索")
             .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
             .on_press(press)
-            .child(icon(SEARCH, 20., || tokens::INK.rgba()));
-        return super::focus::focus_chrome(button, ctx, focused, || false, tokens::radius::SM);
+            .child(plate);
     }
 
     super::navigation::toolbar_button(ctx, SEARCH, "搜索", focused, || false, press)
@@ -38,7 +62,7 @@ pub fn search_field(
     limit: u32,
     focused: impl Fn() -> bool + Copy + 'static,
 ) -> nsh_core::element::Input {
-    search_input(ctx, placeholder, limit)
+    ui_nsh_widgets::search::input(ctx, placeholder, limit)
         .border(move || {
             px(if shows_focus(ctx.get(), focused()) {
                 crate::kit::focus::focus_border_width(ctx.get())
@@ -60,7 +84,7 @@ pub(crate) fn search_input(
     placeholder: &'static str,
     limit: u32,
 ) -> nsh_core::element::Input {
-    ui_nsh_widgets::search::input(ctx, placeholder, limit)
+    ui_nsh_widgets::search::inline_input(ctx, placeholder, limit)
 }
 
 pub(crate) fn field_action(

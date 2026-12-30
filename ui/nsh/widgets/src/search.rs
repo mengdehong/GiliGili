@@ -13,7 +13,7 @@ pub fn field_height(style: ControlStyle) -> f32 {
     }
 }
 
-pub fn input(
+fn base_input(
     ctx: Memo<impl ControlContext>,
     placeholder: &'static str,
     limit: u32,
@@ -21,10 +21,6 @@ pub fn input(
     nsh_core::element::input()
         .min_w_0()
         .flex_1()
-        .h(move || px(field_height(ctx.get().controls())))
-        .px(px(tokens::space::MD))
-        .rounded(px(tokens::radius::MD))
-        .bg(tokens::SEGMENT_TROUGH)
         .select_text_on_focus(true)
         .max_length(limit)
         .text_color(tokens::INK)
@@ -32,6 +28,32 @@ pub fn input(
         .placeholder(placeholder)
         .placeholder_color(move || Hsla::from(tokens::MUTED.rgba()))
         .return_key_type(ReturnKeyType::Search)
+}
+
+pub fn inline_input(
+    ctx: Memo<impl ControlContext>,
+    placeholder: &'static str,
+    limit: u32,
+) -> nsh_core::element::Input {
+    base_input(ctx, placeholder, limit).h_full()
+}
+
+pub fn input(
+    ctx: Memo<impl ControlContext>,
+    placeholder: &'static str,
+    limit: u32,
+) -> nsh_core::element::Input {
+    base_input(ctx, placeholder, limit)
+        .h(move || px(field_height(ctx.get().controls())))
+        .px(px(tokens::space::MD))
+        .rounded(move || px(ctx.get().controls().radii.small))
+        .bg(tokens::SEGMENT_TROUGH)
+        .border(tokens::hairline_width)
+        .border_color(tokens::hairline)
+        .focus(|s| s.border_color(tokens::FOCUS_RING).bg(tokens::SURFACE))
+        .transition_colors()
+        .duration(tokens::motion::FEEDBACK_MS)
+        .ease_out()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -302,18 +324,7 @@ pub fn picker(
                     })
                 })
                 .h(modal_height)
-                .rounded(px(if large {
-                    tokens::radius::SM
-                } else {
-                    tokens::radius::LG
-                }))
-                .bg(move || {
-                    tokens::POPOVER
-                        .rgba()
-                        .opacity(tokens::player::SHEET_OPAQUE_ALPHA)
-                })
-                .border_1()
-                .border_color(tokens::hairline)
+                .map(crate::sheet::dialog_surface)
                 .p(px(tokens::space::MD))
                 .gap(px(tokens::space::SM))
                 .overflow_hidden(),

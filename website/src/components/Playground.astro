@@ -1,0 +1,775 @@
+---
+import { demoBase } from '../release';
+
+const mediaPrefix = `${demoBase}/demo-media`;
+const previewCards = [
+  { cover: `${mediaPrefix}/covers/0.webp`, title: '从国际空间站看地球，24 秒飞过昼夜', owner: '近地轨道观测站', meta: '128.5万 · 00:24' },
+  { cover: `${mediaPrefix}/covers/1.webp`, title: '赤狐的耳朵为什么总在转？', owner: '山野自然志', meta: '48.6万 · 00:24' },
+  { cover: `${mediaPrefix}/covers/2.webp`, title: '东京湾日落前，等一架飞机经过', owner: '铁道与海岸线', meta: '32万 · 00:24' },
+  { cover: `${mediaPrefix}/covers/3.webp`, title: '叉烧和溏心蛋，一碗味噌拉面怎么做', owner: '深夜食堂手记', meta: '74.3万 · 00:24' },
+  { cover: `${mediaPrefix}/covers/4.webp`, title: '沿着溪流，走到冰岛高地的瀑布前', owner: '极地行者阿岚', meta: '52.8万 · 00:24' },
+  { cover: `${mediaPrefix}/covers/5.webp`, title: '京都梅小路车库里的嵯峨野小火车', owner: '铁道与海岸线', meta: '21.5万 · 00:24' },
+  { cover: `${mediaPrefix}/covers/6.webp`, title: '今天的猫又睡在窗边了', owner: '街角胶片馆', meta: '63.9万 · 00:24' },
+  { cover: `${mediaPrefix}/covers/7.webp`, title: '巴黎散步｜傍晚六点的蒙马特街区', owner: '街角胶片馆', meta: '27.8万 · 00:24' },
+];
+---
+<div id="playground" class="stage-wrap">
+  <div id="playground-stage" class="playground-stage" data-active-mode="gpui" data-stage-state="idle" data-demo-base={demoBase}>
+    <div class="stage-bar">
+      <div class="mode-switch" role="tablist" aria-label="演示形态">
+        <button type="button" role="tab" id="tab-gpui" class="mode-btn" data-demo-mode="gpui" aria-selected="true" aria-controls="stage-viewport-area">
+          <svg aria-hidden="true"><use href="#i-desktop" /></svg>
+          <span>桌面</span>
+        </button>
+        <button type="button" role="tab" id="tab-tablet" class="mode-btn" data-demo-mode="tablet" aria-selected="false" aria-controls="stage-viewport-area">
+          <svg aria-hidden="true"><use href="#i-tablet" /></svg>
+          <span>平板</span>
+        </button>
+        <button type="button" role="tab" id="tab-phone" class="mode-btn" data-demo-mode="phone" aria-selected="false" aria-controls="stage-viewport-area">
+          <svg aria-hidden="true"><use href="#i-phone" /></svg>
+          <span>手机</span>
+        </button>
+      </div>
+
+      <div class="stage-tools">
+        <button type="button" id="demo-launch-bar" class="bar-launch-btn">
+          <svg aria-hidden="true"><use href="#i-play" /></svg>
+          <span id="demo-launch-bar-text">启动实时交互</span>
+        </button>
+
+        <div id="stage-running-tools" class="running-tools" hidden>
+          <button type="button" id="demo-theme" class="icon-btn" title="切换浅色 / 深色主题" aria-label="切换客户端深浅色主题">
+            <svg aria-hidden="true"><use id="demo-theme-icon" href="#i-sun" /></svg>
+          </button>
+          <button type="button" id="demo-reset" class="icon-btn" title="重置演示会话" aria-label="重置演示会话">
+            <svg aria-hidden="true"><use href="#i-refresh" /></svg>
+          </button>
+          <button type="button" id="demo-fullscreen" class="icon-btn" title="全屏展开" aria-pressed="false" aria-label="全屏展开演示舞台">
+            <svg aria-hidden="true"><use id="demo-fs-icon" href="#i-expand" /></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div id="stage-viewport-area" class="stage-viewport-area">
+      <div id="device-bezel" class="device-bezel" data-bezel="gpui">
+        <div id="device-scale-box" class="device-scale-box">
+          <div id="device-canvas" class="device-canvas">
+            <div id="demo-mount-slot" class="demo-mount-slot"></div>
+
+            <div id="demo-idle-overlay" class="demo-overlay idle-overlay">
+              <div class="preview-desktop" data-preview="gpui">
+                <img src="/assets/home.webp" alt="GiliGili 桌面端首页预览" fetchpriority="high" decoding="async" width="1790" height="1153" />
+              </div>
+
+              <div class="preview-nsh preview-tablet" data-preview="tablet" hidden>
+                <div class="mock-rail" aria-hidden="true">
+                  <span class="mock-rail-active"></span>
+                  <span></span>
+                  <span></span>
+                  <span></span>
+                  <span></span>
+                </div>
+                <div class="mock-body">
+                  <div class="mock-tabs" aria-hidden="true">
+                    <span class="active">推荐</span>
+                    <span>热门</span>
+                    <span>排行榜</span>
+                    <span>每周必看</span>
+                    <span>入站必刷</span>
+                  </div>
+                  <div class="mock-grid tablet-grid">
+                    {previewCards.map((item) => (
+                      <div class="mock-card">
+                        <img src={item.cover} alt="" loading="lazy" decoding="async" width="320" height="180" />
+                        <strong>{item.title}</strong>
+                        <span>{item.owner} · {item.meta}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div class="preview-nsh preview-phone" data-preview="phone" hidden>
+                <div class="mock-tabs phone-tabs" aria-hidden="true">
+                  <span>直播</span>
+                  <span class="active">推荐</span>
+                  <span>热门</span>
+                  <span>番剧</span>
+                  <span>影视</span>
+                </div>
+                <div class="mock-grid phone-grid">
+                  {previewCards.slice(0, 5).map((item, idx) => (
+                    <div class:list={['mock-card', idx === 0 && 'featured']}>
+                      <img src={item.cover} alt="" loading="lazy" decoding="async" width="320" height="180" />
+                      <strong>{item.title}</strong>
+                      <span>{item.owner}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div class="idle-dock">
+                <button type="button" id="demo-launch" class="dock-launch-btn">
+                  <svg aria-hidden="true"><use href="#i-play" /></svg>
+                  <span id="demo-launch-text">点击启动实时桌面端</span>
+                </button>
+              </div>
+            </div>
+
+            <div id="demo-loading-overlay" class="demo-overlay loading-overlay" hidden>
+              <div class="loading-card" role="status" aria-live="polite">
+                <div class="spinner" aria-hidden="true"></div>
+                <strong id="demo-progress-label">正在准备运行环境…</strong>
+                <p id="demo-progress-detail">按需加载客户端与演示媒体</p>
+                <div class="progress-track" aria-hidden="true">
+                  <div id="demo-progress-bar" class="progress-fill" style="width: 12%"></div>
+                </div>
+              </div>
+            </div>
+
+            <div id="demo-diagnostic" class="demo-overlay diagnostic-overlay" hidden>
+              <div class="diagnostic-card" role="alertdialog" aria-labelledby="diag-title" aria-describedby="diag-desc">
+                <h3 id="diag-title">当前浏览器暂不支持该模式</h3>
+                <p id="diag-desc">桌面端演示需要 WebGPU 或 WebGL2 加速，可以切换至平板端或手机端继续体验。</p>
+                <dl id="diag-caps" class="diag-caps"></dl>
+                <div class="diag-actions">
+                  <button type="button" class="btn btn-primary" data-fallback-mode="tablet">切换至平板端</button>
+                  <button type="button" class="btn btn-ghost" data-fallback-mode="phone">切换至手机端</button>
+                  <button type="button" id="demo-force-gpui" class="btn btn-ghost" hidden>使用 WebGL2 尝试启动</button>
+                  <button type="button" id="demo-retry" class="btn btn-ghost">重试</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="stage-caption">内置演示视频与弹幕，无需登录，所有操作仅在本地运行</p>
+</div>
+
+<script>
+  type DemoMode = 'gpui' | 'tablet' | 'phone';
+
+  interface TargetManifest {
+    available: boolean;
+    hash: string | null;
+    entry: string | null;
+    wasmBytes: number;
+    totalBytes: number;
+    files: string[];
+  }
+
+  interface DemoManifest {
+    generatedAt?: string;
+    mediaBaseUrl?: string;
+    targets?: {
+      nsh?: TargetManifest;
+      gpui?: TargetManifest;
+    };
+  }
+
+  interface BrowserCaps {
+    wasm: boolean;
+    webgpu: boolean;
+    webgl2: boolean;
+  }
+
+  interface HostWindow extends Window {
+    __giligiliCheck?: (entryUrl: string, target: 'nsh' | 'gpui') => Promise<{
+      ok?: boolean;
+      requiresWebGpu?: boolean;
+      backend?: 'webgpu' | 'webgl2' | null;
+      webgpu?: boolean;
+      webgl2?: boolean;
+      softwareRenderer?: boolean;
+      reason?: string;
+    } | null>;
+    __giligiliMount?: (config: {
+      target: 'nsh' | 'gpui';
+      entryUrl: string;
+      options: Record<string, unknown>;
+      onProgress?: (label: string, pct: number) => void;
+    }) => Promise<{ ok: boolean; capabilities?: { backend?: string; webgpu?: boolean; webgl2?: boolean } | null }>;
+    __giligiliUpdate?: (options: Record<string, unknown>) => Promise<boolean>;
+    __giligiliUnmount?: () => Promise<void>;
+  }
+
+  const MODE_META: Record<DemoMode, {
+    target: 'nsh' | 'gpui';
+    width: number;
+    height: number;
+    launchText: string;
+    defaultEntry: string;
+  }> = {
+    gpui: {
+      target: 'gpui',
+      width: 1280,
+      height: 800,
+      launchText: '点击启动实时桌面端',
+      defaultEntry: '/demo/gpui/giligili-gpui-host.js',
+    },
+    tablet: {
+      target: 'nsh',
+      width: 1180,
+      height: 820,
+      launchText: '点击启动实时平板端',
+      defaultEntry: '/demo/nsh/giligili-nsh-host.js',
+    },
+    phone: {
+      target: 'nsh',
+      width: 390,
+      height: 844,
+      launchText: '点击启动实时手机端',
+      defaultEntry: '/demo/nsh/giligili-nsh-host.js',
+    },
+  };
+
+  const stage = document.querySelector<HTMLElement>('#playground-stage')!;
+  const demoBase = (stage.dataset.demoBase || '').replace(/\/+$/, '');
+  const resolveDemoUrl = (path: string): string => {
+    if (/^https?:\/\//.test(path)) return path;
+    const normalized = path.startsWith('/') ? path : `/${path}`;
+    return demoBase ? `${demoBase}${normalized}` : normalized;
+  };
+  const viewportArea = document.querySelector<HTMLElement>('#stage-viewport-area')!;
+  const bezel = document.querySelector<HTMLElement>('#device-bezel')!;
+  const scaleBox = document.querySelector<HTMLElement>('#device-scale-box')!;
+  const canvasBox = document.querySelector<HTMLElement>('#device-canvas')!;
+  const mountSlot = document.querySelector<HTMLElement>('#demo-mount-slot')!;
+  const idleOverlay = document.querySelector<HTMLElement>('#demo-idle-overlay')!;
+  const loadingOverlay = document.querySelector<HTMLElement>('#demo-loading-overlay')!;
+  const diagnosticOverlay = document.querySelector<HTMLElement>('#demo-diagnostic')!;
+
+  const launchBtn = document.querySelector<HTMLButtonElement>('#demo-launch')!;
+  const launchText = document.querySelector<HTMLElement>('#demo-launch-text')!;
+  const launchBarBtn = document.querySelector<HTMLButtonElement>('#demo-launch-bar')!;
+  const runningTools = document.querySelector<HTMLElement>('#stage-running-tools')!;
+  const themeBtn = document.querySelector<HTMLButtonElement>('#demo-theme')!;
+  const themeIcon = document.querySelector<SVGUseElement>('#demo-theme-icon')!;
+  const resetBtn = document.querySelector<HTMLButtonElement>('#demo-reset')!;
+  const fsBtn = document.querySelector<HTMLButtonElement>('#demo-fullscreen')!;
+  const fsIcon = document.querySelector<SVGUseElement>('#demo-fs-icon')!;
+
+  const progressLabel = document.querySelector<HTMLElement>('#demo-progress-label')!;
+  const progressDetail = document.querySelector<HTMLElement>('#demo-progress-detail')!;
+  const progressBar = document.querySelector<HTMLElement>('#demo-progress-bar')!;
+
+  const diagTitle = document.querySelector<HTMLElement>('#diag-title')!;
+  const diagDesc = document.querySelector<HTMLElement>('#diag-desc')!;
+  const diagCaps = document.querySelector<HTMLElement>('#diag-caps')!;
+  const forceGpuiBtn = document.querySelector<HTMLButtonElement>('#demo-force-gpui')!;
+  const retryBtn = document.querySelector<HTMLButtonElement>('#demo-retry')!;
+
+  const modeTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-demo-mode]'));
+  const previews = Array.from(document.querySelectorAll<HTMLElement>('[data-preview]'));
+
+  const isNarrowScreen = () => window.matchMedia('(max-width: 720px)').matches;
+
+  let activeMode: DemoMode = isNarrowScreen() ? 'phone' : 'gpui';
+  let activated = false;
+  let allowWebglFallback = false;
+  let demoTheme: 'dark' | 'light' = 'dark';
+  let isExpanded = false;
+  let runToken = 0;
+
+  let cachedManifest: DemoManifest | null = null;
+  let cachedCaps: BrowserCaps | null = null;
+
+  const frames: { nsh: HTMLIFrameElement | null; gpui: HTMLIFrameElement | null } = {
+    nsh: null,
+    gpui: null,
+  };
+  const mountedTargets: { nsh: boolean; gpui: boolean } = {
+    nsh: false,
+    gpui: false,
+  };
+
+  function formatBytes(bytes: number): string {
+    if (!bytes || bytes <= 0) return '';
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function currentDimensions(mode: DemoMode): { width: number; height: number } {
+    if (isExpanded && mode === 'gpui') {
+      const rect = viewportArea.getBoundingClientRect();
+      const w = Math.max(960, Math.floor(rect.width));
+      const h = Math.max(640, Math.floor(rect.height));
+      return { width: w, height: h };
+    }
+    const meta = MODE_META[mode];
+    return { width: meta.width, height: meta.height };
+  }
+
+  function applyStageScale() {
+    const { width: targetW, height: targetH } = currentDimensions(activeMode);
+    const cs = window.getComputedStyle(viewportArea);
+    const areaPadX = (Number.parseFloat(cs.paddingLeft) || 0) + (Number.parseFloat(cs.paddingRight) || 0);
+    const areaPadY = (Number.parseFloat(cs.paddingTop) || 0) + (Number.parseFloat(cs.paddingBottom) || 0);
+
+    const availW = Math.max(240, (viewportArea.clientWidth || (window.innerWidth - 24)) - areaPadX);
+    const maxViewportH = isExpanded
+      ? Math.max(420, (viewportArea.clientHeight || (window.innerHeight - 48)) - areaPadY)
+      : activeMode === 'phone'
+        ? Math.min(760, Math.max(540, window.innerHeight - 180))
+        : Math.min(targetH, Math.max(500, window.innerHeight - 180));
+
+    const scale = Math.min(1, availW / targetW, maxViewportH / targetH);
+    const scaledW = Math.floor(targetW * scale);
+    const scaledH = Math.floor(targetH * scale);
+
+    scaleBox.style.width = `${scaledW}px`;
+    scaleBox.style.height = `${scaledH}px`;
+    canvasBox.style.width = `${targetW}px`;
+    canvasBox.style.height = `${targetH}px`;
+    canvasBox.style.transform = scale < 0.999 ? `scale(${scale.toFixed(4)})` : 'none';
+
+    for (const key of ['nsh', 'gpui'] as const) {
+      const frame = frames[key];
+      if (frame && !frame.hidden) {
+        frame.style.width = `${targetW}px`;
+        frame.style.height = `${targetH}px`;
+      }
+    }
+  }
+
+  function setStageState(state: 'idle' | 'loading' | 'running' | 'diagnostic') {
+    stage.dataset.stageState = state;
+    idleOverlay.hidden = state !== 'idle';
+    loadingOverlay.hidden = state !== 'loading';
+    diagnosticOverlay.hidden = state !== 'diagnostic';
+    launchBarBtn.hidden = state !== 'idle';
+    runningTools.hidden = state !== 'running';
+  }
+
+  function updateModePreviewUI(mode: DemoMode) {
+    const meta = MODE_META[mode];
+    stage.dataset.activeMode = mode;
+    bezel.dataset.bezel = mode;
+    for (const tab of modeTabs) {
+      tab.setAttribute('aria-selected', String(tab.dataset.demoMode === mode));
+    }
+    for (const preview of previews) {
+      preview.hidden = preview.dataset.preview !== mode;
+    }
+    launchText.textContent = meta.launchText;
+    applyStageScale();
+  }
+
+  function setProgress(label: string, pct: number, detail?: string) {
+    progressLabel.textContent = label;
+    if (detail !== undefined) {
+      progressDetail.textContent = detail;
+    }
+    progressBar.style.width = `${Math.max(8, Math.min(100, pct))}%`;
+  }
+
+  async function probeCapabilities(): Promise<BrowserCaps> {
+    if (cachedCaps) return cachedCaps;
+    const wasm = typeof WebAssembly === 'object' && typeof WebAssembly.instantiate === 'function';
+    let webgl2 = false;
+    try {
+      const probeCanvas = document.createElement('canvas');
+      webgl2 = Boolean(probeCanvas.getContext('webgl2'));
+    } catch {
+      webgl2 = false;
+    }
+    let webgpu = false;
+    try {
+      const nav = navigator as Navigator & { gpu?: { requestAdapter: () => Promise<unknown> } };
+      if (nav.gpu && typeof nav.gpu.requestAdapter === 'function') {
+        const adapter = await Promise.race([
+          nav.gpu.requestAdapter(),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1500)),
+        ]);
+        webgpu = Boolean(adapter);
+      }
+    } catch {
+      webgpu = false;
+    }
+    cachedCaps = { wasm, webgpu, webgl2 };
+    return cachedCaps;
+  }
+
+  async function loadManifest(): Promise<DemoManifest> {
+    if (cachedManifest) return cachedManifest;
+    try {
+      const res = await fetch(resolveDemoUrl('/demo/manifest.json'), { cache: 'no-cache' });
+      if (res.ok) {
+        cachedManifest = (await res.json()) as DemoManifest;
+        return cachedManifest;
+      }
+    } catch {
+      cachedManifest = {};
+    }
+    cachedManifest = {};
+    return cachedManifest;
+  }
+
+  function renderCapsList(caps: BrowserCaps, targetInfo?: TargetManifest) {
+    const items: Array<[string, string]> = [
+      ['WebAssembly', caps.wasm ? '支持' : '不支持'],
+      ['WebGPU', caps.webgpu ? '可用' : '不可用'],
+      ['WebGL2', caps.webgl2 ? '可用' : '不可用'],
+      ['演示包', targetInfo?.available ? (formatBytes(targetInfo.wasmBytes) || '就绪') : '未同步'],
+    ];
+    diagCaps.replaceChildren(
+      ...items.map(([k, v]) => {
+        const wrap = document.createElement('div');
+        const dt = document.createElement('dt');
+        const dd = document.createElement('dd');
+        dt.textContent = k;
+        dd.textContent = v;
+        wrap.append(dt, dd);
+        return wrap;
+      })
+    );
+  }
+
+  function showDiagnostic(opts: {
+    title: string;
+    desc: string;
+    caps: BrowserCaps;
+    targetInfo?: TargetManifest;
+    canForceWebgl?: boolean;
+  }) {
+    diagTitle.textContent = opts.title;
+    diagDesc.textContent = opts.desc;
+    forceGpuiBtn.hidden = !opts.canForceWebgl;
+    renderCapsList(opts.caps, opts.targetInfo);
+    setStageState('diagnostic');
+  }
+
+  async function ensureHostFrame(target: 'nsh' | 'gpui', width: number, height: number): Promise<HTMLIFrameElement> {
+    let frame = frames[target];
+    if (frame && frame.contentWindow) {
+      frame.style.width = `${width}px`;
+      frame.style.height = `${height}px`;
+      return frame;
+    }
+    frame = document.createElement('iframe');
+    frame.className = 'demo-host-frame';
+    frame.title = target === 'nsh' ? 'GiliGili 移动与平板交互演示' : 'GiliGili 桌面端交互演示';
+    frame.setAttribute('allow', 'autoplay; fullscreen; clipboard-read; clipboard-write');
+    frame.style.width = `${width}px`;
+    frame.style.height = `${height}px`;
+    frame.hidden = false;
+    const loaded = new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error('加载超时')), 10000);
+      frame!.addEventListener('load', () => {
+        window.clearTimeout(timer);
+        resolve();
+      }, { once: true });
+      frame!.addEventListener('error', () => {
+        window.clearTimeout(timer);
+        reject(new Error('加载失败'));
+      }, { once: true });
+    });
+    frame.src = `/demo-host.html?target=${target}`;
+    mountSlot.appendChild(frame);
+    frames[target] = frame;
+    await loaded;
+    return frame;
+  }
+
+  async function activateMode(mode: DemoMode) {
+    const token = ++runToken;
+    activeMode = mode;
+    activated = true;
+    updateModePreviewUI(mode);
+
+    const meta = MODE_META[mode];
+    const otherTarget = meta.target === 'nsh' ? 'gpui' : 'nsh';
+    if (frames[otherTarget]) {
+      frames[otherTarget]!.hidden = true;
+    }
+
+    setStageState('loading');
+    setProgress('正在检测浏览器能力…', 15, '按需加载客户端运行时');
+
+    const [caps, manifest] = await Promise.all([probeCapabilities(), loadManifest()]);
+    if (token !== runToken) return;
+
+    const targetInfo = manifest.targets?.[meta.target];
+    const mediaBaseUrl = resolveDemoUrl(manifest.mediaBaseUrl || '/demo-media');
+    applyStageScale();
+
+    if (!caps.wasm) {
+      showDiagnostic({
+        title: '浏览器未启用 WebAssembly',
+        desc: '请在现代浏览器中打开，或直接下载原生客户端体验。',
+        caps,
+        targetInfo,
+      });
+      return;
+    }
+
+    if (manifest.targets && targetInfo && !targetInfo.available) {
+      showDiagnostic({
+        title: `${mode === 'gpui' ? '桌面端' : '移动 / 平板端'}演示包尚未同步`,
+        desc: '本地开发请先同步 WebAssembly 演示产物，或切换其他形态。',
+        caps,
+        targetInfo,
+      });
+      return;
+    }
+
+    if (mode === 'gpui' && !caps.webgpu && !caps.webgl2) {
+      showDiagnostic({
+        title: '浏览器未启用 WebGPU 或 WebGL2',
+        desc: '桌面端演示依赖 GPU 图形加速，可切换至平板端或手机端继续体验。',
+        caps,
+        targetInfo,
+        canForceWebgl: false,
+      });
+      return;
+    }
+
+    const { width, height } = currentDimensions(mode);
+    const rawEntry = resolveDemoUrl(targetInfo?.entry || meta.defaultEntry);
+    const entryUrl = targetInfo?.hash && !rawEntry.includes(targetInfo.hash)
+      ? `${rawEntry}?v=${targetInfo.hash}`
+      : rawEntry;
+    const sizeHint = targetInfo?.wasmBytes ? `正在加载 ${formatBytes(targetInfo.wasmBytes)}` : '正在初始化演示数据';
+
+    try {
+      setProgress('正在准备运行视口…', 30, sizeHint);
+      const frame = await ensureHostFrame(meta.target, width, height);
+      if (token !== runToken) return;
+
+      frame.hidden = false;
+      frame.style.width = `${width}px`;
+      frame.style.height = `${height}px`;
+      void frame.offsetWidth;
+
+      const hostWin = frame.contentWindow as HostWindow | null;
+      if (!hostWin || typeof hostWin.__giligiliMount !== 'function') {
+        throw new Error('演示宿主初始化失败');
+      }
+
+      if (meta.target === 'nsh') {
+        const options = {
+          mode: 'demo',
+          deviceKind: mode === 'tablet' ? 'tablet' : 'phone',
+          mediaBaseUrl,
+          theme: demoTheme,
+        };
+        if (mountedTargets.nsh && typeof hostWin.__giligiliUpdate === 'function') {
+          setProgress('正在切换界面形态…', 82, '');
+          await hostWin.__giligiliUpdate(options);
+        } else {
+          await hostWin.__giligiliMount({
+            target: 'nsh',
+            entryUrl,
+            options,
+            onProgress: (label, pct) => {
+              if (token === runToken) setProgress(label, pct, sizeHint);
+            },
+          });
+          mountedTargets.nsh = true;
+        }
+        if (token !== runToken) return;
+      } else {
+        const options = {
+          mediaBaseUrl,
+          theme: demoTheme,
+          backend: allowWebglFallback ? 'webgl2' : 'auto',
+        };
+        if (!mountedTargets.gpui) {
+          if (typeof hostWin.__giligiliCheck === 'function') {
+            const check = await hostWin.__giligiliCheck(entryUrl, 'gpui');
+            if (token !== runToken) return;
+            if (check && check.ok === false) {
+              showDiagnostic({
+                title: check.reason || '当前环境不支持桌面端图形加速',
+                desc: '可以切换至平板端或手机端继续体验同一套演示内容。',
+                caps,
+                targetInfo,
+              });
+              return;
+            }
+            if (check && check.requiresWebGpu && !check.webgpu && !allowWebglFallback) {
+              showDiagnostic({
+                title: '当前浏览器未启用 WebGPU',
+                desc: '可切换至平板端或手机端，或使用 WebGL2 兼容模式尝试启动。',
+                caps,
+                targetInfo,
+                canForceWebgl: Boolean(check.webgl2),
+              });
+              return;
+            }
+          }
+          await hostWin.__giligiliMount({
+            target: 'gpui',
+            entryUrl,
+            options,
+            onProgress: (label, pct) => {
+              if (token === runToken) setProgress(label, pct, sizeHint);
+            },
+          });
+          mountedTargets.gpui = true;
+        } else if (typeof hostWin.__giligiliUpdate === 'function') {
+          await hostWin.__giligiliUpdate(options);
+        }
+        if (token !== runToken) return;
+      }
+
+      setStageState('running');
+      applyStageScale();
+      frames[meta.target]?.focus({ preventScroll: true });
+    } catch (error) {
+      if (token !== runToken) return;
+      const message = error instanceof Error ? error.message : String(error);
+      const missingBundle = /Failed to fetch|dynamically imported module|404|未找到客户端挂载入口/i.test(message);
+      showDiagnostic({
+        title: missingBundle ? '演示产物尚未同步' : '客户端启动受限',
+        desc: missingBundle
+          ? '请先同步 WebAssembly 演示产物至站点目录后再试。'
+          : `${message}。可切换至平板端或手机端重试，或下载原生安装包。`,
+        caps,
+        targetInfo,
+        canForceWebgl: mode === 'gpui' && !caps.webgpu && caps.webgl2 && !allowWebglFallback,
+      });
+    }
+  }
+
+  async function resetActiveSession() {
+    if (!activated) return;
+    const target = MODE_META[activeMode].target;
+    try {
+      window.sessionStorage.clear();
+      for (const key of Object.keys(window.localStorage)) {
+        if (key.startsWith('nsh:io.github.giligili') || key.startsWith('giligili')) {
+          window.localStorage.removeItem(key);
+        }
+      }
+      window.indexedDB?.deleteDatabase?.('giligili-nsh-web');
+    } catch {
+    }
+    const frame = frames[target];
+    if (frame) {
+      const hostWin = frame.contentWindow as HostWindow | null;
+      try {
+        await hostWin?.__giligiliUnmount?.();
+      } catch {
+      }
+      frame.remove();
+      frames[target] = null;
+      mountedTargets[target] = false;
+    }
+    await activateMode(activeMode);
+  }
+
+  function syncFullscreenState() {
+    const nativeFs = document.fullscreenElement === stage;
+    const active = nativeFs || stage.classList.contains('is-maximized');
+    isExpanded = active;
+    fsBtn.setAttribute('aria-pressed', String(active));
+    fsBtn.title = active ? '退出全屏' : '全屏展开';
+    fsIcon.setAttribute('href', active ? '#i-compress' : '#i-expand');
+    applyStageScale();
+    const target = MODE_META[activeMode].target;
+    const hostWin = frames[target]?.contentWindow as HostWindow | null;
+    void hostWin?.__giligiliUpdate?.({});
+  }
+
+  async function toggleFullscreen() {
+    if (document.fullscreenElement === stage) {
+      await document.exitFullscreen();
+      return;
+    }
+    if (stage.classList.contains('is-maximized')) {
+      stage.classList.remove('is-maximized');
+      document.body.classList.remove('stage-scroll-locked');
+      syncFullscreenState();
+      return;
+    }
+    if (typeof stage.requestFullscreen === 'function') {
+      try {
+        await stage.requestFullscreen();
+        return;
+      } catch {
+      }
+    }
+    stage.classList.add('is-maximized');
+    document.body.classList.add('stage-scroll-locked');
+    syncFullscreenState();
+  }
+
+  for (const tab of modeTabs) {
+    tab.addEventListener('click', () => {
+      const next = tab.dataset.demoMode as DemoMode;
+      if (!activated) {
+        activeMode = next;
+        updateModePreviewUI(next);
+      } else {
+        void activateMode(next);
+      }
+    });
+  }
+
+  launchBtn.addEventListener('click', () => {
+    void activateMode(activeMode);
+  });
+
+  launchBarBtn.addEventListener('click', () => {
+    void activateMode(activeMode);
+  });
+
+  window.addEventListener('giligili:launch-demo', () => {
+    stage.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (!activated) {
+      void activateMode(activeMode);
+    }
+  });
+
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-fallback-mode]')) {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.fallbackMode as DemoMode;
+      void activateMode(mode);
+    });
+  }
+
+  forceGpuiBtn.addEventListener('click', () => {
+    allowWebglFallback = true;
+    void activateMode('gpui');
+  });
+
+  retryBtn.addEventListener('click', () => {
+    cachedManifest = null;
+    void activateMode(activeMode);
+  });
+
+  themeBtn.addEventListener('click', () => {
+    demoTheme = demoTheme === 'dark' ? 'light' : 'dark';
+    themeIcon.setAttribute('href', demoTheme === 'dark' ? '#i-sun' : '#i-moon');
+    themeBtn.title = demoTheme === 'dark' ? '切换浅色主题' : '切换深色主题';
+    const target = MODE_META[activeMode].target;
+    const hostWin = frames[target]?.contentWindow as HostWindow | null;
+    void hostWin?.__giligiliUpdate?.({ theme: demoTheme });
+  });
+
+  resetBtn.addEventListener('click', () => {
+    void resetActiveSession();
+  });
+
+  fsBtn.addEventListener('click', () => {
+    void toggleFullscreen();
+  });
+
+  document.addEventListener('fullscreenchange', syncFullscreenState);
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && stage.classList.contains('is-maximized')) {
+      stage.classList.remove('is-maximized');
+      document.body.classList.remove('stage-scroll-locked');
+      syncFullscreenState();
+    }
+  });
+
+  const ro = new ResizeObserver(() => applyStageScale());
+  ro.observe(viewportArea);
+  window.addEventListener('resize', applyStageScale, { passive: true });
+
+  updateModePreviewUI(activeMode);
+</script>

@@ -340,7 +340,10 @@ impl DetailView {
             (Some(_), super::Load::Ready(video)) => {
                 video.start.as_ref().ok().copied().map(|mut start| {
                     let position = resume.position.or_else(|| start.position.time());
-                    start.position = StartPosition::Resume(position.unwrap_or_default());
+                    start.position = match position.and_then(app_core::history::resumable_position) {
+                        Some(position) => StartPosition::Resume(position),
+                        None => StartPosition::Beginning,
+                    };
                     start
                 })
             }
@@ -358,6 +361,6 @@ impl DetailView {
                 self.update_lists(cx);
             }
         }
-        self.play_from(resume, false, private, window, cx);
+        self.play_from(resume, super::StartOrigin::Reload, private, window, cx);
     }
 }

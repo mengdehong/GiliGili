@@ -480,8 +480,8 @@ impl ArticleView {
                 .on_click(cx.listener(|view, _, _, cx| view.load_following(cx))),
             Read::Ready(follows) => button
                 .secondary()
-                .when(*follows, |b| b.label("已关注").tooltip("取消关注"))
-                .when(!*follows, |b| b.icon(IconName::Plus).label("关注"))
+                .label(ui_core::space::follow_label(*follows))
+                .when(*follows, |b| b.tooltip("取消关注"))
                 .on_click(cx.listener(move |view, _, _, cx| view.toggle_follow(uid, cx))),
         })
     }

@@ -112,7 +112,7 @@ fn load_linux_library() -> io::Result<()> {
 #[cfg(target_os = "macos")]
 fn load_macos_library() -> io::Result<()> {
     const LIBRARY: &str = "libmpv.2.dylib";
-    let exe = std::env::current_exe()?;
+    let exe = std::env::current_exe()?.canonicalize()?;
     let directory = exe.parent().ok_or_else(|| io::Error::other("无法定位应用目录"))?;
     if directory.ends_with("Contents/MacOS") {
         return load(directory.join("../Frameworks").join(LIBRARY));

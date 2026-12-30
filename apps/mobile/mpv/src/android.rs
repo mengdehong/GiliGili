@@ -52,6 +52,45 @@ pub(super) fn validate(mpv: &Mpv, runtime: &Runtime) -> Result<(), String> {
     validate_state(runtime, vo.as_deref(), hwdec.as_deref())
 }
 
+pub(super) fn platform() -> MobilePlatform {
+    MobilePlatform::AndroidGles
+}
+
+pub(super) fn gpu_enabled(runtime: &Runtime) -> bool {
+    runtime.gpu_vo
+}
+
+pub(super) fn default_decode(runtime: &Runtime) -> MobileDecodePath {
+    if runtime.hardware == DecodeMode::Software {
+        MobileDecodePath::Software
+    } else if runtime.gpu_vo {
+        MobileDecodePath::CopyBack
+    } else {
+        MobileDecodePath::ZeroCopy
+    }
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn log_info(message: &str) {
+    #[link(name = "log")]
+    unsafe extern "C" {
+        fn __android_log_write(
+            prio: std::ffi::c_int,
+            tag: *const std::ffi::c_char,
+            text: *const std::ffi::c_char,
+        ) -> std::ffi::c_int;
+    }
+    let sanitized = message.replace('\0', " ");
+    if let Ok(text) = std::ffi::CString::new(sanitized) {
+        unsafe {
+            __android_log_write(4, c"gili-mpv".as_ptr(), text.as_ptr());
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+pub(super) fn log_info(_: &str) {}
+
 pub(super) fn resize(mpv: &Mpv, runtime: &Runtime, width: u32, height: u32) {
     if runtime.gpu_vo && width > 0 && height > 0 {
         let value = format!("{width}x{height}");
@@ -62,8 +101,14 @@ pub(super) fn resize(mpv: &Mpv, runtime: &Runtime, width: u32, height: u32) {
 impl Target {
     pub(super) fn runtime(&self, request: &Request) -> Runtime {
         let audio_only = request.audio_only || self.surface.is_none();
-        let gpu_vo = !audio_only
-            && (request.hardware == DecodeMode::Software || request.super_resolution.is_active());
+        let prefers_gpu = !audio_only
+            && MobileEnhancementProfile::prefers_gpu_output(
+                request.super_resolution.into(),
+                request.source_height,
+                request.source_fps,
+                request.hdr_content,
+            );
+        let gpu_vo = !audio_only && (request.hardware == DecodeMode::Software || prefers_gpu);
         Runtime {
             audio_only,
             gpu_vo,
@@ -106,6 +151,19 @@ impl Target {
             if runtime.gpu_vo {
                 init.set_option("vo", "gpu-next,gpu")?;
                 init.set_option("gpu-context", "android")?;
+                for (name, value) in [
+                    ("scale", "spline36"),
+                    ("dscale", "hermite"),
+                    ("cscale", "spline36"),
+                    ("dither", "no"),
+                    ("correct-downscaling", "yes"),
+                    ("linear-downscaling", "no"),
+                    ("sigmoid-upscaling", "no"),
+                    ("hdr-compute-peak", "no"),
+                ] {
+                    set_optional(init, name, value)?;
+                }
+                configure_shader_cache(init, request.shader_dir.as_deref())?;
                 if let Some([w, h]) = request.surface_size
                     && w > 0
                     && h > 0
@@ -229,15 +287,20 @@ extern "system" fn Java_io_github_giligili_MpvPlayer_control(
 pub(super) struct MetadataCache {
     revision: Option<u64>,
     info: Option<Arc<media_core::playback::PlaybackInfo>>,
+    enhancement: Enhancement,
 }
 
 impl MetadataCache {
     pub(super) fn update(&mut self, status: &Status) -> bool {
-        if self.revision == Some(status.seek_revision) && self.info == status.info {
+        if self.revision == Some(status.seek_revision)
+            && self.info == status.info
+            && self.enhancement == status.super_resolution
+        {
             return false;
         }
         self.revision = Some(status.seek_revision);
         self.info.clone_from(&status.info);
+        self.enhancement = status.super_resolution;
         true
     }
 }
@@ -416,5 +479,24 @@ mod tests {
             hardware: DecodeMode::Auto,
         };
         assert!(validate_state(&audio, None, None).is_ok());
+
+        assert!(!MobileEnhancementProfile::prefers_gpu_output(
+            SuperResolution::ArtCnnC4F16,
+            Some(2160),
+            Some(30.),
+            false
+        ));
+        assert!(!MobileEnhancementProfile::prefers_gpu_output(
+            SuperResolution::ArtCnnC4F16,
+            Some(1080),
+            Some(30.),
+            true
+        ));
+        assert!(MobileEnhancementProfile::prefers_gpu_output(
+            SuperResolution::ArtCnnC4F16,
+            Some(1080),
+            Some(60.),
+            false
+        ));
     }
 }

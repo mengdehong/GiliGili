@@ -1,7 +1,6 @@
-use std::{
-    fmt::Write as _,
-    time::{Duration, Instant},
-};
+use std::{fmt::Write as _, time::Duration};
+
+use ui_core::time::FrameInstant as Instant;
 
 use gpui_kit::{
     App, ClickEvent, Div, Window,

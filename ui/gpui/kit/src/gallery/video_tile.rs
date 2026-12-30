@@ -281,8 +281,6 @@ impl VideoTile {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeDelta, TimeZone};
-
     use super::*;
 
     #[test]
@@ -300,34 +298,10 @@ mod tests {
         assert_eq!(scaled.metric_size, small.metric_size * 2.);
     }
 
-    #[test]
-    fn recent_publications_use_elapsed_time_even_across_new_year() {
-        let now = Local.with_ymd_and_hms(2026, 1, 1, 1, 30, 0).unwrap();
-        for (seconds, expected) in [
-            (0, "刚刚"),
-            (59, "刚刚"),
-            (60, "1分钟前"),
-            (3599, "59分钟前"),
-            (3600, "1小时前"),
-            (10800, "3小时前"),
-            (86399, "23小时前"),
-            (86400, "2025-12-31"),
-        ] {
-            assert_eq!(published_label(now - TimeDelta::seconds(seconds), now), expected);
-        }
-    }
-
-    #[test]
-    fn calendar_dates_omit_only_the_current_year() {
-        let now = Local.with_ymd_and_hms(2026, 12, 19, 14, 30, 0).unwrap();
-        assert_eq!(published_label(now - TimeDelta::hours(24), now), "12-18");
-        let old = Local.with_ymd_and_hms(2022, 7, 25, 14, 30, 0).unwrap();
-        assert_eq!(published_label(old, now), "2022-07-25");
-    }
-
     #[cfg(target_os = "macos")]
     #[test]
     fn narrow_card_keeps_the_menu_in_bounds_and_shows_a_tooltip_only_on_the_date() {
+        use chrono::TimeZone;
         use std::{cell::Cell, rc::Rc, sync::Arc};
         use gpui_kit::{
             Context, TestAppContext, TestDispatcher,

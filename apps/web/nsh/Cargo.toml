@@ -1,0 +1,71 @@
+[workspace]
+members = ["."]
+resolver = "3"
+
+[package]
+name = "giligili-nsh-web"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.100.0"
+publish = false
+
+[lib]
+name = "giligili_nsh"
+crate-type = ["cdylib", "rlib"]
+
+[lints.clippy]
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+
+[dependencies]
+app-core = { path = "../../../shared/app-core" }
+async-channel = "2"
+base64 = "0.22.1"
+chrono = { version = "0.4.45", features = ["serde"] }
+giligili-demo = { path = "../demo" }
+http = "1"
+log = "0.4"
+media-core = { path = "../../../shared/media-core" }
+nsh-base = { path = "../../../outputs/mobile/build/sources/nsh-runtime/crates/nsh-base", default-features = false }
+nsh-client = { path = "../../../ui/nsh/client" }
+nsh-core = { path = "../../../outputs/mobile/build/sources/nsh-runtime/crates/nsh-core", features = ["svg"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+ui-nsh = { path = "../../../ui/nsh" }
+url = { version = "2", features = ["serde"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = "0.4"
+nsh-platform-web = { path = "../../../outputs/mobile/build/sources/nsh-runtime/crates/nsh-platform-web", default-features = false, features = ["rust-parts"] }
+uuid = { version = "1", features = ["v4", "rng-getrandom"] }
+wasm-bindgen = "=0.2.130"
+
+[patch.crates-io]
+nsh-core = { path = "../../../outputs/mobile/build/sources/nsh-runtime/crates/nsh-core" }
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+strip = "debuginfo"
+codegen-units = 1
+
+[profile.release.package.aho-corasick]
+opt-level = 3
+
+[profile.release.package.danmaku-core]
+opt-level = 3
+
+[profile.release.package.media-core]
+opt-level = 3
+
+[profile.release.package.regex-automata]
+opt-level = 3
+
+[profile.release.package.skrifa]
+opt-level = 3
+
+[profile.release.package.taffy]
+opt-level = 3

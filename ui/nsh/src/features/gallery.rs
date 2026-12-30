@@ -1,7 +1,6 @@
 use super::*;
-use mobile_client::rich::{
-    Picture, live_photo_source, save_live_photo, save_original_image, thumbnail,
-};
+use crate::{host, stage::MediaStage};
+use nsh_client::rich::{Picture, live_photo_source, thumbnail};
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::rc::Rc;
@@ -18,10 +17,10 @@ pub(crate) struct Gallery {
 
 impl Gallery {
     pub fn new(shell: Shell) -> Self {
-        let lightbox = Lightbox::new(shell.tv, shell.keys, crate::kit::transition::overlay);
-        let save_box = lightbox;
-        let lightbox = lightbox
-            .on_save(move |picture, kind| {
+        let mut lightbox = Lightbox::new(shell.tv, shell.keys, crate::kit::transition::overlay);
+        if shell.caps.media_export {
+            let save_box = lightbox;
+            lightbox = lightbox.on_save(move |picture, kind| {
                 let pending = match kind {
                     SaveKind::Original => "正在保存原图…",
                     SaveKind::LivePhoto => "正在保存实况照片…",
@@ -32,21 +31,9 @@ impl Gallery {
                 let motion = picture.motion.clone();
                 spawn_in(shell.owner, async move {
                     let result = match kind {
-                        SaveKind::Original => {
-                            client
-                                .read(Priority::Background, move |app| {
-                                    save_original_image(app, &url)
-                                })
-                                .await
-                        }
+                        SaveKind::Original => client.save_original_image(url).await,
                         SaveKind::LivePhoto => match motion {
-                            Some(motion_url) => {
-                                client
-                                    .read(Priority::Background, move |app| {
-                                        save_live_photo(app, &motion_url)
-                                    })
-                                    .await
-                            }
+                            Some(motion_url) => client.save_live_photo(motion_url).await,
                             None => Err(app_core::RequestError::Unavailable(
                                 "当前图片不包含实况照片视频。".into(),
                             )),
@@ -54,8 +41,8 @@ impl Gallery {
                     };
                     match result {
                         Ok(saved) => {
-                            let host_result = host_call(
-                                "giligili.saveMedia",
+                            let host_result = host::call(
+                                host::SAVE_MEDIA,
                                 json!({
                                     "path": saved.path.to_string_lossy(),
                                     "filename": saved.filename,
@@ -108,8 +95,10 @@ impl Gallery {
                         }
                     }
                 });
-            })
-            .on_live(move |motion_url, muted, stop: Rc<dyn Fn(Option<String>)>| {
+            });
+        }
+        let lightbox =
+            lightbox.on_live(move |motion_url, muted, stop: Rc<dyn Fn(Option<String>)>| {
                 let source = signal_with(Value::Null, SignalEquals::Never);
                 let video_ref = element_ref();
                 let playback_id = LIVE_PLAYBACK_ID.fetch_add(1, Ordering::Relaxed);
@@ -133,16 +122,14 @@ impl Gallery {
                     }
                 });
                 let stop_event = stop;
-                native("giligili.video")
-                    .test_id("gallery-live-video")
-                    .element_ref(&video_ref)
-                    .size_full()
-                    .prop("source", source)
-                    .prop("volume", move || json!(if muted.get() { 0. } else { 1. }))
-                    .prop("pictureFit", || json!("contain"))
-                    .prop("danmaku", || Value::Bool(false))
-                    .prop("subtitles", || Value::Bool(false))
-                    .on_native_event(move |event: &NativeEvent| match &*event.name {
+                MediaStage::new("gallery-live-video")
+                    .handle(&video_ref)
+                    .source(source)
+                    .volume(move || json!(if muted.get() { 0. } else { 1. }))
+                    .picture_fit(|| json!("contain"))
+                    .danmaku(|| Value::Bool(false))
+                    .subtitles(|| Value::Bool(false))
+                    .on_event(move |event: &NativeEvent| match &*event.name {
                         "status" => {
                             if event.data.get("state").and_then(Value::as_str) == Some("ended") {
                                 video_ref.command("seek", json!(0));
@@ -154,6 +141,8 @@ impl Gallery {
                         }
                         _ => {}
                     })
+                    .build()
+                    .size_full()
                     .into_element()
             });
         Self {
@@ -208,7 +197,7 @@ mod tests {
             let gallery = Gallery::new(shell);
             let live_url = "https://i0.hdslb.com/bfs/new_dyn/live-test.jpg";
             let still_url = "https://i0.hdslb.com/bfs/new_dyn/still-test.jpg";
-            mobile_client::rich::register_motion(
+            nsh_client::rich::register_motion(
                 live_url,
                 &"https://i0.hdslb.com/bfs/new_dyn/live-test.mp4"
                     .parse()
@@ -234,8 +223,7 @@ mod tests {
     #[test]
     fn gallery_shows_live_photo_controls_and_save_buttons_and_resets_on_page_switch()
     -> Result<(), String> {
-        let private = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let dir = private.path();
+        let private = crate::fixture_root();
         let root = windowed_root::<GalleryFixture>().capabilities_json(
             r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.codecs","giligili.saveMedia"]}"#,
         );
@@ -245,8 +233,8 @@ mod tests {
             width: px(420.),
             height: px(760.),
         };
-        cfg.support_dir = Some(dir.join("runtime"));
-        cfg.data_dir = Some(dir.join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         cfg.host
             .send(
                 "giligili.environment",
@@ -254,8 +242,9 @@ mod tests {
                     "tv": false,
                     "smallest_width_dp": 420,
                     "secure_storage": false,
-                    "files": crate::fixture_storage().join("files"),
-                    "cache": crate::fixture_storage().join("cache")
+                    "offline_replay": true,
+                    "files": private.files(),
+                    "cache": private.cache()
                 }),
             )
             .map_err(|_| "launch")?;

@@ -1,6 +1,6 @@
 [package]
 name = "media-core"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
@@ -19,3 +19,6 @@ futures-util = { workspace = true, optional = true }
 fastrand = "2"
 regex.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

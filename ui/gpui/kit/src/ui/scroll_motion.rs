@@ -1,8 +1,6 @@
-use std::{
-    cell::Cell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, rc::Rc, time::Duration};
+
+use ui_core::time::FrameInstant as Instant;
 
 use gpui_kit::{
     App, DispatchPhase, ElementId, List, ListState, Pixels, RenderOnce, ScrollDelta, ScrollEvent,

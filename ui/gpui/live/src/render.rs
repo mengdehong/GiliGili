@@ -630,7 +630,7 @@ impl LiveView {
                                 palette,
                                 cx,
                             ),
-                            self.danmaku_popover(available, palette, cx),
+                            self.danmaku_popover(available, palette, window, cx),
                             Some(self.player_chat_editor(available[0], window, cx)),
                         ))
                     })
@@ -1134,11 +1134,12 @@ impl LiveView {
         &self,
         available: [f32; 2],
         palette: Palette,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let focus = self.danmaku_settings_focus.clone();
         let trigger =
-            player::vod::icon_control("live-danmaku-settings", "sliders-horizontal", "弹幕设置", cx)
+            player::vod::icon_control("live-danmaku-settings", "danmaku-settings", "弹幕设置", cx)
                 .track_focus(&focus)
                 .capture_any_mouse_down(move |event, window, cx| {
                     if event.button == MouseButton::Left {
@@ -1156,37 +1157,61 @@ impl LiveView {
             let scale = cx.global::<ui_core::services::CurrentSettings>().0.scale();
             let width = (available[0] - 40.).clamp(1., 292. * scale);
             let height = (available[1] - CONTROLS_HEIGHT * scale - 24.).max(96.);
-            player::popover_scroll(id, width, height).child(self.display_panel(style, palette, cx))
+            player::popover_scroll(id, width, height)
+                .child(self.display_panel(style, palette, window, cx))
         });
         self.playback_popover(Panel::Danmaku, trigger, content, cx)
     }
 
-    fn display_panel(&self, style: bool, palette: Palette, cx: &Context<Self>) -> Div {
+    fn display_panel(
+        &self,
+        style: bool,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let prefs = self.prefs.live_display;
-        let values = |id: &'static str,
-                      label: &'static str,
-                      suffix: &'static str,
-                      current: u16,
-                      choices: [u16; 4],
-                      set: fn(&mut LiveDisplay, u16)| {
-            player::danmaku_setting(label).child(player::danmaku_presets(palette).children(choices.map(
-                |value| {
-                    let display = format!("{value}{suffix}");
-                    player::danmaku_preset(
-                        (id, usize::from(value)),
-                        display.clone(),
-                        current == value,
-                        palette,
-                    )
-                    .accessibility_label(format!("{label} {display}"))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.edit_display(|prefs| set(prefs, value), cx);
-                    }))
+        let mut slider = |kind, label, field: fn(&mut LiveDisplay) -> &mut u16| {
+            let mut current = prefs;
+            player::danmaku_slider(
+                kind,
+                label,
+                *field(&mut current),
+                palette,
+                window,
+                cx,
+                move |view, value, released, cx| {
+                    if released {
+                        view.edit_display(|prefs| *field(prefs) = value, cx);
+                    } else {
+                        *field(&mut view.prefs.live_display) = value;
+                        cx.notify();
+                    }
                 },
-            )))
+            )
         };
+        let linear = |id, range, unit| player::QuickNumber::Linear { id, range, unit };
         let panel = div().flex().flex_col().gap_1().font_features(ui::tabular_numbers());
         if style {
+            let scale = slider(
+                linear("superchat-scale", LiveDisplay::SUPER_CHAT_SCALE_RANGE, "%"),
+                "留言缩放",
+                |prefs| &mut prefs.super_chat_scale,
+            );
+            let fullscreen = prefs.super_chat_fullscreen.then(|| {
+                [
+                    slider(
+                        linear("superchat-width", LiveDisplay::SUPER_CHAT_WIDTH_RANGE, " px"),
+                        "全屏宽度",
+                        |prefs| &mut prefs.super_chat_width,
+                    ),
+                    slider(
+                        linear("superchat-opacity", LiveDisplay::OPACITY_RANGE, "%"),
+                        "不透明度",
+                        |prefs| &mut prefs.super_chat_opacity,
+                    ),
+                ]
+            });
             return panel
                 .child(
                     player::menu_row(
@@ -1197,14 +1222,7 @@ impl LiveView {
                         view.open_control_panel(Panel::Danmaku, window, cx)
                     })),
                 )
-                .child(values(
-                    "superchat-scale",
-                    "留言缩放",
-                    "%",
-                    prefs.super_chat_scale,
-                    [75, 100, 125, 150],
-                    |prefs, value| prefs.super_chat_scale = value,
-                ))
+                .child(scale)
                 .child(player::danmaku_setting("全屏显示").child(
                     player::danmaku_presets(palette).children([(true, "开启"), (false, "关闭")].map(
                         |(enabled, label)| {
@@ -1221,59 +1239,40 @@ impl LiveView {
                         },
                     )),
                 ))
-                .when(prefs.super_chat_fullscreen, |panel| {
-                    panel
-                        .child(values(
-                            "superchat-width",
-                            "全屏宽度",
-                            "",
-                            prefs.super_chat_width,
-                            [200, 280, 360, 420],
-                            |prefs, value| prefs.super_chat_width = value,
-                        ))
-                        .child(values(
-                            "superchat-opacity",
-                            "不透明度",
-                            "%",
-                            prefs.super_chat_opacity,
-                            [30, 60, 90, 100],
-                            |prefs, value| prefs.super_chat_opacity = value,
-                        ))
-                });
+                .children(fullscreen.into_iter().flatten());
         }
         panel
-            .child(values(
-                "live-dm-opacity",
+            .child(slider(
+                linear("live-dm-opacity", LiveDisplay::OPACITY_RANGE, "%"),
                 "不透明度",
-                "%",
-                prefs.danmaku_opacity,
-                [25, 50, 80, 100],
-                |prefs, value| prefs.danmaku_opacity = value,
+                |prefs| &mut prefs.danmaku_opacity,
             ))
-            .child(values(
-                "live-dm-size",
+            .child(slider(
+                player::QuickNumber::Danmaku(ui_core::preferences::danmaku::Numeric::WindowSize),
                 "弹幕字号",
-                "",
-                prefs.danmaku_size,
-                [16, 22, 28, 34],
-                |prefs, value| prefs.danmaku_size = value,
+                |prefs| &mut prefs.danmaku_scale,
             ))
-            .child(values(
-                "live-dm-duration",
+            .child(slider(
+                linear("live-dm-duration", LiveDisplay::DURATION_RANGE, " 秒"),
                 "滚动时长",
-                "秒",
-                prefs.danmaku_duration,
-                [4, 7, 10, 14],
-                |prefs, value| prefs.danmaku_duration = value,
+                |prefs| &mut prefs.danmaku_duration,
             ))
-            .child(values(
-                "live-dm-area",
-                "显示区域",
-                "%",
-                prefs.danmaku_area,
-                [25, 50, 75, 100],
-                |prefs, value| prefs.danmaku_area = value,
-            ))
+            .child(
+                player::danmaku_setting("显示区域").child(player::danmaku_presets(palette).children(
+                    [25, 50, 75, 100].map(|value| {
+                        player::danmaku_preset(
+                            ("live-dm-area", usize::from(value)),
+                            format!("{value}%"),
+                            prefs.danmaku_area == value,
+                            palette,
+                        )
+                        .accessibility_label(format!("显示区域 {value}%"))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.edit_display(|prefs| prefs.danmaku_area = value, cx);
+                        }))
+                    }),
+                )),
+            )
             .child(
                 player::danmaku_setting("醒目留言")
                     .pt_2()

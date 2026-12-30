@@ -1,8 +1,11 @@
 //! One sleep deadline per running app. Changing streams does not extend it.
 //! A page owns its callback and optional end-of-episode stop, never the clock.
 use super::*;
-use crate::picker::{Choice, Picker, Prompt, filter_dialog};
-use std::time::{Duration, Instant};
+use crate::{
+    MediaInstant as Instant, media_now as now,
+    picker::{Choice, Picker, Prompt, filter_dialog},
+};
+use std::time::Duration;
 use ui_model::shutdown::{Action, MINUTE_STOPS, State, custom_duration, remaining};
 
 type Receiver = Stored<Box<dyn Fn(bool)>>;
@@ -38,7 +41,7 @@ impl Clock {
     }
 
     fn start(self, duration: Duration, vod: bool, wait: bool) {
-        let deadline = Instant::now() + duration;
+        let deadline = now() + duration;
         self.wait.replace(vod && wait);
         self.state.set(State::Counting {
             deadline,
@@ -47,7 +50,7 @@ impl Clock {
         });
         self.alarm.start(async move {
             loop {
-                let now = Instant::now();
+                let now = now();
                 if now < deadline {
                     timer(deadline - now).await;
                 }
@@ -91,7 +94,7 @@ impl Clock {
     pub fn stop_at_end(self) -> bool {
         let stop = match self.state.get_untracked() {
             State::Waiting(_) => true,
-            State::Counting { deadline, .. } => Instant::now() >= deadline,
+            State::Counting { deadline, .. } => now() >= deadline,
             State::Idle => false,
         };
         if stop {
@@ -118,7 +121,7 @@ impl Clock {
                 State::Counting { deadline, .. } => {
                     let text = signal(remaining(deadline));
                     spawn(async move {
-                        while Instant::now() < deadline {
+                        while now() < deadline {
                             timer(Duration::from_secs(1)).await;
                             text.set(remaining(deadline));
                         }
@@ -211,7 +214,7 @@ impl Menu {
         let wait = self.vod && self.wait.get();
         self.shell.sleep.start(duration, self.vod, wait);
         self.dismiss();
-        let time = remaining(Instant::now() + duration);
+        let time = remaining(now() + duration);
         let action = if wait {
             "后播完当集暂停"
         } else {
@@ -278,7 +281,7 @@ impl Menu {
                 .picker
                 .key(key, || self.back(done), |i| self.choose(i, done)),
             Mode::Custom if key == "back" => self.back(done),
-            Mode::Custom if key == "ok" && self.shell.fullscreen_input => self.field.focus(),
+            Mode::Custom if key == "ok" && self.shell.caps.fullscreen_input => self.field.focus(),
             Mode::Custom if key == "ok" => self.submit(&self.input.get_untracked(), done),
             _ => {}
         }

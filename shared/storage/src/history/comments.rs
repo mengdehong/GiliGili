@@ -1,7 +1,9 @@
-use app_core::history::{CommentHistory, HistoryResult};
-use std::{collections::BTreeSet, num::NonZeroU64};
+use app_core::history::{BlockedAuthor, BlockedCreators, CommentHistory, HistoryResult, SentComment};
+use std::{
+    collections::{BTreeSet, HashSet},
+    num::NonZeroU64,
+};
 
-use app_core::history::{BlockedAuthor, SentComment};
 use rusqlite::{Result, params, types::Type};
 
 use super::HistoryStore;
@@ -58,6 +60,28 @@ impl CommentHistory for HistoryStore {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    fn blocked_author_uids(&self) -> HistoryResult<HashSet<NonZeroU64>> {
+        Ok(self
+            .connection
+            .prepare("SELECT uid FROM blocked_comment_authors")?
+            .query_map([], |row| read_id(row, 0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn blocked_creators(&self) -> HistoryResult<BlockedCreators> {
+        Ok(self
+            .connection
+            .prepare("SELECT uid, name FROM blocked_comment_authors")?
+            .query_map([], |row| {
+                let uid = read_id(row, 0)?;
+                let name = row.get_ref(1)?.as_str().map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(1, Type::Text, Box::new(error))
+                })?;
+                Ok((uid, BlockedAuthor::format_label(uid, name)))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     fn block_author(&self, uid: NonZeroU64, name: &str) -> HistoryResult<()> {
         self.connection.execute(
             "INSERT INTO blocked_comment_authors (uid, name) VALUES (?1, ?2)
@@ -105,7 +129,9 @@ impl CommentHistory for HistoryStore {
 }
 
 pub(super) fn read_id(row: &rusqlite::Row<'_>, column: usize) -> Result<NonZeroU64> {
-    row.get::<_, String>(column)?
+    row.get_ref(column)?
+        .as_str()
+        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error)))?
         .parse()
         .map_err(|error| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error)))
 }
@@ -137,6 +163,33 @@ mod tests {
         store.connection.execute_batch("DROP TRIGGER refuse_unblock;")?;
         assert_eq!(store.unblock_authors(&selected)?, 2);
         assert_eq!(blocked_authors()?, BTreeSet::from([other]));
+        Ok(())
+    }
+
+    #[test]
+    fn unordered_blocked_queries_match_blocked_authors() -> HistoryResult<()> {
+        let store = HistoryStore::open(":memory:")?;
+        assert!(store.blocked_author_uids()?.is_empty());
+        assert!(store.blocked_creators()?.is_empty());
+        let first = NonZeroU64::MIN;
+        let second = first.saturating_add(1);
+        let third = second.saturating_add(1);
+        store.block_author(first, "甲")?;
+        store.block_author(second, "")?;
+        store.import_blocked_authors(&BTreeSet::from([first, third]))?;
+
+        let uids = store.blocked_author_uids()?;
+        assert_eq!(uids, HashSet::from([first, second, third]));
+        let creators = store.blocked_creators()?;
+        let expected: BlockedCreators = store
+            .blocked_authors()?
+            .into_iter()
+            .map(|author| (author.uid, author.label()))
+            .collect();
+        assert_eq!(creators, expected);
+        assert_eq!(creators.get(&first).map(String::as_str), Some("甲 · UID 1"));
+        assert_eq!(creators.get(&second).map(String::as_str), Some("UID 2"));
+        assert_eq!(creators.get(&third).map(String::as_str), Some("UID 3"));
         Ok(())
     }
 }

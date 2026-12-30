@@ -430,15 +430,11 @@ mod tests {
     }
 
     #[test]
-    fn new_preferences_and_missing_server_are_unconfigured() {
+    fn toggling_community_segments_configures_empty_and_preserves_custom_servers() {
         for preferences in [Preferences::default(), stored_preferences([])] {
             assert_eq!(preferences.server, "");
             assert!(preferences.configured_server().is_none());
         }
-    }
-
-    #[test]
-    fn enabling_community_segments_configures_an_empty_server() {
         for mut prefs in [
             Preferences::default(),
             stored_preferences([("server", "  ")]),
@@ -453,10 +449,6 @@ mod tests {
             assert!(!prefs.enabled);
             assert_eq!(prefs.server, Preferences::DEFAULT_SERVER);
         }
-    }
-
-    #[test]
-    fn toggling_community_segments_preserves_a_custom_server() {
         let server = "https://custom.example/sponsorblock";
         let mut prefs = stored_preferences([("server", server)]);
         for enabled in [true, false, true] {
@@ -510,11 +502,6 @@ mod tests {
     }
 
     #[test]
-    fn poi_highlights_default_to_show_only() {
-        assert_eq!(Preferences::default().for_category(Category::PoiHighlight), Policy::ShowOnly,);
-    }
-
-    #[test]
     fn marker_only_categories_preserve_existing_preferences_without_offering_skips() {
         for category in [Category::ExclusiveAccess, Category::PoiHighlight] {
             assert_eq!(category.policies(), &[Policy::ShowOnly, Policy::Disabled]);
@@ -526,24 +513,20 @@ mod tests {
     }
 
     #[test]
-    fn explicit_poi_highlight_policies_take_precedence() {
+    fn category_and_pgc_default_policies_respect_overrides() {
         let mut preferences = Preferences::default();
-        for policy in Policy::ALL {
-            preferences.categories.insert(Category::PoiHighlight, policy);
-            assert_eq!(preferences.for_category(Category::PoiHighlight), policy);
-        }
-    }
-
-    #[test]
-    fn other_categories_and_pgc_segments_default_to_skip_once() {
-        let preferences = Preferences::default();
+        assert_eq!(preferences.for_category(Category::PoiHighlight), Policy::ShowOnly);
         for category in Category::ALL {
             if category != Category::PoiHighlight {
-                assert_eq!(preferences.for_category(category), Policy::SkipOnce, "{category:?}",);
+                assert_eq!(preferences.for_category(category), Policy::SkipOnce, "{category:?}");
             }
         }
         for kind in [PgcKind::Opening, PgcKind::Ending] {
             assert_eq!(preferences.for_pgc(kind), Policy::SkipOnce, "{kind:?}");
+        }
+        for policy in Policy::ALL {
+            preferences.categories.insert(Category::PoiHighlight, policy);
+            assert_eq!(preferences.for_category(Category::PoiHighlight), policy);
         }
     }
 }

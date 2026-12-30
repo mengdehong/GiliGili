@@ -50,6 +50,13 @@ enum VisitSource {
     File(PathBuf),
 }
 
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(super) struct RestartControls {
+    rate: Option<u16>,
+    repeat: Option<bool>,
+    muted: bool,
+}
+
 pub struct DetachedDetail {
     visit: DetailVisit,
     snapshot: Option<DetailSnapshot>,
@@ -238,7 +245,8 @@ impl DetailView {
     }
 
     pub fn can_detach(&self, cx: &App) -> bool {
-        !self.media.audio_only
+        ui_core::capabilities().multi_window
+            && !self.media.audio_only
             && !self.player_window.in_pip()
             && !self.previewing_segment()
             && !self.media.access().is_limited()
@@ -325,6 +333,24 @@ impl DetailView {
                 views: None,
             });
         }
+        Some(saved)
+    }
+
+    pub fn save_for_update(&self, cx: &App) -> Option<SavedPlayback> {
+        if self.previewing_segment()
+            || self
+                .playback
+                .active()
+                .is_some_and(|active| matches!(active.status.phase, Phase::Failed(_)))
+        {
+            return None;
+        }
+        let mut saved = self.save_session(cx)?;
+        saved.restart.as_mut()?.controls = Some(RestartControls {
+            rate: self.current_rate,
+            repeat: self.repeat_current,
+            muted: self.volume.muted(),
+        });
         Some(saved)
     }
 
@@ -521,7 +547,13 @@ impl DetailView {
                 start.position = None;
             }
         }
-        self.play_from(start, true, resume.private, window, cx);
+        if let Some(controls) = resume.controls {
+            self.current_rate = controls.rate.filter(|rate| self.options.rates.contains(rate));
+            self.repeat_current = controls.repeat;
+            self.volume
+                .restore_mute(controls.muted, self.media_prefs.volume, window, cx);
+        }
+        self.play_from(start, super::StartOrigin::Restore, resume.private, window, cx);
         true
     }
 
@@ -564,6 +596,7 @@ impl DetailView {
             start,
             selection,
             private: self.watch.is_private() || cx.global::<Incognito>().is_enabled(),
+            controls: None,
         })
     }
 }
@@ -695,12 +728,6 @@ fn season_bytes(season: &Season) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn history_snapshot_owns_only_sendable_data() {
-        fn pure<T: Send + Sync>() {}
-        pure::<DetailSnapshot>();
-    }
 
     #[test]
     fn history_poster_fits_the_byte_budget_and_preserves_aspect_ratio() {

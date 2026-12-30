@@ -1,6 +1,6 @@
 //! Native transport retries run first. One UI timer follows a single playing
 //! -> buffering transition and is invalidated by user actions and replacement.
-use mobile_client::playback::{Choice, Recovery};
+use nsh_client::playback::{Choice, Recovery};
 
 use super::*;
 
@@ -63,7 +63,7 @@ impl Player {
                 .with_untracked(SessionState::pending_seek)
                 .is_none()
             && let Some(grace) =
-                self.with_catalog_mut(|session| session?.stall_grace(Instant::now()))
+                self.with_catalog_mut(|session| session?.stall_grace(crate::media_now()))
         {
             let id = next.id;
             self.stall.start(async move {

@@ -356,8 +356,8 @@ impl Manager {
                         .test_id("history-layout"),
                     )
                     .child(
-                        (b.shell.secure_storage && (later || b.cloud_history.can_manage(b))).then(
-                            move || {
+                        (b.shell.caps.secure_storage && (later || b.cloud_history.can_manage(b)))
+                            .then(move || {
                                 crate::kit::controls::sized_icon_button(
                                     b.shell.ui_ctx,
                                     EDIT,
@@ -379,8 +379,7 @@ impl Manager {
                                 } else {
                                     "cloud-history-manage"
                                 })
-                            },
-                        ),
+                            }),
                     ),
             )
         })
@@ -497,7 +496,7 @@ impl Manager {
         self.write.start(async move {
             let key = item.map(|(key, _)| key);
             let result = client
-                .write(move |app| mobile_client::history::delete(app, identity, key.as_deref()))
+                .write(move |app| nsh_client::history::delete(app, identity, key.as_deref()))
                 .await;
             self.saving.set(false);
             match result {

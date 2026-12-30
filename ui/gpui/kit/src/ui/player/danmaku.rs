@@ -10,9 +10,11 @@ use std::{
     collections::VecDeque,
     num::{NonZeroU32, NonZeroU64},
     rc::Rc,
-    sync::Arc,
-    time::{Duration, Instant},
+    sync::{Arc, Weak},
+    time::Duration,
 };
+
+use ui_core::time::Instant;
 
 use app_core::danmaku::{
     Advanced, Mode, Part,
@@ -35,6 +37,10 @@ const POSITION_TOLERANCE: f64 = 0.15;
 const PRELOAD_LEAD: f64 = 2.;
 const UPCOMING_WAKE_LEAD: f64 = 0.2;
 const MAX_PREPARED_ADVANCED: usize = 64;
+const MAX_MASSIVE_OVERLAP: usize = 3;
+const MAX_MASSIVE_ACTIVE: usize = 200;
+const ACTIVE_PRUNE_THRESHOLD: usize = 1024;
+const SEGMENT_SECONDS: u64 = 360;
 
 pub const HOVER_HEIGHT: Pixels = px(30.);
 
@@ -291,7 +297,11 @@ impl Overlay {
                         return false;
                     }
 
-                    let frame_time = window.frame_time();
+                    let window_frame_time = window.frame_time();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let frame_time = window_frame_time;
+                    #[cfg(target_arch = "wasm32")]
+                    let frame_time = Instant::now();
                     let (position, moving, mask) = match timeline {
                         Timeline::Live(start) => {
                             (frame_time.saturating_duration_since(start).as_secs_f64(), true, None)
@@ -334,7 +344,7 @@ impl Overlay {
                         return false;
                     };
                     if !Arc::ptr_eq(&layout.cues, &cues) {
-                        layout.update_cues(cues.clone());
+                        layout.update_cues(cues.clone(), matches!(timeline, Timeline::Live(_)));
                     }
                     let hover = interaction.hover.filter(|_| interactive);
                     layout.update(position, hover.map(|hover| hover.id), window, cx);
@@ -373,7 +383,7 @@ impl Overlay {
                     }
 
                     if animate {
-                        paints.record(frame_time);
+                        paints.record(window_frame_time);
                     }
                     *next_paint = match timeline {
                         Timeline::Video { .. } if !moving && has_animation => {
@@ -409,6 +419,8 @@ struct Layout {
     #[cfg(target_os = "macos")]
     raster: std::cell::OnceCell<Option<raster::Face>>,
     cues: Arc<Vec<Cue>>,
+    indexed_cues: Option<Weak<Vec<Cue>>>,
+    advanced_indices: Vec<usize>,
     size: Size<Pixels>,
     style: Style,
     font: Font,
@@ -420,7 +432,24 @@ struct Layout {
     scale: f32,
     animating_content: bool,
     active: Vec<Item>,
+    lanes: LaneIndex,
     advanced: Vec<AdvancedEntry>,
+}
+
+fn same_cue(a: &Cue, b: &Cue) -> bool {
+    a.position == b.position
+        && a.mode == b.mode
+        && a.font_size == b.font_size
+        && a.color == b.color
+        && a.colorful == b.colorful
+        && a.own == b.own
+        && a.occurrences.first().map(|entry| entry.id) == b.occurrences.first().map(|entry| entry.id)
+        && a.parts == b.parts
+        && a.advanced == b.advanced
+}
+
+fn slice_matches(a: &[Cue], b: &[Cue]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(left, right)| same_cue(left, right))
 }
 
 impl Layout {
@@ -434,6 +463,8 @@ impl Layout {
     ) -> Self {
         Self {
             cues,
+            indexed_cues: None,
+            advanced_indices: Vec::new(),
             size,
             style,
             font,
@@ -447,7 +478,26 @@ impl Layout {
             scale,
             animating_content: false,
             active: Vec::new(),
+            lanes: LaneIndex::new(size.height, style),
             advanced: Vec::new(),
+        }
+    }
+
+    fn collect_advanced(cues: &[Cue]) -> Vec<usize> {
+        cues.iter()
+            .enumerate()
+            .filter_map(|(index, cue)| cue.advanced.is_some().then_some(index))
+            .collect()
+    }
+
+    fn sync_advanced_index(&mut self) {
+        let valid = self
+            .indexed_cues
+            .as_ref()
+            .is_some_and(|weak| weak.as_ptr() == Arc::as_ptr(&self.cues) && weak.strong_count() > 0);
+        if !valid {
+            self.advanced_indices = Self::collect_advanced(&self.cues);
+            self.indexed_cues = Some(Arc::downgrade(&self.cues));
         }
     }
 
@@ -456,24 +506,54 @@ impl Layout {
         f64::from(self.style.scroll_duration * cycles).max(f64::from(self.style.fixed_duration) * 2.)
     }
 
-    fn update_cues(&mut self, cues: Arc<Vec<Cue>>) {
-        let mut from = self.position - self.history();
-        if let Some(item) = self.active.first() {
-            from = from.min(item.motion.start);
-        }
-        for entry in &self.advanced {
-            from = from.min(entry.start);
-        }
-        let old = self.cues.partition_point(|cue| cue.position < from);
-        let new = cues.partition_point(|cue| cue.position < from);
-        let new_next = cues.partition_point(|cue| cue.position <= self.position);
-        if self.cues.get(old..self.next) == Some(&cues[new..new_next]) {
-            self.next = new_next;
-        } else {
-            self.position = f64::NEG_INFINITY;
+    fn update_cues(&mut self, cues: Arc<Vec<Cue>>, is_live: bool) {
+        if self.position.is_finite() {
+            let mut from = self.position - self.history();
+            for item in &self.active {
+                from = from.min(item.motion.start);
+            }
+            for entry in &self.advanced {
+                from = from.min(entry.start);
+            }
+            let old = self.cues.partition_point(|cue| cue.position < from);
+            let new = cues.partition_point(|cue| cue.position < from);
+            let new_next = cues.partition_point(|cue| cue.position <= self.position);
+            let old_slice = self.cues.get(old..self.next).unwrap_or(&[]);
+            let new_slice = &cues[new..new_next];
+            let live_prefix_trimmed = is_live
+                && new == 0
+                && new_slice.len() < old_slice.len()
+                && slice_matches(&old_slice[old_slice.len() - new_slice.len()..], new_slice);
+            let earlier_segment_loaded = !is_live
+                && old == 0
+                && old_slice.len() < new_slice.len()
+                && old_slice.first().is_some_and(|first| {
+                    first.position >= SEGMENT_SECONDS as f64 && {
+                        let first_segment = (first.position as u64) / SEGMENT_SECONDS;
+                        let added = new_slice.len() - old_slice.len();
+                        new_slice[..added].iter().all(|cue| {
+                            !cue.own
+                                && cue.position >= 0.
+                                && (cue.position as u64) / SEGMENT_SECONDS < first_segment
+                        }) && slice_matches(old_slice, &new_slice[added..])
+                    }
+                });
+            let preserved = (old_slice.is_empty() && new_slice.is_empty())
+                || (!old_slice.is_empty()
+                    && !new_slice.is_empty()
+                    && (slice_matches(old_slice, new_slice)
+                        || live_prefix_trimmed
+                        || earlier_segment_loaded));
+            if preserved {
+                self.next = new_next;
+            } else {
+                self.position = f64::NEG_INFINITY;
+            }
         }
         self.warmed = 0;
         self.prepared.clear();
+        self.indexed_cues = None;
+        self.advanced_indices.clear();
         #[cfg(target_os = "macos")]
         if let Some(Some(face)) = self.raster.get_mut() {
             face.reset();
@@ -481,9 +561,9 @@ impl Layout {
         self.cues = cues;
     }
 
-    fn advance(&mut self, position: f64, hovered: Option<NonZeroU64>) -> std::ops::Range<usize> {
+    fn advance(&mut self, position: f64, hovered: Option<NonZeroU64>) -> (std::ops::Range<usize>, bool) {
         let distance = position - self.position;
-        let mut start = self.next;
+        let mut reset = false;
         if !self.position.is_finite()
             || distance < -POSITION_TOLERANCE
             || (distance > self.history() && hovered.is_none() && !self.has_paused_cue())
@@ -493,16 +573,26 @@ impl Layout {
                 face.reset();
             }
             self.active.clear();
+            self.lanes.clear();
             self.advanced.clear();
             self.warmed = 0;
             self.prepared.clear();
             let from = position - self.history();
             self.next = self.cues.partition_point(|cue| cue.position < from);
-            start = 0;
+            reset = true;
         }
         let held = |id| hovered.is_some() && hovered == id;
+        let mut time_changed = false;
         for item in &mut self.active {
+            let was_paused = item.motion.time.paused();
+            let old_delay = item.motion.time.delay;
             item.motion.time.sync(held(item.id), self.position, position);
+            if was_paused != item.motion.time.paused() || old_delay != item.motion.time.delay {
+                time_changed = true;
+            }
+        }
+        if time_changed {
+            self.lanes.mark_dirty();
         }
         self.advanced.retain_mut(|entry| {
             entry.time.sync(held(entry.id), self.position, position);
@@ -514,7 +604,7 @@ impl Layout {
         if upcoming.first().is_some_and(|cue| cue.position <= position) {
             end += upcoming.partition_point(|cue| cue.position <= position);
         }
-        start..end
+        (self.next..end, reset)
     }
 
     fn has_paused_cue(&self) -> bool {
@@ -522,10 +612,42 @@ impl Layout {
             || self.advanced.iter().any(|entry| entry.time.paused())
     }
 
+    fn prune_active(&mut self, cutoff: f64) {
+        if cutoff < self.lanes.min_expires {
+            return;
+        }
+        let before = self.active.len();
+        self.active.retain(|item| item.motion.expires() > cutoff);
+        if self.active.len() != before {
+            self.lanes.rebuild(&self.active);
+        }
+    }
+
     fn update(&mut self, position: f64, hovered: Option<NonZeroU64>, window: &mut Window, cx: &mut App) {
-        let pending = self.advance(position, hovered);
+        let (pending, reset) = self.advance(position, hovered);
         let end = pending.end;
         let previous_count = self.advanced.len();
+        if reset {
+            self.sync_advanced_index();
+            for &index in &self.advanced_indices {
+                if index >= pending.start {
+                    break;
+                }
+                let cue = &self.cues[index];
+                if let Some(motion) = &cue.advanced
+                    && position < cue.position + motion.duration
+                {
+                    let text = AdvancedText::new(cue, motion, &self.font, window, cx);
+                    self.advanced.push(AdvancedEntry {
+                        id: cue.occurrences.first().map(|entry| entry.id),
+                        start: cue.position,
+                        motion: motion.clone(),
+                        time: CueTime::default(),
+                        text,
+                    });
+                }
+            }
+        }
         #[cfg(target_os = "macos")]
         let keep_since = self
             .raster
@@ -534,6 +656,8 @@ impl Layout {
             .map_or(position, |face| face.keep_since(position) - POSITION_TOLERANCE);
         #[cfg(not(target_os = "macos"))]
         let keep_since = position;
+        self.lanes.sync(&self.active);
+        let has_paused = self.active.iter().any(|item| item.motion.time.paused());
         for index in pending {
             let cue = &self.cues[index];
             if let Some(motion) = &cue.advanced {
@@ -552,21 +676,42 @@ impl Layout {
                 }
                 continue;
             }
-            if index < self.next {
+            let Some(mode) = effective_mode(cue.mode, self.style) else {
+                continue;
+            };
+            if self.active.len() >= ACTIVE_PRUNE_THRESHOLD {
+                let cutoff = cue.position.min(keep_since);
+                self.prune_active(cutoff);
+            }
+            let cue = &self.cues[index];
+            if !self
+                .lanes
+                .can_admit(cue, mode, self.size.width, self.style, &self.active, has_paused)
+            {
                 continue;
             }
             let Some(mut item) = self.regular(index, window) else {
                 continue;
             };
             let cue = &self.cues[index];
-            self.active
-                .retain(|item| item.motion.expires() > cue.position.min(keep_since));
-            if choose_lane(&mut item.motion, self.active.iter(), self.size.height, self.style, cue.own) {
-                if cue.own && !self.style.massive {
+            if (cue_size(cue, self.style) - self.style.font_size).abs() <= 1e-3
+                && !cue.parts.iter().any(|part| matches!(part, Part::Emote { .. }))
+            {
+                self.lanes.observe_default_height(item.motion.height);
+            }
+            if let Some(overlap_row) =
+                self.lanes
+                    .choose_lane(&mut item.motion, &self.active, self.style, cue.own, has_paused)
+            {
+                let evicted = if cue.own && !self.style.massive {
+                    let before = self.active.len();
                     self.active.retain(|other| {
                         other.motion.time.paused() || !item.motion.overlaps(&other.motion)
                     });
-                }
+                    self.active.len() != before
+                } else {
+                    false
+                };
                 #[cfg(target_os = "macos")]
                 if matches!(item.text.bitmap, raster::Bitmap::Native)
                     && item.motion.expires() > position
@@ -576,14 +721,24 @@ impl Layout {
                     item.text.bitmap = raster::Bitmap::Pending;
                 }
                 self.active.push(item);
+                if evicted {
+                    self.lanes.rebuild(&self.active);
+                } else {
+                    let active_index = self.active.len() - 1;
+                    self.lanes
+                        .record(active_index, &self.active[active_index].motion, overlap_row);
+                }
             }
         }
         if previous_count != self.advanced.len() {
             self.advanced.sort_by_key(|entry| entry.motion.layer);
         }
         self.next = self.next.max(end);
-        self.active
-            .retain(|item| item.motion.expires() > (position - POSITION_TOLERANCE).min(keep_since));
+        #[cfg(target_os = "macos")]
+        if let Some(Some(face)) = self.raster.get_mut() {
+            face.discard_before(self.next);
+        }
+        self.prune_active((position - POSITION_TOLERANCE).min(keep_since));
 
         #[cfg(target_os = "macos")]
         self.prepare_bitmaps(window);
@@ -919,8 +1074,29 @@ struct Motion {
 
 impl Motion {
     fn new(start: f64, mode: Mode, text: &Text, viewport: Pixels, style: Style) -> Self {
+        Self::from_dimensions(
+            start,
+            mode,
+            f64::from(text.width),
+            f32::from(text.height),
+            viewport,
+            style,
+        )
+    }
+
+    fn zero_width(start: f64, mode: Mode, height: f32, viewport: Pixels, style: Style) -> Self {
+        Self::from_dimensions(start, mode, 0., height, viewport, style)
+    }
+
+    fn from_dimensions(
+        start: f64,
+        mode: Mode,
+        width: f64,
+        height: f32,
+        viewport: Pixels,
+        style: Style,
+    ) -> Self {
         let viewport = f64::from(viewport);
-        let width = f64::from(text.width);
         let motion = danmaku_core::motion::Trajectory::new(
             mode,
             viewport,
@@ -938,7 +1114,7 @@ impl Motion {
             velocity: motion.velocity,
             width,
             y: 0.,
-            height: f32::from(text.height),
+            height,
         }
     }
 
@@ -962,6 +1138,399 @@ impl Motion {
     }
 }
 
+fn effective_mode(mode: Mode, style: Style) -> Option<Mode> {
+    match mode {
+        Mode::Top | Mode::Bottom if style.fixed_to_scroll => Some(Mode::Scroll),
+        Mode::Top | Mode::Bottom | Mode::Scroll | Mode::Reverse => Some(mode),
+        Mode::Advanced | Mode::Other(_) => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LaneTail {
+    scroll_blocked_until: f64,
+    reverse_blocked_until: f64,
+    top_blocked_until: f64,
+    bottom_blocked_until: f64,
+    last_scroll_start: f64,
+    last_massive_overlap: f64,
+}
+
+impl Default for LaneTail {
+    fn default() -> Self {
+        Self {
+            scroll_blocked_until: f64::NEG_INFINITY,
+            reverse_blocked_until: f64::NEG_INFINITY,
+            top_blocked_until: f64::NEG_INFINITY,
+            bottom_blocked_until: f64::NEG_INFINITY,
+            last_scroll_start: f64::NEG_INFINITY,
+            last_massive_overlap: f64::NEG_INFINITY,
+        }
+    }
+}
+
+struct LaneIndex {
+    base_step: f32,
+    area: f32,
+    buckets: Vec<SmallVec<[usize; 8]>>,
+    tails: Vec<LaneTail>,
+    min_expires: f64,
+    default_height: Option<f32>,
+    max_active_height: f32,
+    tracked_len: usize,
+    dirty: bool,
+}
+
+impl LaneIndex {
+    fn new(height: Pixels, style: Style) -> Self {
+        let area = f32::from(height) * style.area;
+        let base_step = (style.font_size * style.line_height).max(1.);
+        let count = if area > 0. {
+            (area / base_step).ceil().max(1.) as usize
+        } else {
+            0
+        };
+        Self {
+            base_step,
+            area,
+            buckets: vec![SmallVec::new(); count],
+            tails: vec![LaneTail::default(); count],
+            min_expires: f64::INFINITY,
+            default_height: None,
+            max_active_height: 0.,
+            tracked_len: 0,
+            dirty: false,
+        }
+    }
+
+    fn observe_default_height(&mut self, height: f32) {
+        self.default_height = Some(self.default_height.map_or(height, |prev| prev.max(height)));
+    }
+
+    fn clear(&mut self) {
+        for bucket in &mut self.buckets {
+            bucket.clear();
+        }
+        for tail in &mut self.tails {
+            *tail = LaneTail::default();
+        }
+        self.min_expires = f64::INFINITY;
+        self.max_active_height = 0.;
+        self.tracked_len = 0;
+        self.dirty = false;
+    }
+
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    fn sync(&mut self, active: &[Item]) {
+        if self.dirty || self.tracked_len != active.len() {
+            self.rebuild(active);
+        }
+    }
+
+    fn rebuild(&mut self, active: &[Item]) {
+        for bucket in &mut self.buckets {
+            bucket.clear();
+        }
+        for tail in &mut self.tails {
+            tail.scroll_blocked_until = f64::NEG_INFINITY;
+            tail.reverse_blocked_until = f64::NEG_INFINITY;
+            tail.top_blocked_until = f64::NEG_INFINITY;
+            tail.bottom_blocked_until = f64::NEG_INFINITY;
+        }
+        self.min_expires = f64::INFINITY;
+        self.max_active_height = 0.;
+        self.tracked_len = 0;
+        self.dirty = false;
+        for (index, item) in active.iter().enumerate() {
+            self.record(index, &item.motion, None);
+        }
+    }
+
+    fn bucket_range(&self, y: f32, height: f32) -> Option<std::ops::RangeInclusive<usize>> {
+        if self.buckets.is_empty() || height <= 0. {
+            return None;
+        }
+        let max_bucket = self.buckets.len() - 1;
+        let first = ((y.max(0.) / self.base_step).floor() as usize).min(max_bucket);
+        let bottom = (y + height).max(0.);
+        let last = if bottom <= 0. {
+            0
+        } else {
+            (((bottom / self.base_step).ceil() as usize).saturating_sub(1)).min(max_bucket)
+        };
+        (first <= last).then_some(first..=last)
+    }
+
+    fn record(&mut self, index: usize, motion: &Motion, overlap_row: Option<usize>) {
+        if let Some(range) = self.bucket_range(motion.y, motion.height) {
+            for bucket in range {
+                self.buckets[bucket].push(index);
+            }
+        }
+        self.min_expires = self.min_expires.min(motion.expires());
+        self.max_active_height = self.max_active_height.max(motion.height);
+        self.tracked_len = self.tracked_len.max(index + 1);
+        if !motion.time.paused() && motion.height <= self.base_step + 1e-3 {
+            match motion.mode {
+                Mode::Scroll | Mode::Reverse | Mode::Top => {
+                    let row = (motion.y / self.base_step).round().max(0.) as usize;
+                    if (motion.y - row as f32 * self.base_step).abs() <= 1e-2
+                        && let Some(tail) = self.tails.get_mut(row)
+                    {
+                        match motion.mode {
+                            Mode::Scroll if motion.velocity < 0. => {
+                                let clear = (motion.start + (motion.width + 2.) / (-motion.velocity))
+                                    .min(motion.end);
+                                tail.scroll_blocked_until = tail.scroll_blocked_until.max(clear);
+                                tail.last_scroll_start = tail.last_scroll_start.max(motion.start);
+                            }
+                            Mode::Reverse if motion.velocity > 0. => {
+                                let clear = (motion.start + (motion.width + 2.) / motion.velocity)
+                                    .min(motion.end);
+                                tail.reverse_blocked_until = tail.reverse_blocked_until.max(clear);
+                                tail.last_scroll_start = tail.last_scroll_start.max(motion.start);
+                            }
+                            Mode::Top => {
+                                tail.top_blocked_until = tail.top_blocked_until.max(motion.end);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Mode::Bottom => {
+                    let offset = self.area - motion.height - motion.y;
+                    let row = (offset / self.base_step).round().max(0.) as usize;
+                    if (offset - row as f32 * self.base_step).abs() <= 1e-2
+                        && let Some(tail) = self.tails.get_mut(row)
+                    {
+                        tail.bottom_blocked_until = tail.bottom_blocked_until.max(motion.end);
+                    }
+                }
+                Mode::Advanced | Mode::Other(_) => {}
+            }
+        }
+        if let Some(row) = overlap_row
+            && let Some(tail) = self.tails.get_mut(row)
+        {
+            tail.last_massive_overlap = tail.last_massive_overlap.max(motion.start);
+        }
+    }
+
+    fn row_tail_blocked(&self, row: usize, mode: Mode, start: f64) -> bool {
+        let Some(tail) = self.tails.get(row) else {
+            return false;
+        };
+        match mode {
+            Mode::Scroll => start < tail.scroll_blocked_until,
+            Mode::Reverse => start < tail.reverse_blocked_until,
+            Mode::Top => start < tail.top_blocked_until,
+            Mode::Bottom => start < tail.bottom_blocked_until,
+            Mode::Advanced | Mode::Other(_) => true,
+        }
+    }
+
+    fn massive_spacings(&self, style: Style, lanes: usize) -> (f64, f64) {
+        if lanes == 0 {
+            return (f64::INFINITY, f64::INFINITY);
+        }
+        let duration = f64::from(style.scroll_duration).max(0.01);
+        let free_spacing = if lanes > 24 {
+            let free_per_lane = (MAX_MASSIVE_ACTIVE / lanes).max(3) as f64;
+            duration / free_per_lane
+        } else {
+            0.
+        };
+        let overlap_per_lane = (MAX_MASSIVE_ACTIVE / (lanes * 2).max(1)).clamp(2, 6) as f64;
+        (free_spacing, duration / overlap_per_lane)
+    }
+
+    fn count_conflicts(&self, motion: &Motion, active: &[Item], limit: usize) -> usize {
+        if limit == 0 {
+            return 0;
+        }
+        let Some(range) = self.bucket_range(motion.y, motion.height) else {
+            return 0;
+        };
+        let first = *range.start();
+        let last = *range.end();
+        if first == last {
+            let mut count = 0;
+            for &idx in &self.buckets[first] {
+                if motion.overlaps(&active[idx].motion) {
+                    count += 1;
+                    if count >= limit {
+                        break;
+                    }
+                }
+            }
+            return count;
+        }
+        let mut seen = SmallVec::<[usize; 16]>::new();
+        for bucket in range {
+            for &idx in &self.buckets[bucket] {
+                if !seen.contains(&idx) && motion.overlaps(&active[idx].motion) {
+                    seen.push(idx);
+                    if seen.len() >= limit {
+                        return seen.len();
+                    }
+                }
+            }
+        }
+        seen.len()
+    }
+
+    fn can_admit(
+        &self,
+        cue: &Cue,
+        mode: Mode,
+        viewport: Pixels,
+        style: Style,
+        active: &[Item],
+        has_paused: bool,
+    ) -> bool {
+        if cue.own {
+            return true;
+        }
+        let font_size = cue_size(cue, style);
+        let min_height = font_size + style.outline * 2.;
+        if min_height > self.area {
+            return false;
+        }
+        let scaled_height = self.default_height.map(|height| {
+            (height - style.outline * 2.).max(0.) * (font_size / style.font_size.max(1.))
+                + style.outline * 2.
+        });
+        if has_paused
+            || min_height > self.base_step + 1e-3
+            || self.max_active_height > self.base_step + 1e-3
+            || scaled_height.is_none_or(|height| height > self.base_step + 1e-3)
+            || cue.parts.iter().any(|part| matches!(part, Part::Emote { .. }))
+        {
+            return true;
+        }
+        let lanes = ((self.area - min_height) / self.base_step) as usize + 1;
+        let allow_massive = style.massive && !matches!(mode, Mode::Top | Mode::Bottom);
+        let (free_spacing, overlap_spacing) = if allow_massive {
+            self.massive_spacings(style, lanes)
+        } else {
+            (0., f64::INFINITY)
+        };
+        let mut probe = Motion::zero_width(cue.position, mode, min_height, viewport, style);
+        for row in 0..lanes {
+            let tail_blocked = self.row_tail_blocked(row, mode, cue.position);
+            if !allow_massive {
+                if tail_blocked {
+                    continue;
+                }
+                probe.y = if mode == Mode::Bottom {
+                    self.area - min_height - row as f32 * self.base_step
+                } else {
+                    row as f32 * self.base_step
+                };
+                if self.count_conflicts(&probe, active, 1) == 0 {
+                    return true;
+                }
+            } else {
+                let tail = self.tails.get(row).copied().unwrap_or_default();
+                let eligible_free = !tail_blocked
+                    && (free_spacing <= 0. || cue.position >= tail.last_scroll_start + free_spacing);
+                let eligible_overlap = cue.position >= tail.last_massive_overlap + overlap_spacing;
+                if !eligible_free && !eligible_overlap {
+                    continue;
+                }
+                probe.y = row as f32 * self.base_step;
+                if eligible_free && self.count_conflicts(&probe, active, 1) == 0 {
+                    return true;
+                }
+                if eligible_overlap
+                    && self.count_conflicts(&probe, active, MAX_MASSIVE_OVERLAP) < MAX_MASSIVE_OVERLAP
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn choose_lane(
+        &self,
+        motion: &mut Motion,
+        active: &[Item],
+        style: Style,
+        own: bool,
+        has_paused: bool,
+    ) -> Option<Option<usize>> {
+        if motion.height > self.area {
+            return None;
+        }
+        let step = self.base_step.max(motion.height);
+        let aligned = !has_paused && (step - self.base_step).abs() <= 1e-3;
+        let lanes = ((self.area - motion.height) / step) as usize + 1;
+        let allow_massive = !own && style.massive && motion.velocity != 0.;
+        let (free_spacing, overlap_spacing) = if allow_massive {
+            self.massive_spacings(style, lanes)
+        } else {
+            (0., f64::INFINITY)
+        };
+        let mut best: Option<(usize, f32, Option<usize>)> = None;
+        for row in 0..lanes {
+            let offset = row as f32 * step;
+            motion.y = if motion.mode == Mode::Bottom {
+                self.area - motion.height - offset
+            } else {
+                offset
+            };
+            if !own && !allow_massive {
+                if aligned && self.row_tail_blocked(row, motion.mode, motion.start) {
+                    continue;
+                }
+                if self.count_conflicts(motion, active, 1) == 0 {
+                    return Some(None);
+                }
+            } else if own {
+                let limit = best.map_or(usize::MAX, |(conflicts, _, _)| conflicts);
+                let conflicts = self.count_conflicts(motion, active, limit);
+                if conflicts == 0 {
+                    return Some(None);
+                }
+                if conflicts < limit {
+                    best = Some((conflicts, motion.y, None));
+                }
+            } else {
+                let tail = self.tails.get(row).copied().unwrap_or_default();
+                let eligible_free = !(aligned && self.row_tail_blocked(row, motion.mode, motion.start))
+                    && (free_spacing <= 0. || motion.start >= tail.last_scroll_start + free_spacing);
+                let eligible_overlap = motion.start >= tail.last_massive_overlap + overlap_spacing;
+                if !eligible_free && !eligible_overlap {
+                    continue;
+                }
+                let limit = if eligible_overlap {
+                    best.map_or(MAX_MASSIVE_OVERLAP, |(conflicts, _, _)| conflicts)
+                } else {
+                    1
+                };
+                let conflicts = self.count_conflicts(motion, active, limit);
+                if conflicts == 0 && eligible_free {
+                    return Some(None);
+                }
+                if eligible_overlap && conflicts < limit {
+                    best = Some((conflicts, motion.y, Some(row)));
+                }
+            }
+        }
+        if let Some((_, y, overlap_row)) = best {
+            motion.y = y;
+            Some(overlap_row)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn choose_lane<'a>(
     motion: &mut Motion,
     active: impl Iterator<Item = &'a Item> + Clone,
@@ -1631,7 +2200,7 @@ mod tests {
                     assert!(layout.prepared[0].1.is_some());
                     assert!(layout.prepared[1].1.is_none());
                     assert!(layout.has_animation());
-                    layout.update_cues(layout.cues.clone());
+                    layout.update_cues(layout.cues.clone(), false);
                     assert!(layout.prepared.is_empty());
                     layout.update(2., None, window, cx);
                     layout.update(3., None, window, cx);
@@ -1958,6 +2527,411 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             assert_eq!(window.simulate_next_frame(cx), 1);
+        });
+    }
+
+    fn cue(id: u64, position: f64, text: &str) -> Cue {
+        Cue {
+            occurrences: smallvec::smallvec![Occurrence {
+                id: NonZeroU64::new(id).unwrap(),
+                delay: Duration::ZERO,
+            }],
+            position,
+            mode: Mode::Scroll,
+            font_size: None,
+            color: 0xffffff,
+            colorful: false,
+            parts: smallvec::smallvec![Part::Text(text.into())],
+            advanced: None,
+            own: false,
+        }
+    }
+
+    #[test]
+    fn seeking_keeps_the_lane_assigned_before_an_earlier_cue_expired() {
+        let mut app = gpui_kit::TestAppContext::build(gpui_kit::TestDispatcher::new(0), None);
+        let cx = app.add_empty_window();
+        cx.update(|window, cx| {
+            for (mode, fixed_speed, massive) in [
+                (Mode::Scroll, false, false),
+                (Mode::Scroll, true, true),
+                (Mode::Reverse, true, false),
+                (Mode::Top, false, false),
+                (Mode::Bottom, false, false),
+            ] {
+                let style = Style {
+                    fixed_speed,
+                    massive,
+                    line_height: 1.6,
+                    ..layout().style
+                };
+                let text = "同一轨道上的弹幕".repeat(if fixed_speed { 10 } else { 1 });
+                let cues = Arc::new(vec![
+                    Cue { mode, ..cue(1, 10., &text) },
+                    Cue { mode, ..cue(2, 10.5, &text) },
+                ]);
+                let new_layout = || {
+                    Layout::new(cues.clone(), style, size(px(500.), px(200.)), Font::default(), 60., 1.)
+                };
+                let mut playing = new_layout();
+                playing.update(10.5, None, window, cx);
+                let target = playing.active[0].motion.expires() + 0.25;
+                let lane = playing.active[1].motion.y;
+                assert_ne!(lane, playing.active[0].motion.y);
+                playing.update(target, None, window, cx);
+                assert_eq!(playing.active.len(), 1);
+                assert_eq!(playing.active[0].motion.y, lane);
+                let mut seek = new_layout();
+                seek.update(target, None, window, cx);
+                assert_eq!(seek.active.len(), 1);
+                assert_eq!(seek.active[0].motion.y, lane, "{mode:?}, fixed_speed={fixed_speed}");
+            }
+        });
+    }
+
+    #[test]
+    fn update_cues_preserves_active_items_across_segment_extensions_and_resets_on_filter_removal() {
+        let mut app = gpui_kit::TestAppContext::build(gpui_kit::TestDispatcher::new(0), None);
+        let cx = app.add_empty_window();
+        cx.draw(Point::default(), size(px(800.), px(400.)), |_, _| {
+            canvas(
+                |_, _, _| (),
+                |_, _, window, cx| {
+                    let seg1 = vec![cue(1, 357., "first"), cue(2, 358., "second")];
+                    let seg2 = vec![cue(3, 361., "third"), cue(4, 362., "fourth")];
+                    let mut layout = Layout::new(
+                        Arc::new(seg1.clone()),
+                        layout().style,
+                        size(px(800.), px(400.)),
+                        Font::default(),
+                        720.,
+                        1.,
+                    );
+                    layout.update(358.5, None, window, cx);
+                    assert_eq!(layout.active.len(), 2);
+
+                    let mut extended = seg1.clone();
+                    extended.extend(seg2.clone());
+                    extended[1].occurrences.push(Occurrence {
+                        id: NonZeroU64::new(99).unwrap(),
+                        delay: Duration::from_secs(3),
+                    });
+                    layout.update_cues(Arc::new(extended.clone()), false);
+                    assert_eq!(layout.position, 358.5);
+                    assert_eq!(layout.active.len(), 2);
+
+                    let mut seg2_layout = Layout::new(
+                        Arc::new(seg2),
+                        layout.style,
+                        size(px(800.), px(400.)),
+                        Font::default(),
+                        720.,
+                        1.,
+                    );
+                    seg2_layout.update(362.5, None, window, cx);
+                    assert_eq!(seg2_layout.active.len(), 2);
+                    seg2_layout.update_cues(Arc::new(extended), false);
+                    assert_eq!(seg2_layout.position, 362.5);
+                    assert_eq!(seg2_layout.active.len(), 2);
+
+                    let filtered = vec![cue(1, 357., "first"), cue(3, 361., "third")];
+                    layout.update_cues(Arc::new(filtered), false);
+                    assert!(!layout.position.is_finite());
+
+                    let early = vec![cue(10, 1., "early1"), cue(11, 2., "early2")];
+                    let mut early_layout = Layout::new(
+                        Arc::new(early.clone()),
+                        layout.style,
+                        size(px(800.), px(400.)),
+                        Font::default(),
+                        720.,
+                        1.,
+                    );
+                    early_layout.update(2.5, None, window, cx);
+                    assert_eq!(early_layout.active.len(), 2);
+                    early_layout.update_cues(Arc::new(vec![cue(11, 2., "early2")]), false);
+                    assert!(!early_layout.position.is_finite());
+
+                    early_layout.update(2.5, None, window, cx);
+                    let mut with_unblocked = vec![cue(9, 0.5, "unblocked")];
+                    with_unblocked.extend(early.clone());
+                    early_layout.update_cues(Arc::new(with_unblocked), false);
+                    assert!(!early_layout.position.is_finite());
+
+                    early_layout.update_cues(Arc::new(early.clone()), false);
+                    early_layout.update(2.5, None, window, cx);
+                    let mut sent = cue(12, 0.8, "own");
+                    sent.own = true;
+                    early_layout.update_cues(
+                        Arc::new(vec![sent, cue(10, 1., "early1"), cue(11, 2., "early2")]),
+                        false,
+                    );
+                    assert!(!early_layout.position.is_finite());
+
+                    let mut hovered_layout = Layout::new(
+                        Arc::new(vec![cue(20, 1., "held")]),
+                        layout.style,
+                        size(px(800.), px(400.)),
+                        Font::default(),
+                        720.,
+                        1.,
+                    );
+                    hovered_layout.update(2., NonZeroU64::new(20), window, cx);
+                    hovered_layout.update(20., NonZeroU64::new(20), window, cx);
+                    assert_eq!(hovered_layout.active.len(), 1);
+                    hovered_layout.update_cues(Arc::new(Vec::new()), false);
+                    assert!(!hovered_layout.position.is_finite());
+
+                    let mut live_layout = Layout::new(
+                        Arc::new(vec![cue(30, 1., "live1"), cue(31, 2., "live2")]),
+                        layout.style,
+                        size(px(800.), px(400.)),
+                        Font::default(),
+                        0.,
+                        1.,
+                    );
+                    live_layout.update(2.5, None, window, cx);
+                    live_layout.update_cues(Arc::new(vec![cue(31, 2., "live2")]), true);
+                    assert_eq!(live_layout.position, 2.5);
+                    assert_eq!(live_layout.active.len(), 2);
+
+                    let mut adv_motion = advanced_entry(NonZeroU64::new(40)).motion;
+                    let adv = |motion: Arc<Advanced>| Cue {
+                        occurrences: smallvec::smallvec![Occurrence {
+                            id: NonZeroU64::new(40).unwrap(),
+                            delay: Duration::ZERO,
+                        }],
+                        position: 1.,
+                        mode: Mode::Advanced,
+                        font_size: None,
+                        color: 0xffffff,
+                        colorful: false,
+                        parts: Default::default(),
+                        advanced: Some(motion),
+                        own: false,
+                    };
+                    let mut adv_layout = Layout::new(
+                        Arc::new(vec![adv(adv_motion.clone())]),
+                        layout.style,
+                        size(px(800.), px(400.)),
+                        Font::default(),
+                        120.,
+                        1.,
+                    );
+                    adv_layout.update(2., None, window, cx);
+                    Arc::make_mut(&mut adv_motion).text.push('!');
+                    adv_layout.update_cues(Arc::new(vec![adv(adv_motion)]), false);
+                    assert!(!adv_layout.position.is_finite());
+                },
+            )
+        });
+    }
+
+    #[test]
+    fn sync_advanced_index_rebuilds_across_cue_replacements_without_stale_indices() {
+        let mut app = gpui_kit::TestAppContext::build(gpui_kit::TestDispatcher::new(0), None);
+        let cx = app.add_empty_window();
+        cx.draw(Point::default(), size(px(500.), px(200.)), |_, _| {
+            canvas(
+                |_, _, _| (),
+                |_, _, window, cx| {
+                    let regular = |pos: f64| Cue {
+                        occurrences: Default::default(),
+                        position: pos,
+                        mode: Mode::Scroll,
+                        font_size: None,
+                        color: 0xffffff,
+                        colorful: false,
+                        parts: smallvec::smallvec![Part::Text("r".into())],
+                        advanced: None,
+                        own: false,
+                    };
+                    let mut motion = advanced_entry(NonZeroU64::new(1)).motion;
+                    Arc::make_mut(&mut motion).duration = 20.;
+                    let advanced_cue = |pos: f64| Cue {
+                        occurrences: smallvec::smallvec![Occurrence {
+                            id: NonZeroU64::new(999).unwrap(),
+                            delay: Duration::ZERO,
+                        }],
+                        position: pos,
+                        mode: Mode::Advanced,
+                        font_size: None,
+                        color: 0xffffff,
+                        colorful: false,
+                        parts: Default::default(),
+                        advanced: Some(motion.clone()),
+                        own: false,
+                    };
+
+                    let mut initial: Vec<Cue> = (0..50).map(|i| regular(i as f64 * 0.01)).collect();
+                    initial.push(advanced_cue(1.));
+                    let mut layout = Layout::new(
+                        Arc::new(initial),
+                        layout().style,
+                        size(px(500.), px(200.)),
+                        Font::default(),
+                        120.,
+                        1.,
+                    );
+                    layout.update(10., None, window, cx);
+                    assert_eq!(layout.advanced.len(), 1);
+
+                    for _ in 0..8 {
+                        let short = Arc::new(vec![advanced_cue(2.), regular(5.)]);
+                        layout.cues = short;
+                        layout.position = f64::NEG_INFINITY;
+                        layout.update(12., None, window, cx);
+                        assert_eq!(layout.advanced.len(), 1);
+                        assert_eq!(layout.advanced[0].start, 2.);
+                    }
+                },
+            )
+        });
+    }
+
+    #[test]
+    fn can_admit_does_not_drop_placeable_cues_when_line_height_exceeds_step_or_text_is_narrow() {
+        let mut app = gpui_kit::TestAppContext::build(gpui_kit::TestDispatcher::new(0), None);
+        let cx = app.add_empty_window();
+        cx.draw(Point::default(), size(px(500.), px(78.)), |_, _| {
+            canvas(
+                |_, _, _| (),
+                |_, _, window, cx| {
+                    let tight_style = Style {
+                        font_size: 20.,
+                        line_height: 1.,
+                        outline: 0.,
+                        area: 1.,
+                        scroll_duration: 6.,
+                        fixed_duration: 4.,
+                        massive: false,
+                        fixed_speed: false,
+                        ..layout().style
+                    };
+                    let mut tight = Layout::new(
+                        Arc::new(vec![cue(1, 0., "a"), cue(2, 0., "b"), cue(3, 0., "c")]),
+                        tight_style,
+                        size(px(500.), px(78.)),
+                        Font::default(),
+                        60.,
+                        1.,
+                    );
+                    tight.update(1., None, window, cx);
+                    assert_eq!(tight.active.len(), 3);
+
+                    let single_lane = Style {
+                        font_size: 20.,
+                        line_height: 1.6,
+                        outline: 0.,
+                        area: 1.,
+                        scroll_duration: 6.,
+                        fixed_duration: 4.,
+                        massive: false,
+                        fixed_speed: false,
+                        ..layout().style
+                    };
+                    let mut narrow = Layout::new(
+                        Arc::new(vec![cue(1, 0., "x"), cue(2, 0.25, "i")]),
+                        single_lane,
+                        size(px(500.), px(32.)),
+                        Font::default(),
+                        60.,
+                        1.,
+                    );
+                    narrow.update(1., None, window, cx);
+                    assert_eq!(narrow.active.len(), 2);
+                },
+            )
+        });
+    }
+
+    #[test]
+    fn lane_index_prevents_overlap_in_standard_mode_and_bounds_massive_bursts_while_admitting_own() {
+        let mut app = gpui_kit::TestAppContext::build(gpui_kit::TestDispatcher::new(0), None);
+        let cx = app.add_empty_window();
+        cx.draw(Point::default(), size(px(1200.), px(400.)), |_, _| {
+            canvas(
+                |_, _, _| (),
+                |_, _, window, cx| {
+                    let make_cues = |count: usize, own_last: bool| -> Arc<Vec<Cue>> {
+                        Arc::new(
+                            (0..count)
+                                .map(|i| Cue {
+                                    occurrences: smallvec::smallvec![Occurrence {
+                                        id: NonZeroU64::new(i as u64 + 1).unwrap(),
+                                        delay: Duration::ZERO,
+                                    }],
+                                    position: 10. + (i as f64) * 0.005,
+                                    mode: match i % 4 {
+                                        0 => Mode::Scroll,
+                                        1 => Mode::Reverse,
+                                        2 => Mode::Top,
+                                        _ => Mode::Bottom,
+                                    },
+                                    font_size: None,
+                                    color: 0xffffff,
+                                    colorful: false,
+                                    parts: smallvec::smallvec![Part::Text(format!("弹幕内容 {i}"))],
+                                    advanced: None,
+                                    own: own_last && i + 1 == count,
+                                })
+                                .collect(),
+                        )
+                    };
+
+                    for fixed_speed in [false, true] {
+                        let style = Style {
+                            font_size: 21.,
+                            line_height: 1.6,
+                            area: 0.75,
+                            scroll_duration: 7.,
+                            fixed_duration: 4.,
+                            massive: false,
+                            fixed_speed,
+                            ..layout().style
+                        };
+                        let mut standard = Layout::new(
+                            make_cues(400, false),
+                            style,
+                            size(px(1200.), px(400.)),
+                            Font::default(),
+                            120.,
+                            1.,
+                        );
+                        standard.update(12., None, window, cx);
+                        assert!(!standard.active.is_empty());
+                        for (i, a) in standard.active.iter().enumerate() {
+                            for b in &standard.active[i + 1..] {
+                                assert!(!a.motion.overlaps(&b.motion));
+                            }
+                        }
+                    }
+
+                    let massive_style = Style {
+                        font_size: 21.,
+                        line_height: 1.6,
+                        area: 0.75,
+                        scroll_duration: 7.,
+                        fixed_duration: 4.,
+                        massive: true,
+                        fixed_speed: false,
+                        ..layout().style
+                    };
+                    let cues = make_cues(1500, true);
+                    let own_id = cues.last().unwrap().occurrences[0].id;
+                    let mut massive = Layout::new(
+                        cues,
+                        massive_style,
+                        size(px(1200.), px(400.)),
+                        Font::default(),
+                        120.,
+                        1.,
+                    );
+                    massive.update(17.5, None, window, cx);
+                    assert!(massive.active.len() < 300);
+                    assert!(massive.active.iter().any(|item| item.id == Some(own_id)));
+                },
+            )
         });
     }
 }

@@ -1152,7 +1152,14 @@ mod tests {
     }
 
     #[test]
-    fn switching_videos_removes_only_unavailable_modules() {
+    fn continuation_preserves_open_state_and_removes_only_unavailable_modules() {
+        let mut sidebar = Sidebar::from_tab(PlayerSidebarTab::Intro);
+        sidebar.show_episodes();
+        let continued = sidebar.continuation();
+        assert!(continued.open);
+        assert_eq!(continued.top, Episodes);
+        assert!(!continued.pending_theater_restore);
+
         let mut sidebar = Sidebar::default();
         sidebar.show_episodes();
         sidebar.move_tab(Tab(Subtitles), &[Intro, Comments, Subtitles]);
@@ -1186,30 +1193,17 @@ mod tests {
     }
 
     #[test]
-    fn continuation_preserves_open_state_without_reapplying_theater_restore() {
-        let mut sidebar = Sidebar::from_tab(PlayerSidebarTab::Intro);
-        sidebar.show_episodes();
-        let continued = sidebar.continuation();
-        assert!(continued.open);
-        assert_eq!(continued.top, Episodes);
-        assert!(!continued.pending_theater_restore);
-    }
+    fn theater_restore_rearms_after_close_and_preserves_split_tabs() {
+        let mut single = Sidebar::from_tab(PlayerSidebarTab::Comments);
+        single.apply_theater_restore(true, PlayerSidebarTab::Comments, true);
+        assert!(single.open);
+        assert!(single.close());
+        assert!(!single.open);
+        single.request_theater_restore();
+        single.apply_theater_restore(true, PlayerSidebarTab::Comments, true);
+        assert!(single.open);
+        assert_eq!(single.top, Tab(Comments));
 
-    #[test]
-    fn fullscreen_close_and_theater_return_rearms_restore() {
-        let mut sidebar = Sidebar::from_tab(PlayerSidebarTab::Comments);
-        sidebar.apply_theater_restore(true, PlayerSidebarTab::Comments, true);
-        assert!(sidebar.open);
-        assert!(sidebar.close());
-        assert!(!sidebar.open);
-        sidebar.request_theater_restore();
-        sidebar.apply_theater_restore(true, PlayerSidebarTab::Comments, true);
-        assert!(sidebar.open);
-        assert_eq!(sidebar.top, Tab(Comments));
-    }
-
-    #[test]
-    fn theater_restore_preserves_split_tabs_after_close_and_reactivate() {
         let mut sidebar = Sidebar::from_tab(PlayerSidebarTab::Intro);
         sidebar.apply_theater_restore(true, PlayerSidebarTab::Intro, true);
         sidebar.move_tab(Tab(Comments), &[Intro, Comments, Subtitles]);

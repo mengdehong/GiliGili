@@ -1,0 +1,387 @@
+---
+import { readFile } from 'node:fs/promises';
+import Command from './Command.astro';
+import { downloads, notes, publish, version } from '../release';
+
+const required = new Set((await readFile('../.github/desktop-installers', 'utf8')).trim().split(/\r?\n/));
+
+const desktopPlatforms = [
+  {
+    id: 'macos',
+    icon: 'mac',
+    title: 'macOS',
+    packages: [
+      ['Apple Silicon', 'ARM64 · DMG', 'giligili-macos-arm64.dmg'],
+      ['Intel', 'x64 · DMG', 'giligili-macos-x64.dmg'],
+    ],
+    command: ['Homebrew 安装命令', 'brew install --cask mengdehong/tap/giligili'] as const,
+  },
+  {
+    id: 'windows',
+    icon: 'windows',
+    title: 'Windows',
+    packages: [
+      ['安装程序', 'x64 · EXE', 'giligili-windows-x64.exe'],
+      ['安装程序', 'ARM64 · EXE', 'giligili-windows-arm64.exe'],
+    ],
+    command: ['winget 安装命令', 'winget install 9NWJWFPPWDZQ'] as const,
+  },
+  {
+    id: 'linux',
+    icon: 'linux',
+    title: 'Linux',
+    packages: [
+      ['AppImage', 'x64', 'giligili-linux-x64.AppImage'],
+      ['AppImage', 'ARM64', 'giligili-linux-arm64.AppImage'],
+      ['Arch Linux', 'x64 · pkg.tar.zst', 'giligili-arch-x64.pkg.tar.zst'],
+      ['Flatpak', 'x64', 'giligili-linux-x64.flatpak'],
+    ],
+    command: ['AUR 安装命令', 'paru -S giligili-bin'] as const,
+  },
+];
+
+const mobilePlatforms = [
+  {
+    id: 'android',
+    icon: 'android',
+    title: 'Android',
+    desc: '支持手机与平板自适应分栏',
+    asset: 'giligili-android.apk',
+    assetLabel: '下载 APK',
+    assetType: 'ARM64',
+    releaseLabel: '前往 GitHub 获取',
+    command: ['ADB 安装命令', 'adb install -r giligili-android.apk'] as const,
+  },
+  {
+    id: 'ios',
+    icon: 'mac',
+    title: 'iOS / iPadOS',
+    desc: '支持 AltStore、SideStore 或个人证书自签',
+    asset: 'giligili-ios-arm64.ipa',
+    assetLabel: '下载 IPA',
+    assetType: 'ARM64',
+    releaseLabel: '前往 GitHub 获取',
+  },
+];
+
+const tvPlatforms = [
+  {
+    id: 'android-tv',
+    icon: 'tv',
+    title: 'Android TV',
+    desc: '适配大屏视距与遥控器焦点导航',
+    asset: 'giligili-android-tv.apk',
+    assetLabel: '下载 TV 版 APK',
+    assetType: 'ARM64 · Leanback',
+    releaseLabel: '前往 GitHub 获取',
+    command: ['ADB 安装命令', 'adb install -r giligili-android-tv.apk'] as const,
+  },
+  {
+    id: 'tvos',
+    icon: 'tv',
+    title: 'tvOS',
+    desc: '适配 Apple TV 与 Siri Remote 遥控器',
+    asset: 'giligili-tvos-arm64.ipa',
+    assetLabel: '下载 tvOS IPA',
+    assetType: 'ARM64',
+    releaseLabel: '前往 GitHub 获取',
+  },
+];
+---
+<section id="download" class="section download" aria-labelledby="download-title">
+  <div class="download-head">
+    <div class="download-title-group">
+      <h2 id="download-title">下载 GiliGili</h2>
+      <p class="release-line">
+        <span>{version}</span>
+        {publish && <><span>·</span><time datetime="@DATE@">@DATE@</time></>}
+        <span>·</span>
+        <button type="button" class="text-link" data-open-dialog="checksum-dialog">校验文件</button>
+      </p>
+    </div>
+
+    <div class="download-controls">
+      <div class="dl-tabs" role="tablist" aria-label="设备类型">
+        <button type="button" role="tab" class="dl-tab" data-dl-tab="desktop" aria-selected="true" aria-controls="dl-panel-desktop">桌面端</button>
+        <button type="button" role="tab" class="dl-tab" data-dl-tab="mobile" aria-selected="false" aria-controls="dl-panel-mobile">移动端</button>
+        <button type="button" role="tab" class="dl-tab" data-dl-tab="tv" aria-selected="false" aria-controls="dl-panel-tv">电视大屏</button>
+      </div>
+      {publish && (
+        <div class="source-wrap">
+          <span class="source-label">线路</span>
+          <div class="source-switch" role="group" aria-label="安装包下载源">@SOURCES@</div>
+        </div>
+      )}
+    </div>
+  </div>
+
+  <div id="dl-panel-desktop" class="dl-panel" role="tabpanel">
+    <div class="dl-columns cols-3">
+      {desktopPlatforms.map(({ id, title, icon, packages, command }) => (
+        <article class="dl-col" id={id}>
+          <div class="dl-col-head">
+            <svg aria-hidden="true"><use href={`#i-${icon}`} /></svg>
+            <h3>{title}</h3>
+          </div>
+
+          <div class="dl-list">
+            {id === 'windows' && (
+              <a class="dl-item" href="https://apps.microsoft.com/detail/9nwjwfppwdzq">
+                <span class="dl-name">Microsoft Store<small>微软商店 · 自动更新</small></span>
+                <span class="dl-meta"><svg aria-hidden="true"><use href="#i-external" /></svg></span>
+              </a>
+            )}
+            {packages.map(([label, type, name]) => (
+              <>
+                {publish && !required.has(name) && `@OPTIONAL:${name}@`}
+                <a class="dl-item" data-asset={name} href={downloads + name}>
+                  <span class="dl-name">{label}<small>{type}</small></span>
+                  <span class="dl-meta">
+                    {publish && <span class="dl-size">@SIZE:{name}@ MiB</span>}
+                    <svg aria-hidden="true"><use href="#i-arrow" /></svg>
+                  </span>
+                </a>
+                {publish && !required.has(name) && '@END@'}
+              </>
+            ))}
+          </div>
+
+          <div class="dl-col-foot">
+            <Command label={command[0]} command={command[1]} />
+          </div>
+        </article>
+      ))}
+    </div>
+  </div>
+
+  <div id="dl-panel-mobile" class="dl-panel" role="tabpanel" hidden>
+    <div class="dl-columns cols-2">
+      {mobilePlatforms.map(({ id, icon, title, desc, asset, assetLabel, assetType, releaseLabel, command }) => (
+        <article class="dl-col" id={id}>
+          <div class="dl-col-head">
+            <svg aria-hidden="true"><use href={`#i-${icon}`} /></svg>
+            <h3>{title}</h3>
+          </div>
+          <p class="dl-col-desc">{desc}</p>
+
+          <div class="dl-list">
+            {publish && `@OPTIONAL:${asset}@`}
+            <a class="dl-item" data-asset={asset} href={downloads + asset}>
+              <span class="dl-name">{assetLabel}<small>{assetType}</small></span>
+              <span class="dl-meta">
+                {publish && <span class="dl-size">@SIZE:{asset}@ MiB</span>}
+                <svg aria-hidden="true"><use href="#i-arrow" /></svg>
+              </span>
+            </a>
+            {publish && '@END@'}
+            <a class="dl-item" href={notes}>
+              <span class="dl-name">{releaseLabel}<small>GitHub Releases</small></span>
+              <span class="dl-meta"><svg aria-hidden="true"><use href="#i-external" /></svg></span>
+            </a>
+          </div>
+
+          {command && (
+            <div class="dl-col-foot">
+              <Command label={command[0]} command={command[1]} />
+            </div>
+          )}
+        </article>
+      ))}
+    </div>
+  </div>
+
+  <div id="dl-panel-tv" class="dl-panel" role="tabpanel" hidden>
+    <div class="dl-columns cols-2">
+      {tvPlatforms.map(({ id, icon, title, desc, asset, assetLabel, assetType, releaseLabel, command }) => (
+        <article class="dl-col" id={id}>
+          <div class="dl-col-head">
+            <svg aria-hidden="true"><use href={`#i-${icon}`} /></svg>
+            <h3>{title}</h3>
+          </div>
+          <p class="dl-col-desc">{desc}</p>
+
+          <div class="dl-list">
+            {publish && `@OPTIONAL:${asset}@`}
+            <a class="dl-item" data-asset={asset} href={downloads + asset}>
+              <span class="dl-name">{assetLabel}<small>{assetType}</small></span>
+              <span class="dl-meta">
+                {publish && <span class="dl-size">@SIZE:{asset}@ MiB</span>}
+                <svg aria-hidden="true"><use href="#i-arrow" /></svg>
+              </span>
+            </a>
+            {publish && '@END@'}
+            <a class="dl-item" href={notes}>
+              <span class="dl-name">{releaseLabel}<small>GitHub Releases</small></span>
+              <span class="dl-meta"><svg aria-hidden="true"><use href="#i-external" /></svg></span>
+            </a>
+          </div>
+
+          {command && (
+            <div class="dl-col-foot">
+              <Command label={command[0]} command={command[1]} />
+            </div>
+          )}
+        </article>
+      ))}
+    </div>
+  </div>
+
+  <div class="dl-notes-bar">
+    <button type="button" class="text-link" data-open-dialog="install-dialog">macOS 首次打开提示</button>
+    <span>·</span>
+    <button type="button" class="text-link" data-open-dialog="install-dialog">Linux AppImage / Flatpak</button>
+    <span>·</span>
+    <button type="button" class="text-link" data-open-dialog="install-dialog">iOS / tvOS 侧载指引</button>
+    <span>·</span>
+    <a class="text-link" href={notes}>历史版本与更新日志 ↗</a>
+  </div>
+
+  <dialog id="install-dialog" class="modal" aria-labelledby="install-dialog-title">
+    <div class="modal-head">
+      <h3 id="install-dialog-title">安装与运行说明</h3>
+      <button type="button" class="icon-btn" data-close-dialog aria-label="关闭">
+        <svg aria-hidden="true"><use href="#i-close" /></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="modal-section">
+        <h4>macOS</h4>
+        <p>打开 DMG 拖入「应用程序」，或使用 Homebrew 安装。若系统提示未公证，核对来源后执行以下命令解除隔离属性：</p>
+        <Command label="macOS 解除隔离命令" command={'xattr -dr com.apple.quarantine "/Applications/GiliGili.app"'} />
+      </div>
+      <div class="modal-section">
+        <h4>Linux</h4>
+        <p>AppImage 添加执行权限后即可直接运行；Flatpak 支持从软件源自动更新：</p>
+        <Command label="AppImage 权限命令" command="chmod +x giligili-linux-x64.AppImage" />
+        <Command label="Flatpak 安装命令" command="flatpak install --user --from https://download.giligili.wenmou.top/flatpak/top.wenmou.giligili.flatpakref" />
+        <p>AppImage 与 macOS DMG 可在「设置 → 系统」中开启<a href="/assets/terminal-commands.webp">终端命令</a>。</p>
+      </div>
+      <div class="modal-section">
+        <h4>iOS / tvOS 与 Android TV</h4>
+        <p>iOS 安装包可通过 AltStore、SideStore 或 Xcode 自签安装；tvOS 可通过 Xcode Devices 或 Apple Configurator 安装；Android TV 可在局域网 <code>adb connect</code> 后安装。</p>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="checksum-dialog" class="modal" aria-labelledby="checksum-dialog-title">
+    <div class="modal-head">
+      <h3 id="checksum-dialog-title">安装包完整性校验</h3>
+      <button type="button" class="icon-btn" data-close-dialog aria-label="关闭">
+        <svg aria-hidden="true"><use href="#i-close" /></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <p>每个正式版本的桌面端安装包都附带校验清单，下载后可用以下命令核对文件摘要：</p>
+      <Command label="校验命令" command="sha256sum -c SHA256SUMS" />
+      <p class="modal-link-row">
+        <a class="btn btn-ghost" href={publish ? `/releases/${version}/SHA256SUMS` : notes}>
+          <span>{publish ? `查看 ${version} 校验清单` : '前往 GitHub Releases 查看'}</span>
+          <svg aria-hidden="true"><use href="#i-external" /></svg>
+        </a>
+      </p>
+    </div>
+  </dialog>
+
+  <div id="copy-status" class="toast" role="status"></div>
+</section>
+
+<script>
+  const sources = document.querySelectorAll<HTMLButtonElement>('.source-switch [data-source]');
+  for (const button of sources) {
+    button.addEventListener('click', () => {
+      for (const link of document.querySelectorAll<HTMLAnchorElement>('[data-asset]')) {
+        link.href = button.dataset.source! + link.dataset.asset;
+      }
+      for (const item of sources) item.setAttribute('aria-pressed', String(item === button));
+    });
+  }
+
+  const dlTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-dl-tab]'));
+  const dlPanels: Record<string, HTMLElement | null> = {
+    desktop: document.querySelector('#dl-panel-desktop'),
+    mobile: document.querySelector('#dl-panel-mobile'),
+    tv: document.querySelector('#dl-panel-tv'),
+  };
+
+  function selectDlTab(key: 'desktop' | 'mobile' | 'tv') {
+    for (const tab of dlTabs) {
+      tab.setAttribute('aria-selected', String(tab.dataset.dlTab === key));
+    }
+    for (const [name, panel] of Object.entries(dlPanels)) {
+      if (panel) panel.hidden = name !== key;
+    }
+  }
+
+  for (const tab of dlTabs) {
+    tab.addEventListener('click', () => {
+      selectDlTab(tab.dataset.dlTab as 'desktop' | 'mobile' | 'tv');
+    });
+  }
+
+  function detectPlatform(): { id: string; group: 'desktop' | 'mobile' | 'tv' } | null {
+    const ua = navigator.userAgent;
+    if (/\b(?:Android.*(?:TV|AFT|BRAVIA|Shield)|GoogleTV)\b/i.test(ua)) return { id: 'android-tv', group: 'tv' };
+    if (/\bAndroid\b/i.test(ua)) return { id: 'android', group: 'mobile' };
+    if (/\b(?:iPhone|iPad|iPod)\b/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints >= 2)) return { id: 'ios', group: 'mobile' };
+    if (/Macintosh/.test(ua)) return { id: 'macos', group: 'desktop' };
+    if (/Windows/.test(ua)) return { id: 'windows', group: 'desktop' };
+    if (/Linux/.test(ua)) return { id: 'linux', group: 'desktop' };
+    return null;
+  }
+
+  const detected = detectPlatform();
+  if (detected) {
+    selectDlTab(detected.group);
+    const col = document.getElementById(detected.id);
+    if (col) {
+      col.classList.add('is-current');
+      const primary = document.querySelector<HTMLAnchorElement>('#primary-download');
+      const heading = col.querySelector('h3')?.textContent;
+      const iconHref = col.querySelector('.dl-col-head use')?.getAttribute('href');
+      if (primary && heading && iconHref) {
+        primary.href = '#download';
+        primary.querySelector('span')!.textContent = `下载 ${heading} 版`;
+        primary.querySelector('use')!.setAttribute('href', iconHref);
+      }
+    }
+  }
+
+  const hashPlatformGroup: Record<string, 'desktop' | 'mobile' | 'tv'> = {
+    '#macos': 'desktop',
+    '#windows': 'desktop',
+    '#linux': 'desktop',
+    '#android': 'mobile',
+    '#ios': 'mobile',
+    '#android-tv': 'tv',
+    '#tvos': 'tv',
+  };
+
+  function syncTabFromHash() {
+    const group = hashPlatformGroup[window.location.hash];
+    if (group) selectDlTab(group);
+  }
+  syncTabFromHash();
+  window.addEventListener('hashchange', syncTabFromHash);
+
+  let lastTrigger: HTMLElement | null = null;
+  for (const trigger of document.querySelectorAll<HTMLButtonElement>('[data-open-dialog]')) {
+    trigger.addEventListener('click', () => {
+      const dialog = document.getElementById(trigger.dataset.openDialog!) as HTMLDialogElement | null;
+      if (dialog && typeof dialog.showModal === 'function') {
+        lastTrigger = trigger;
+        dialog.showModal();
+      }
+    });
+  }
+
+  for (const dialog of document.querySelectorAll<HTMLDialogElement>('dialog.modal')) {
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) dialog.close();
+    });
+    dialog.addEventListener('close', () => {
+      lastTrigger?.focus({ preventScroll: true });
+      lastTrigger = null;
+    });
+    dialog.querySelector('[data-close-dialog]')?.addEventListener('click', () => dialog.close());
+  }
+</script>

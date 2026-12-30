@@ -597,6 +597,8 @@ import MediaPlayer
 final class SystemPlayback {
     struct Snapshot {
         let title: String
+        let artist: String?
+        let id: Int64
         let durationMs: Int64
         let positionMs: Int64
         let playing: Bool
@@ -614,6 +616,31 @@ final class SystemPlayback {
     private var active = false
     private var targets: [(MPRemoteCommand, Any)] = []
     private var lastTitle: String?
+    private var lastID: Int64?
+    private var artwork: (id: Int64, image: MPMediaItemArtwork)?
+
+    func setArtwork(_ jpeg: String, id: Int64, refresh: @escaping @MainActor () -> Void) {
+        guard jpeg.utf8.count <= 131072 else { return }
+        artworkTask?.cancel()
+        artworkTask = Task {
+            let decoded = await Task.detached(priority: .utility) { () -> UIImage? in
+                guard let data = Data(base64Encoded: jpeg), let image = UIImage(data: data),
+                      image.size == CGSize(width: 320, height: 320) else { return nil }
+                return image.preparingForDisplay()
+            }.value
+            guard !Task.isCancelled, let decoded else { return }
+            artwork = (id, MPMediaItemArtwork(boundsSize: decoded.size) { _ in decoded })
+            refresh()
+        }
+    }
+
+    private var artworkTask: Task<Void, Never>?
+
+    func clearArtwork() {
+        artworkTask?.cancel()
+        artworkTask = nil
+        artwork = nil
+    }
     private var lastDuration: Int64 = -1
     private var lastPlaying: Bool?
     private var lastRate: Float = -1
@@ -748,6 +775,7 @@ final class SystemPlayback {
         let effectiveRate: Float = snapshot.playing ? snapshot.rate : 0
         let expectedPos = lastPosition + (lastPlaying == true ? Int64((now - lastUpdatedAt) * Double(lastRate) * 1000) : 0)
         let changed = force
+            || lastID != snapshot.id
             || lastTitle != snapshot.title
             || lastDuration != snapshot.durationMs
             || lastPlaying != snapshot.playing
@@ -761,6 +789,7 @@ final class SystemPlayback {
         guard changed else { return }
 
         lastTitle = snapshot.title
+        lastID = snapshot.id
         lastDuration = snapshot.durationMs
         lastPlaying = snapshot.playing
         lastRate = effectiveRate
@@ -778,6 +807,12 @@ final class SystemPlayback {
             MPNowPlayingInfoPropertyPlaybackRate: Double(effectiveRate),
             MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(snapshot.rate)
         ]
+        if let artist = snapshot.artist, !artist.isEmpty {
+            info[MPMediaItemPropertyArtist] = artist
+        }
+        if let artwork, artwork.id == snapshot.id {
+            info[MPMediaItemPropertyArtwork] = artwork.image
+        }
         if !snapshot.live {
             if snapshot.durationMs > 0 {
                 info[MPMediaItemPropertyPlaybackDuration] = Double(snapshot.durationMs) / 1000.0
@@ -790,6 +825,7 @@ final class SystemPlayback {
     }
 
     func release() {
+        clearArtwork()
         deactivateControls()
     }
     #else

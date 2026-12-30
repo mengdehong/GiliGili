@@ -12,6 +12,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import com.longbridge.nsh.MainActivity;
+import io.github.giligili.island.NotificationSlot;
 import java.util.Map;
 
 public final class DownloadService extends Service {
@@ -20,31 +21,39 @@ public final class DownloadService extends Service {
     private static final int NOTIFICATION = 3;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
-    public record Snapshot(
-            boolean active,
-            boolean waitingForWifi,
-            int activeCount,
-            String title,
-            long bytes,
-            long total) {
-        public static final Snapshot IDLE = new Snapshot(false, false, 0, null, 0L, 0L);
+    private final NotificationSlot slot = new NotificationSlot(this, NOTIFICATION,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, CHANNEL);
+
+    public enum Phase { IDLE, WAITING, QUEUED, TRANSFERRING }
+
+    public record Snapshot(Phase phase, int remaining, String title, int percent) {
+        public static final Snapshot IDLE = new Snapshot(Phase.IDLE, 0, null, -1);
 
         public static Snapshot fromMap(Object value) {
-            if (!(value instanceof Map<?, ?> map)) {
-                return IDLE;
-            }
-            boolean active = Boolean.TRUE.equals(map.get("active"));
-            boolean waiting = Boolean.TRUE.equals(map.get("waitingForWifi"));
-            int count = map.get("activeCount") instanceof Number n ? Math.max(0, n.intValue()) : 0;
-            String title = map.get("title") instanceof String s && !s.isEmpty() ? s : null;
-            long bytes = map.get("bytes") instanceof Number n ? Math.max(0L, n.longValue()) : 0L;
-            long total = map.get("total") instanceof Number n ? Math.max(0L, n.longValue()) : 0L;
-            return new Snapshot(active, waiting, count, title, bytes, total);
+            if (!(value instanceof Map<?, ?> map) || !(map.get("phase") instanceof String phase)
+                    || !(map.get("remaining") instanceof Number count) || count.intValue() < 1) return IDLE;
+            int remaining = count.intValue();
+            return switch (phase) {
+                case "waiting" -> new Snapshot(Phase.WAITING, remaining, null, -1);
+                case "queued" -> new Snapshot(Phase.QUEUED, remaining, null, -1);
+                case "transferring" -> new Snapshot(Phase.TRANSFERRING, remaining,
+                        map.get("title") instanceof String s && !s.isBlank() ? s : null,
+                        map.get("percent") instanceof Number n && n.doubleValue() >= 0
+                                && n.doubleValue() <= 100 ? n.intValue() : -1);
+                default -> IDLE;
+            };
+        }
+
+        boolean active() { return phase != Phase.IDLE; }
+
+        Integer livePercent() {
+            return phase == Phase.TRANSFERRING && percent >= 0 && percent < 100 ? percent : null;
         }
     }
 
     private static Snapshot latest = Snapshot.IDLE;
     private static boolean inBackground;
+    private static boolean starting;
     private static Runnable pauseCallback;
     private static DownloadService running;
     private int lastStart;
@@ -54,54 +63,52 @@ public final class DownloadService extends Service {
     }
 
     public static void update(Context context, Snapshot snapshot, Runnable onPauseRequested) {
-        Snapshot next = snapshot == null ? Snapshot.IDLE : snapshot;
+        Context application = context.getApplicationContext();
         MAIN.post(() -> {
-            latest = next;
-            if (onPauseRequested != null) {
-                pauseCallback = onPauseRequested;
-            }
-            if (running != null) {
-                if (!latest.active() || !inBackground) {
-                    running.finishService();
-                } else {
-                    running.notifyProgress(latest);
-                }
-            }
+            latest = snapshot == null ? Snapshot.IDLE : snapshot;
+            if (onPauseRequested != null) pauseCallback = onPauseRequested;
+            reconcile(application);
         });
     }
 
     public static void onBackground(Context context, Runnable onPauseRequested) {
-        Context appContext = context.getApplicationContext();
+        Context application = context.getApplicationContext();
         MAIN.post(() -> {
             inBackground = true;
-            if (onPauseRequested != null) {
-                pauseCallback = onPauseRequested;
-            }
-            if (!latest.active() || !supported(appContext)) {
-                return;
-            }
-            if (running != null) {
-                running.notifyProgress(latest);
-                return;
-            }
-            try {
-                appContext.startForegroundService(new Intent(appContext, DownloadService.class));
-            } catch (RuntimeException denied) {
-                inBackground = false;
-                if (pauseCallback != null) {
-                    pauseCallback.run();
-                }
-            }
+            if (onPauseRequested != null) pauseCallback = onPauseRequested;
+            reconcile(application);
         });
     }
 
     public static void onForeground(Context context) {
+        Context application = context.getApplicationContext();
         MAIN.post(() -> {
             inBackground = false;
-            if (running != null) {
-                running.finishService();
-            }
+            reconcile(application);
         });
+    }
+
+    private static void reconcile(Context application) {
+        if (!inBackground || !latest.active()) {
+            if (running != null) running.finishService();
+            return;
+        }
+        if (running != null) {
+            running.notifyProgress(latest);
+            return;
+        }
+        if (starting || !supported(application)) return;
+        try {
+            starting = application.startForegroundService(new Intent(application, DownloadService.class)) != null;
+        } catch (RuntimeException denied) {
+            starting = false;
+        }
+        if (!starting) suspendDownloads();
+    }
+
+    private static void suspendDownloads() {
+        inBackground = false;
+        if (pauseCallback != null) pauseCallback.run();
     }
 
     @Override public IBinder onBind(Intent intent) {
@@ -109,33 +116,26 @@ public final class DownloadService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        starting = false;
         lastStart = startId;
         String action = intent == null ? null : intent.getAction();
         if (ACTION_PAUSE.equals(action)) {
             latest = Snapshot.IDLE;
-            Runnable callback = pauseCallback;
-            if (callback != null) {
-                callback.run();
-            }
+            suspendDownloads();
             finishService();
             return START_NOT_STICKY;
         }
         try {
             ensureChannel();
-            startForeground(
-                    NOTIFICATION,
-                    buildNotification(latest),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            showNotification(latest);
             running = this;
             if (!latest.active() || !inBackground) {
                 finishService();
             }
         } catch (RuntimeException denied) {
+            slot.remove();
             running = null;
-            Runnable callback = pauseCallback;
-            if (callback != null) {
-                callback.run();
-            }
+            suspendDownloads();
             stopSelfResult(startId);
         }
         return START_NOT_STICKY;
@@ -151,15 +151,16 @@ public final class DownloadService extends Service {
 
     private void notifyProgress(Snapshot snapshot) {
         try {
-            NotificationManager manager = getSystemService(NotificationManager.class);
-            if (manager != null) {
-                manager.notify(NOTIFICATION, buildNotification(snapshot));
-            }
+            showNotification(snapshot);
         } catch (RuntimeException ignored) {
         }
     }
 
-    private Notification buildNotification(Snapshot snapshot) {
+    private void showNotification(Snapshot snapshot) {
+        slot.download(snapshot, snapshot.livePercent(), () -> buildNotification(snapshot));
+    }
+
+    private Notification.Builder buildNotification(Snapshot snapshot) {
         PendingIntent open = PendingIntent.getActivity(
                 this,
                 0,
@@ -173,17 +174,15 @@ public final class DownloadService extends Service {
                 new Intent(this, DownloadService.class).setAction(ACTION_PAUSE),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         String heading = snapshot.title() != null ? snapshot.title() : "GiliGili 后台下载";
-        String detail;
-        if (snapshot.waitingForWifi()) {
-            detail = "等待 Wi-Fi 连接 · 剩余 " + Math.max(1, snapshot.activeCount()) + " 项";
-        } else if (snapshot.total() > 0L) {
-            int percent = (int) Math.min(100L, (snapshot.bytes() * 100L) / snapshot.total());
-            detail = "正在下载 · " + percent + "% · 剩余 " + Math.max(1, snapshot.activeCount()) + " 项";
-        } else {
-            detail = "正在下载 · 剩余 " + Math.max(1, snapshot.activeCount()) + " 项";
-        }
+        String state = switch (snapshot.phase()) {
+            case WAITING -> "等待 Wi-Fi 连接";
+            case QUEUED -> "等待下载";
+            case TRANSFERRING -> snapshot.percent() < 0 ? "正在下载" : "正在下载 · " + snapshot.percent() + "%";
+            case IDLE -> "下载已停止";
+        };
+        String detail = snapshot.active() ? state + " · 剩余 " + snapshot.remaining() + " 项" : state;
         Notification.Builder builder = new Notification.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.listening)
+                .setSmallIcon(R.drawable.mark)
                 .setContentTitle(heading)
                 .setContentText(detail)
                 .setContentIntent(open)
@@ -198,22 +197,17 @@ public final class DownloadService extends Service {
                         "全部暂停",
                         pause)
                         .build());
-        if (snapshot.waitingForWifi()) {
-            builder.setProgress(0, 0, false);
-        } else if (snapshot.total() > 0L) {
-            int progress = (int) Math.min(1000L, (snapshot.bytes() * 1000L) / snapshot.total());
-            builder.setProgress(1000, progress, false);
-        } else {
-            builder.setProgress(0, 0, true);
+        if (snapshot.phase() == Phase.TRANSFERRING) {
+            builder.setProgress(100, Math.max(0, snapshot.percent()), snapshot.percent() < 0);
         }
-        return builder.build();
+        return builder;
     }
 
     private void finishService() {
         if (running == this) {
             running = null;
         }
-        stopForeground(STOP_FOREGROUND_REMOVE);
+        slot.remove();
         stopSelfResult(lastStart);
     }
 
@@ -221,6 +215,7 @@ public final class DownloadService extends Service {
         if (running == this) {
             running = null;
         }
+        slot.remove();
         super.onDestroy();
     }
 }

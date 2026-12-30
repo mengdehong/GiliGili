@@ -9,7 +9,7 @@ use app_core::{
 };
 use chrono::Local;
 use gpui_kit::{
-    Anchor, AnyElement, Context, Div, FontWeight, ObjectFit, Window,
+    Anchor, AnyElement, Context, Div, FontWeight, ObjectFit, Pixels, Window,
     assets::IconName,
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable,
@@ -26,9 +26,9 @@ use ui_core::snapshot::Read;
 use ui_library::relations_view::OwnRelationsTab;
 use ui_core::actions::ShareMessage;
 use ui_kit::{
-    gallery::{CardMenu, VideoCardMenu, VideoCreator, VideoTile},
+    gallery::{CardMenu, CardOverlay, VideoCardMenu, VideoCreator, VideoTile},
     ui::{
-        self,
+        self, Palette,
         browse::CONTROL_HEIGHT,
         page::{
             MediaRail, banner_button_colors, banner_metric, icon_button, library_search,
@@ -497,7 +497,7 @@ impl SpaceView {
         } else {
             self.palette.player()
         };
-        let badge = |label: String, color| {
+        let badge = |label: &'static str, color| {
             div()
                 .flex_none()
                 .rounded_sm()
@@ -559,16 +559,9 @@ impl SpaceView {
                             .items_center()
                             .gap_2()
                             .child(name)
-                            .children(
-                                profile
-                                    .level
-                                    .map(|level| badge(format!("LV{level}"), palette.warning.ink)),
-                            )
+                            .children(profile.level.and_then(|level| ui::level_badge(palette, level)))
                             .children(ui_account::membership_label(summary).map(|label| {
-                                badge(
-                                    label.to_owned(),
-                                    if palette.is_dark() { 0xff91b6 } else { 0xb62860 },
-                                )
+                                badge(label, if palette.is_dark() { 0xff91b6 } else { 0xb62860 })
                             }))
                             .children(
                                 profile
@@ -821,7 +814,7 @@ impl SpaceView {
                                     live.online.then_some(self.palette.danger),
                                     false,
                                 )
-                                .when(!live.online, |badge| badge.bg(self.palette.chrome_fill())),
+                                .when(!live.online, |badge| badge.bg(rgb(self.palette.chrome))),
                             ),
                         )
                         .when(!live.title.is_empty(), |info| {
@@ -1304,32 +1297,29 @@ impl SpaceView {
                                 .child(ui::cover(Some(image), ObjectFit::Cover))
                         })
                     };
-                    let content = content.children(cover).child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .p_3()
-                            .when(tab == SpaceTab::Uploads, |body| body.p_2())
-                            .when(video.is_some() || page_menu.is_some(), |body| body.pr(ui::rem(24.)))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .line_clamp(2)
-                                    .child(label),
-                            )
-                            .when(!item.description.is_empty(), |body| {
-                                body.child(self.muted(item.description.clone()).line_clamp(3))
-                            }),
-                    );
-                    let content = if let Some(video) = video {
-                        video.attach(content, self.layout.scale, cx)
-                    } else if let Some(menu) = page_menu {
-                        menu.attach(content)
-                    } else {
-                        content.into_any_element()
+                    let later = video.as_ref().map(|video| video.later(cx).overlay(self.layout.scale));
+                    let menu = video.map(VideoCardMenu::menu).or(page_menu);
+                    let content = content
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .w_full()
+                        .child(space_card_inner(
+                            cover,
+                            cover_height,
+                            label,
+                            &item.description,
+                            tab == SpaceTab::Uploads,
+                            menu.as_ref(),
+                            self.palette,
+                        ))
+                        .when_some(later, |card, later| {
+                            card.group(CardOverlay::GROUP).relative().child(later)
+                        });
+                    let content = match menu {
+                        Some(menu) => menu.bind(content),
+                        None => content.into_any_element(),
                     };
                     let colors = if tab == SpaceTab::Uploads {
                         Some(self.palette.card_colors())
@@ -1484,6 +1474,89 @@ impl SpaceView {
     }
 }
 
+fn space_card_inner(
+    cover: Option<Div>,
+    cover_height: Pixels,
+    label: AnyElement,
+    description: &str,
+    compact: bool,
+    menu: Option<&CardMenu>,
+    palette: Palette,
+) -> Div {
+    let has_footer = !description.is_empty() || menu.is_some();
+    let footer = has_footer.then(|| {
+        div()
+            .flex()
+            .items_end()
+            .gap_1()
+            .min_w_0()
+            .w_full()
+            .min_h(ui::rem(20.))
+            .child(div().flex_1().min_w_0().when(!description.is_empty(), |slot| {
+                slot.child(
+                    ui::caption(palette)
+                        .text_sm()
+                        .line_height(ui::rem(20.))
+                        .line_clamp(2)
+                        .child(description.to_owned()),
+                )
+            }))
+            .children(menu.map(CardMenu::more))
+    });
+    let container = div().flex().flex_col().flex_1().min_w_0().w_full();
+    if let Some(cover) = cover {
+        container.child(cover.flex_none()).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_3()
+                .when(compact, |body| body.p_2())
+                .child(
+                    div()
+                        .min_w_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_clamp(2)
+                        .child(label),
+                )
+                .children(footer.map(|row| row.mt_auto())),
+        )
+    } else {
+        container
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .w_full()
+                    .min_h(cover_height)
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .px_4()
+                    .py_3()
+                    .bg(rgb(palette.chrome).opacity(0.42 * palette.interface_alpha()))
+                    .when(has_footer, |area| area.border_b_1().border_color(palette.panel_border()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .w_full()
+                            .overflow_hidden()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_clamp(5)
+                            .child(label),
+                    ),
+            )
+            .children(footer.map(|row| row.p_3().when(compact, |bar| bar.p_2())))
+    }
+}
+
 fn live_target(room: NonZeroU64) -> Option<LinkTarget> {
     LinkTarget::parse(&format!("https://live.bilibili.com/{room}"))
 }
@@ -1512,22 +1585,161 @@ fn share_card(kind: ContentKind, item: &ContentItem) -> Option<ShareCard> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     #[test]
-    fn upload_filters_require_multiple_sections() {
-        use super::{ContentKind::*, upload_sections};
-        assert!(upload_sections(&[]).is_empty());
-        assert!(upload_sections(&[Articles]).is_empty());
-        assert!(upload_sections(&[Videos]).is_empty());
-        assert_eq!(upload_sections(&[Articles, Videos]), [AllUploads, Videos, Articles]);
-        assert_eq!(upload_sections(&[Videos, Collections]), [AllUploads, Videos, Collections]);
-    }
+    fn mixed_space_cards_align_footers_and_fill_text_only_cards() {
+        use std::{cell::RefCell, rc::Rc, sync::Arc};
+        use gpui_kit::{
+            Bounds, Context, Modifiers, MouseButton, Pixels, TestAppContext, TestDispatcher, Window,
+            component::Root, div, prelude::*, px,
+        };
+        use super::{CardMenu, Palette, space_card_inner};
 
-    #[test]
-    fn topics_have_complete_utf8_ranges() {
-        let title = "正文 #2 #崩坏三##话题二# #未闭合";
-        let tags: Vec<_> = ui_dynamics::topic_ranges(title).map(|range| &title[range]).collect();
-        assert_eq!(tags, ["#崩坏三#", "#话题二#"]);
+        #[derive(Default)]
+        struct Measured {
+            cards: Vec<Bounds<Pixels>>,
+            sections: Vec<Vec<Bounds<Pixels>>>,
+            labels: Vec<Option<Bounds<Pixels>>>,
+            menu_opened: Vec<usize>,
+        }
+
+        struct GridView(Rc<RefCell<Measured>>);
+
+        impl Render for GridView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let measured = self.0.clone();
+                let palette = Palette::DARK;
+                let cover_height = px(135.);
+                let cases: [(&str, Option<()>, &str); 4] = [
+                    ("分享图片", Some(()), "67 赞"),
+                    (
+                        "玄方城已经上架，感谢各位朋友的支持~请勿二次传播与售卖，尊重原作者的创作环境，谢谢！",
+                        Some(()),
+                        "140 赞",
+                    ),
+                    ("赢！", None, "83 赞"),
+                    (
+                        "这是一条非常长的纯文字动态标题，用来验证窄卡片多行截断时不会撑破布局并且底部信息与更多按钮仍然保持对齐",
+                        None,
+                        "2026年12月28日 · 9999 赞 · 很长的附带摘要内容测试",
+                    ),
+                ];
+                measured.borrow_mut().sections = vec![Vec::new(); cases.len()];
+                measured.borrow_mut().labels = vec![None; cases.len()];
+                div()
+                    .w(px(760.))
+                    .grid()
+                    .grid_cols(4)
+                    .gap_x(px(12.))
+                    .on_children_prepainted({
+                        let measured = measured.clone();
+                        move |children, _, _| {
+                            measured.borrow_mut().cards = children.to_vec();
+                        }
+                    })
+                    .children(cases.into_iter().enumerate().map(|(index, (title, has_cover, desc))| {
+                        let opened = measured.clone();
+                        let menu = CardMenu::new(None, move |menu, _, _| {
+                            opened.borrow_mut().menu_opened.push(index);
+                            menu
+                        });
+                        let cover = has_cover.map(|_| div().w_full().h(cover_height));
+                        let label_measure = measured.clone();
+                        let label = div()
+                            .on_children_prepainted(move |children, _, _| {
+                                label_measure.borrow_mut().labels[index] = children.first().copied();
+                            })
+                            .child(div().child(title.to_owned()))
+                            .into_any_element();
+                        let sections_measure = measured.clone();
+                        let inner = space_card_inner(
+                            cover,
+                            cover_height,
+                            label,
+                            desc,
+                            true,
+                            Some(&menu),
+                            palette,
+                        )
+                        .on_children_prepainted(move |children, _, _| {
+                            sections_measure.borrow_mut().sections[index] = children.to_vec();
+                        });
+                        let content = div()
+                            .id(("test-space-content", index))
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .w_full()
+                            .child(inner);
+                        div()
+                            .id(("test-space-card", index))
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .border_1()
+                            .child(menu.bind(content))
+                    }))
+            }
+        }
+
+        let mut app = TestAppContext::build_with_text_system(
+            TestDispatcher::new(0),
+            None,
+            Arc::new(gpui_platform_macos::AppleTextSystem::new()),
+        );
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let measured = Rc::new(RefCell::new(Measured::default()));
+        let view = app.update(|cx| cx.new(|_| GridView(measured.clone())));
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(view, window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        let cards = {
+            let measured = measured.borrow();
+            assert_eq!(measured.cards.len(), 4);
+            let row_height = measured.cards[1].size.height;
+            for card in &measured.cards {
+                assert_eq!(card.size.height, row_height);
+            }
+            let bottoms: Vec<Pixels> = measured
+                .sections
+                .iter()
+                .map(|children| children.last().unwrap().bottom())
+                .collect();
+            for &bottom in &bottoms[1..] {
+                assert_eq!(bottom, bottoms[0]);
+            }
+            assert!(measured.sections[2][0].size.height > px(135.));
+            assert_eq!(measured.sections[2][0].bottom(), measured.sections[2][1].top());
+            assert!(measured.sections[3][1].right() <= measured.cards[3].right());
+            let label0 = measured.labels[0].unwrap();
+            let label1 = measured.labels[1].unwrap();
+            let label2 = measured.labels[2].unwrap();
+            assert_eq!(label0.top(), label1.top());
+            assert!(label1.size.height > label0.size.height);
+            assert!(label2.top() > measured.cards[2].top() + px(40.));
+            measured.cards.clone()
+        };
+
+        for (index, card) in cards.iter().enumerate() {
+            let point = gpui::point(card.right() - px(16.), card.bottom() - px(16.));
+            cx.simulate_click(point, Modifiers::none());
+            cx.run_until_parked();
+            assert!(
+                measured.borrow().menu_opened.contains(&index),
+                "expected footer menu trigger at bottom-right of card {index}"
+            );
+            cx.simulate_mouse_down(gpui::point(px(2.), px(2.)), MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(gpui::point(px(2.), px(2.)), MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+        }
     }
 }

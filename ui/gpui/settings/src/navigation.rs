@@ -1,51 +1,64 @@
 use app_core::search::Category;
 use gpui_kit::{
     Context, Div, EntityId, KeyDownEvent, Modifiers, Stateful, Window, component::Disableable, div,
-    prelude::*, px, rgb,
+    prelude::*, rgb,
 };
 use ui_core::navigation::{with_last_tab, Destination, FeedTab, FilmTab, HomeTab, LiveTab, MineTab, PgcMode};
 
 use super::{
-    Card, SettingsView,
-    controls::{choice, nested_rows, segmented, toggle_chip, toggle_group},
+    Card, SettingsView, content,
+    controls::{
+        CONTROL_WIDTH, choice, multi_select, nested_rows, segmented, toggle_group, toggle_segment,
+    },
     preferences::{NavigationLayout, NavigationPrefs, Placement},
     ui::{
-        Palette,
-        settings::{SettingRow, settings_switch},
+        self, Palette,
+        settings::{Entry, SettingRow, detail_entry, hint, settings_switch},
     },
 };
 
 #[derive(Clone, Copy)]
-struct ChipDrag<T> {
+struct SegmentDrag<T> {
     owner: EntityId,
     source: T,
     index: usize,
 }
 
-struct ChipPreview {
+struct SegmentPreview {
     label: &'static str,
     visible: bool,
     palette: Palette,
 }
 
-impl Render for ChipPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        toggle_chip("drag-preview", self.label, self.label, self.visible, self.palette)
+impl Render for SegmentPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        multi_select(
+            [toggle_segment(
+                "drag-preview",
+                self.label,
+                self.label,
+                self.visible,
+                self.palette,
+                cx,
+            )],
+            cx,
+        )
     }
 }
 
 #[derive(Clone, Copy)]
-enum ChipEdit<T> {
+enum NavigationEdit<T> {
     Toggle(T),
     Move(T, T),
 }
 
-struct ChipGroup<T> {
+struct NavigationGroup<T> {
     title: &'static str,
     label: fn(T) -> &'static str,
+    row_width: f32,
 }
 
-impl<T: Copy + Eq + 'static> ChipGroup<T> {
+impl<T: Copy + Eq + 'static> NavigationGroup<T> {
     fn controls<V: 'static>(
         &self,
         entries: &[&Placement<T>],
@@ -53,86 +66,109 @@ impl<T: Copy + Eq + 'static> ChipGroup<T> {
         can_move: impl Fn(T, T) -> bool + Copy + 'static,
         palette: Palette,
         cx: &Context<V>,
-        edit: impl Fn(&mut V, ChipEdit<T>, &mut Window, &mut Context<V>) + Copy + 'static,
+        edit: impl Fn(&mut V, NavigationEdit<T>, &mut Window, &mut Context<V>) + Copy + 'static,
     ) -> Div {
         let owner = cx.entity_id();
-        toggle_group()
-            .gap_x_0()
-            .gap_y_1()
-            .children(entries.iter().enumerate().map(|(index, entry)| {
-                let item = entry.item;
-                let visible = entry.visible;
-                let label = (self.label)(item);
-                let enabled = can_toggle(item);
-                let movable = can_move(item, item);
-                let chip =
-                    toggle_chip("toggle", label, format!("{} · {label}", self.title), visible, palette)
-                        .tooltip(if !movable {
-                            "点击切换显示，位置固定在设置上方"
-                        } else if enabled {
-                            "点击切换显示，拖拽或按 Shift + 方向键排序"
-                        } else {
-                            "至少保留一个首页标签"
-                        })
-                        .disabled(!enabled)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            if !cx.has_active_drag() {
-                                edit(view, ChipEdit::Toggle(item), window, cx);
-                            }
-                        }));
-                let chip = div()
-                    .id(label)
-                    .debug_selector(|| label.to_owned())
-                    .flex_none()
-                    .px(px(2.))
-                    .child(chip);
-                if !movable {
-                    return chip;
-                }
-                let previous = index
-                    .checked_sub(1)
-                    .map(|i| entries[i].item)
-                    .filter(|other| can_move(item, *other));
-                let next = entries
-                    .get(index + 1)
-                    .map(|entry| entry.item)
-                    .filter(|other| can_move(item, *other));
-                chip.on_drag(ChipDrag { owner, source: item, index }, move |_, _, _, cx| {
-                    cx.new(|_| ChipPreview { label, visible, palette })
+        let mut segments = entries.iter().enumerate().map(|(index, entry)| {
+            let item = entry.item;
+            let visible = entry.visible;
+            let label = (self.label)(item);
+            let enabled = can_toggle(item);
+            let movable = can_move(item, item);
+            let button = toggle_segment(
+                "toggle",
+                label,
+                format!("{} · {label}", self.title),
+                visible,
+                palette,
+                cx,
+            )
+            .configure(|button| {
+                button
+                    .px(ui::rem(2.))
+                    .tooltip(if !movable {
+                        "点击切换显示，位置固定在设置上方"
+                    } else if enabled {
+                        "点击切换显示，拖拽或按 Shift + 方向键排序"
+                    } else {
+                        "至少保留一个首页标签"
+                    })
+                    .disabled(!enabled)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if !cx.has_active_drag() {
+                            edit(view, NavigationEdit::Toggle(item), window, cx);
+                        }
+                    }))
+            });
+            let segment = div()
+                .id(label)
+                .debug_selector(|| label.to_owned())
+                .flex()
+                .flex_1()
+                .h_full()
+                .min_w_0();
+            if !movable {
+                return button.wrap(segment);
+            }
+            let previous = index
+                .checked_sub(1)
+                .map(|i| entries[i].item)
+                .filter(|other| can_move(item, *other));
+            let next = entries
+                .get(index + 1)
+                .map(|entry| entry.item)
+                .filter(|other| can_move(item, *other));
+            let segment = segment
+                .on_drag(SegmentDrag { owner, source: item, index }, move |_, _, _, cx| {
+                    cx.new(|_| SegmentPreview { label, visible, palette })
                 })
-                .drag_over::<ChipDrag<T>>(move |style, drag, _, _| {
+                .drag_over::<SegmentDrag<T>>(move |style, drag, _, _| {
                     if drag.owner != owner || drag.source == item || !can_move(drag.source, item) {
                         return style;
                     }
                     let style = style.border_color(rgb(palette.accent));
                     if drag.index < index {
-                        style.pr_0().border_r_2()
+                        style.border_r_2()
                     } else {
-                        style.pl_0().border_l_2()
+                        style.border_l_2()
                     }
                 })
-                .on_drop(cx.listener(move |view, drag: &ChipDrag<T>, window, cx| {
+                .on_drop(cx.listener(move |view, drag: &SegmentDrag<T>, window, cx| {
                     if drag.owner == owner && drag.source != item && can_move(drag.source, item) {
-                        edit(view, ChipEdit::Move(drag.source, item), window, cx);
+                        edit(view, NavigationEdit::Move(drag.source, item), window, cx);
                     }
                 }))
-                .on_key_down(cx.listener(
-                    move |view, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.modifiers != Modifiers::shift() {
-                            return;
-                        }
-                        let target = match event.keystroke.key.as_str() {
-                            "left" => previous,
-                            "right" => next,
-                            _ => return,
-                        };
-                        cx.stop_propagation();
-                        if let Some(target) = target {
-                            edit(view, ChipEdit::Move(item, target), window, cx);
-                        }
-                    },
-                ))
-            }))
+                .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.modifiers != Modifiers::shift() {
+                        return;
+                    }
+                    let target = match event.keystroke.key.as_str() {
+                        "left" => previous,
+                        "right" => next,
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    if let Some(target) = target {
+                        edit(view, NavigationEdit::Move(item, target), window, cx);
+                    }
+                }));
+            button.wrap(segment)
+        });
+        let longest = entries
+            .iter()
+            .map(|entry| (self.label)(entry.item).chars().count())
+            .max()
+            .unwrap_or(0);
+        let minimum = longest as f32 * 12. + 8.;
+        let capacity = ((self.row_width - 2.) / minimum).floor().max(1.) as usize;
+        let rows = entries.len().div_ceil(capacity);
+        let columns = entries.len().div_ceil(rows.max(1));
+        div()
+            .flex()
+            .flex_col()
+            .max_w_full()
+            .gap_1()
+            .children((0..rows).map(|_| multi_select(segments.by_ref().take(columns), cx).w_full()))
     }
 }
 
@@ -169,6 +205,8 @@ impl SettingsView {
     pub(super) fn navigation_rows(
         &self,
         matches: &impl Fn(Card, &str) -> bool,
+        filtering: bool,
+        row_width: f32,
         palette: Palette,
         cx: &Context<Self>,
     ) -> Vec<(Card, Stateful<Div>)> {
@@ -313,14 +351,32 @@ impl SettingsView {
                 SettingRow::new(title, startup).help("选择启动 GiliGili 时默认打开的页面。"),
             ));
             if has_children {
-                rows.push((card, nested_rows(children.into_iter().flatten(), cx).id("startup-tabs")));
+                if !filtering {
+                    let count = children.len();
+                    let toggle = detail_entry(
+                        "默认子页",
+                        hint(format!("{count} 个页面"), cx),
+                        Entry::Disclosure(self.subpages_open),
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.subpages_open = !view.subpages_open;
+                        cx.notify();
+                    }));
+                    rows.push((card, div().id("startup-disclosure").child(toggle)));
+                }
+                if filtering || self.subpages_open {
+                    rows.push((
+                        card,
+                        nested_rows(children.into_iter().flatten(), cx).id("startup-tabs"),
+                    ));
+                }
             }
         }
 
         let destinations: Vec<_> = navigation.editable_destinations().collect();
         let layout = navigation.layout;
-        let render_destination_chips = |title: &'static str, entries: &[&Placement<Destination>]| {
-            let group = ChipGroup { title, label: Destination::label };
+        let destination_segments = |title: &'static str, entries: &[&Placement<Destination>]| {
+            let group = NavigationGroup { title, label: Destination::label, row_width };
             group.controls(
                 entries,
                 |_| true,
@@ -329,8 +385,8 @@ impl SettingsView {
                 cx,
                 |view, edit, window, cx| {
                     view.edit_settings(window, cx, |settings| match edit {
-                        ChipEdit::Toggle(item) => settings.navigation.toggle_destination(item),
-                        ChipEdit::Move(source, target) => {
+                        NavigationEdit::Toggle(item) => settings.navigation.toggle_destination(item),
+                        NavigationEdit::Move(source, target) => {
                             settings.navigation.move_destination(source, target)
                         }
                     });
@@ -343,7 +399,11 @@ impl SettingsView {
             {
                 rows.push(row(
                     title,
-                    SettingRow::new(title, render_destination_chips(title, &destinations)),
+                    SettingRow::new(
+                        title,
+                        destination_segments(title, &destinations)
+                            .w(ui::rem(48. * destinations.len() as f32)),
+                    ),
                 ));
             }
         } else {
@@ -351,7 +411,13 @@ impl SettingsView {
                 destinations.into_iter().partition(|entry| entry.item.is_library());
             let title = "侧栏显示";
             if matches(card, title) || primary.iter().any(|entry| matches(card, entry.item.label())) {
-                rows.push(row(title, SettingRow::new(title, render_destination_chips(title, &primary))));
+                rows.push(row(
+                    title,
+                    SettingRow::new(
+                        title,
+                        destination_segments(title, &primary).w(content::CONTROL_WIDTH),
+                    ),
+                ));
             }
             let shortcuts_title = "快捷入口";
             if matches(card, shortcuts_title)
@@ -362,7 +428,7 @@ impl SettingsView {
                     shortcuts_title,
                     SettingRow::new(
                         shortcuts_title,
-                        render_destination_chips(shortcuts_title, &library),
+                        destination_segments(shortcuts_title, &library).w(CONTROL_WIDTH),
                     ),
                 ));
             }
@@ -376,7 +442,7 @@ impl SettingsView {
                 .any(|entry| matches(card, entry.item.label()))
         {
             let tabs: Vec<_> = navigation.home_views.iter().collect();
-            let group = ChipGroup { title, label: HomeTab::label };
+            let group = NavigationGroup { title, label: HomeTab::label, row_width };
             let controls = group.controls(
                 &tabs,
                 |tab| navigation.can_toggle_home_tab(tab),
@@ -385,14 +451,14 @@ impl SettingsView {
                 cx,
                 |view, edit, window, cx| {
                     view.edit_settings(window, cx, |settings| match edit {
-                        ChipEdit::Toggle(tab) => settings.navigation.toggle_home_tab(tab),
-                        ChipEdit::Move(source, target) => {
+                        NavigationEdit::Toggle(tab) => settings.navigation.toggle_home_tab(tab),
+                        NavigationEdit::Move(source, target) => {
                             settings.navigation.move_home_tab(source, target)
                         }
                     });
                 },
             );
-            rows.push(row(title, SettingRow::new(title, controls)));
+            rows.push(row(title, SettingRow::new(title, controls.w(content::CONTROL_WIDTH))));
         }
 
         rows
@@ -402,33 +468,25 @@ impl SettingsView {
 #[cfg(all(test, debug_assertions))]
 mod tests {
     use super::*;
-    use gpui_kit::{MouseButton, TestAppContext, TestDispatcher, component::Root, point};
+    use gpui_kit::{MouseButton, TestAppContext, TestDispatcher, component::Root, point, px};
     use ui_core::preferences::NavigationPrefs;
 
-    #[test]
-    fn last_choice_follows_the_visible_tabs_in_their_configured_order() {
-        let tabs = [(HomeTab::Popular, "热门"), (HomeTab::Recommend, "推荐")];
-        assert_eq!(
-            with_last_tab(tabs).collect::<Vec<_>>(),
-            [
-                (Some(HomeTab::Popular), "热门"),
-                (Some(HomeTab::Recommend), "推荐"),
-                (None, "上次选择")
-            ]
-        );
-    }
-
-    #[derive(Default)]
-    struct Navigation(NavigationPrefs);
+    struct Navigation(NavigationPrefs, f32);
 
     impl Render for Navigation {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            window.set_rem_size(ui::BASE_REM_SIZE);
             let entries = self.0.editable_destinations().collect::<Vec<_>>();
             let (library, primary): (Vec<_>, Vec<_>) =
                 entries.into_iter().partition(|entry| entry.item.is_library());
             let layout = self.0.layout;
             let group = |title, items: &[&Placement<Destination>]| {
-                ChipGroup { title, label: Destination::label }.controls(
+                NavigationGroup {
+                    title,
+                    label: Destination::label,
+                    row_width: self.1,
+                }
+                .controls(
                     items,
                     |_| true,
                     move |source, target| source.can_move_with(target, layout),
@@ -436,28 +494,52 @@ mod tests {
                     cx,
                     |view, edit, _, cx| {
                         match edit {
-                            ChipEdit::Toggle(item) => view.0.toggle_destination(item),
-                            ChipEdit::Move(source, target) => view.0.move_destination(source, target),
+                            NavigationEdit::Toggle(item) => view.0.toggle_destination(item),
+                            NavigationEdit::Move(source, target) => {
+                                view.0.move_destination(source, target)
+                            }
                         }
                         cx.notify();
                     },
                 )
             };
             div()
-                .w(px(540.))
+                .w(px(self.1))
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(group("侧栏显示", &primary))
-                .child(group("快捷入口", &library))
+                .child(group("侧栏显示", &primary).w(content::CONTROL_WIDTH))
+                .child(group("快捷入口", &library).w(CONTROL_WIDTH))
         }
     }
 
     #[test]
-    fn dragging_a_chip_reorders_without_toggling_and_clicking_changes_visibility() {
+    fn keyboard_reordering_tracks_the_same_segment_across_wrapped_rows() {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
-        let nav = app.update(|cx| cx.new(|_| Navigation::default()));
+        let nav = app.update(|cx| cx.new(|_| Navigation(NavigationPrefs::default(), 180.)));
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(nav.clone(), window, cx));
+        cx.run_until_parked();
+        let first = cx.debug_bounds("首页").unwrap();
+        let next_row = cx.debug_bounds("番剧").unwrap();
+        assert!(next_row.top() >= first.bottom());
+        assert_eq!(first.left(), next_row.left());
+        assert_eq!(first.right(), cx.debug_bounds("动态").unwrap().left());
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("shift-right shift-right shift-right");
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("首页").unwrap(), next_row);
+        cx.simulate_keystrokes("shift-left");
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("首页").unwrap().top(), first.top());
+        assert!(cx.read(|cx| nav.read(cx).0.is_destination_visible(Destination::Home)));
+    }
+
+    #[test]
+    fn dragging_a_segment_reorders_without_toggling_and_clicking_changes_visibility() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let nav = app.update(|cx| cx.new(|_| Navigation(NavigationPrefs::default(), 540.)));
         let (_, cx) = app.add_window_view(|window, cx| Root::new(nav.clone(), window, cx));
         cx.run_until_parked();
         let start = cx.debug_bounds("首页").unwrap().center();

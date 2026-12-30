@@ -261,7 +261,9 @@ impl BlockRules {
     }
 
     pub fn fresh(&self) -> bool {
-        self.synced_at.elapsed().is_ok_and(|age| age < self.valid_for)
+        media_core::time::system_now()
+            .duration_since(self.synced_at)
+            .is_ok_and(|age| age < self.valid_for)
     }
 }
 

@@ -167,7 +167,7 @@ mod tests {
         let status = signal(String::new());
         let back = move || status.set("关闭".into());
         let choose = move |index| status.set(format!("选择 {index}"));
-        on_host_event("giligili.key", move |v| {
+        crate::host::on_event(crate::host::KEY, move |v| {
             picker.key(v.as_str().unwrap(), back, choose)
         });
         view()

@@ -18,6 +18,7 @@ pub(crate) enum PageOrigin {
     Web,
     Album,
     Space,
+    Search,
 }
 
 impl PageOrigin {
@@ -27,6 +28,7 @@ impl PageOrigin {
             Self::Web => Url::parse(SITE),
             Self::Album => Url::parse(&format!("https://{ALBUM_HOST}")),
             Self::Space => Url::parse("https://space.bilibili.com"),
+            Self::Search => Url::parse("https://search.bilibili.com"),
         }
         .expect("Bilibili page origin");
         url.set_path(path);
@@ -208,6 +210,12 @@ pub enum PageLink {
 }
 
 impl PageLink {
+    pub fn search_url(keyword: &str) -> Url {
+        let mut url = PageOrigin::Search.with_path("all");
+        url.query_pairs_mut().append_pair("keyword", keyword);
+        url
+    }
+
     pub fn from_url(url: &Url) -> Option<Self> {
         let (host, path) = web_page(url)?;
         let path = path.strip_suffix('/').unwrap_or(path);

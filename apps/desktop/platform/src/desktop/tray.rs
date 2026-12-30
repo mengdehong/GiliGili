@@ -1,8 +1,12 @@
-use std::{cell::Cell, io, rc::Rc, time::Duration};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{io, time::Duration};
+use std::{cell::Cell, rc::Rc};
 
 use async_channel::Sender;
+#[cfg(not(target_arch = "wasm32"))]
 use futures_util::{FutureExt as _, future::Either};
 use gpui_kit::{App, Task};
+#[cfg(not(target_arch = "wasm32"))]
 use resvg::{
     tiny_skia::{Pixmap, Transform},
     usvg,
@@ -13,6 +17,7 @@ use linux::NativeTray;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use muda::NativeTray;
 
+#[cfg(not(target_arch = "wasm32"))]
 const TRAY_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Clone, PartialEq, Eq)]
@@ -45,12 +50,14 @@ pub struct TrayContent<A> {
     pub tooltip: Option<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<A> TrayContent<A> {
     fn tooltip(&self) -> &str {
         self.tooltip.as_deref().unwrap_or(crate::APP_NAME)
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum Event<A> {
     Command(TrayCommand<A>),
     #[cfg(windows)]
@@ -67,27 +74,34 @@ enum TrayStatus {
     #[default]
     Idle,
     Online(SessionId),
+    #[cfg(not(target_arch = "wasm32"))]
     Offline(SessionId),
+    #[cfg(not(target_arch = "wasm32"))]
     Failed(SessionId),
 }
 
 struct Menu<A> {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     content: TrayContent<A>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     session: SessionId,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<A> Menu<A> {
     fn same_session(&self, other: &Self) -> bool {
         self.session == other.session
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum SessionEnd<A> {
     Changed(Option<Menu<A>>),
     Unavailable,
     Closed,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum SupervisorState<A> {
     Idle,
     Starting(Menu<A>),
@@ -133,6 +147,23 @@ impl<A> Tray<A> {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(super) fn start<A: Clone + Eq + Send + 'static>(
+    _cx: &App,
+    _dispatch: impl Fn(TrayCommand<A>, &mut App) + 'static,
+    _on_status: impl Fn(SessionId, &mut App) + 'static,
+) -> Tray<A> {
+    let (updates, _changes) = async_channel::bounded::<Option<Menu<A>>>(1);
+    Tray {
+        updates,
+        next_session: 1,
+        session: None,
+        status: Rc::new(Cell::new(TrayStatus::Idle)),
+        _task: Task::ready(()),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn start<A: Clone + Eq + Send + 'static>(
     cx: &App,
     dispatch: impl Fn(TrayCommand<A>, &mut App) + 'static,
@@ -274,14 +305,20 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn icon_rgba(size: u32) -> io::Result<Vec<u8>> {
-    let svg = include_bytes!("../../assets/logo-tray.svg");
+    let svg = include_bytes!("../../../../../assets/brand/mark.svg");
     let tree = usvg::Tree::from_data(svg, &usvg::Options::default())
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let mut pixmap = Pixmap::new(size, size)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "托盘图标尺寸无效"))?;
-    let view = tree.size();
-    let transform = Transform::from_scale(size as f32 / view.width(), size as f32 / view.height());
+    let bounds = tree.root().abs_layer_bounding_box();
+    let side = size as f32;
+    let scale = (side * 0.36).round() * 2. / bounds.height();
+    let transform = Transform::from_scale(scale, scale).post_translate(
+        side / 2. - (bounds.x() + bounds.width() / 2.) * scale,
+        side / 2. - (bounds.y() + bounds.height() / 2.) * scale,
+    );
     resvg::render(&tree, transform, &mut pixmap.as_mut());
 
     let mut pixels = pixmap.take();

@@ -1,4 +1,4 @@
-use mobile_client::search::hints::Source;
+use nsh_client::search::hints::Source;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {

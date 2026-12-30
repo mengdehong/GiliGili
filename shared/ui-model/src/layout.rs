@@ -156,4 +156,84 @@ mod tests {
         assert_eq!(restored, widths);
         Ok(())
     }
+
+    mod property_tests {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn arb_surface() -> impl Strategy<Value = PlaybackSurface> {
+            prop_oneof![
+                Just(PlaybackSurface::Video),
+                Just(PlaybackSurface::Bangumi),
+                Just(PlaybackSurface::Live),
+            ]
+        }
+
+        fn arb_layout() -> impl Strategy<Value = PlaybackLayout> {
+            prop_oneof![Just(PlaybackLayout::Standard), Just(PlaybackLayout::Theater)]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 96,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn sidebar_widths_normalize_is_idempotent_and_toggle_flips_navigation(
+                navigation in prop::option::of(any::<u16>()),
+                detail in prop::option::of(any::<u16>()),
+                fullscreen in prop::option::of(any::<u16>()),
+            ) {
+                let mut widths = SidebarWidths { navigation, detail, fullscreen };
+                widths.normalize();
+                let once = widths;
+                widths.normalize();
+                prop_assert_eq!(widths, once);
+
+                if let Some(nav) = widths.navigation {
+                    prop_assert!((SidebarWidths::RAIL_MIN..=SidebarWidths::RAIL_MAX).contains(&nav));
+                }
+                if let Some(det) = widths.detail {
+                    prop_assert!(
+                        (design::PLAYER_SIDEBAR_MIN..=design::PLAYER_SIDEBAR_MAX)
+                            .contains(&f32::from(det))
+                    );
+                }
+                if let Some(full) = widths.fullscreen {
+                    prop_assert!(
+                        (design::PLAYER_DRAWER_MIN..=design::PLAYER_DRAWER_MAX).contains(&full)
+                    );
+                }
+
+                let was_expanded = widths.is_navigation_expanded();
+                let toggled = widths.toggle_navigation();
+                prop_assert_eq!(toggled, widths.navigation);
+                prop_assert_eq!(widths.is_navigation_expanded(), !was_expanded);
+                let toggled_back = widths.toggle_navigation();
+                prop_assert_eq!(toggled_back, widths.navigation);
+                prop_assert_eq!(widths.is_navigation_expanded(), was_expanded);
+            }
+
+            #[test]
+            fn playback_layouts_updates_only_the_targeted_surface(
+                video in arb_layout(),
+                bangumi in arb_layout(),
+                live in arb_layout(),
+                surface in arb_surface(),
+                theater in any::<bool>(),
+            ) {
+                let initial = PlaybackLayouts { video, bangumi, live };
+                let mut updated = initial;
+                updated.set_theater(surface, theater);
+                prop_assert_eq!(updated.is_theater(surface), theater);
+                for other in [PlaybackSurface::Video, PlaybackSurface::Bangumi, PlaybackSurface::Live] {
+                    if other != surface {
+                        prop_assert_eq!(updated.get(other), initial.get(other));
+                    }
+                }
+            }
+        }
+    }
 }

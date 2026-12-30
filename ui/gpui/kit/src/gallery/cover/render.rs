@@ -14,6 +14,8 @@ use gpui_kit::{
 use super::*;
 use crate::ui::{self, Palette};
 
+const COVER_CONTROLS: u32 = 0x111315d9;
+
 impl Gallery {
     pub(in crate::gallery) fn cover_panel(
         &self,
@@ -68,7 +70,7 @@ impl Gallery {
                     .shadow_xl()
                     .border_1()
                     .border_color(rgb(palette.border))
-                    .bg(palette.popover_fill())
+                    .bg(rgb(palette.surface))
                     .text_color(rgb(palette.ink))
                     .child(self.artwork(height, palette, cx))
                     .child(
@@ -181,7 +183,7 @@ impl Gallery {
                     .flex()
                     .items_center()
                     .rounded_md()
-                    .bg(rgba(ui::theme::COVER_TIME))
+                    .bg(rgba(COVER_CONTROLS))
                     .when(showing_video, |controls| {
                         controls.child(
                             ui::page::icon_button(
@@ -302,7 +304,7 @@ impl Gallery {
                     .text_xs()
                     .line_height(ui::rem(18.))
                     .font_features(ui::tabular_numbers())
-                    .bg(rgba(ui::theme::COVER_TIME))
+                    .bg(rgba(COVER_CONTROLS))
                     .text_color(rgb(ui::theme::player::INK))
                     .child(format!("{} × {}", size.width, size.height))
             }))

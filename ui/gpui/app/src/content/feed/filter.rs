@@ -20,9 +20,9 @@ use gpui_kit::{
     px,
 };
 use ui_core::{
-    feed::BrowseIdentity,
+    feed::{BrowseIdentity, LocalBlocks},
     network::{Priority, ReadExecutor},
-    services::{CurrentSettings, DataWork, LocalHistory},
+    services::{CurrentSettings, DataWork},
     snapshot::Read,
 };
 use ui_kit::gallery::{VideoCreator, VideoFilter};
@@ -80,15 +80,13 @@ impl FilterChange {
         move |card| (uid.is_some() && uid == card.owner_id) || !filters.allows(card, feed.scope())
     }
 
-    fn set_block(&self, undo: bool, cx: &App) -> Result<(), String> {
+    fn set_block(&self, undo: bool, cx: &mut App) -> Result<(), String> {
         if let Some((uid, name)) = &self.creator {
-            let store = cx.global::<LocalHistory>().store()?;
             if undo {
-                store.unblock_author(*uid)
+                LocalBlocks::unblock(*uid, cx)?;
             } else {
-                store.block_author(*uid, name)
+                LocalBlocks::block(*uid, name, cx)?;
             }
-            .map_err(|error| error.to_string())?;
         }
         Ok(())
     }
@@ -378,7 +376,7 @@ impl FilterEditor {
             let blocked = self
                 .main
                 .upgrade()
-                .is_some_and(|main| main.read(cx).home_feeds.local_blocks.contains_key(&uid));
+                .is_some_and(|main| main.read(cx).home_feeds.local_blocks.contains(uid));
             let action = if blocked {
                 "已在本地屏蔽"
             } else {
@@ -631,9 +629,10 @@ impl MainView {
         }
         if let Some((uid, _)) = &change.creator
             && !undo
-            && ui_core::feed::local_blocks(cx)
+            && LocalBlocks::current(cx)
+                .result()
                 .map_err(|error| error.to_string())?
-                .contains_key(uid)
+                .contains(uid)
         {
             self.refresh_video_blocks(Some(*uid), cx);
             return Err("该 UP 主已被本地屏蔽。".into());

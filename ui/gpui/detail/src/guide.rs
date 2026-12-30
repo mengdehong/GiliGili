@@ -170,7 +170,7 @@ impl DetailView {
                         .rounded_md()
                         .border_1()
                         .border_color(self.palette.panel_border())
-                        .bg(self.palette.popover_fill())
+                        .bg(rgb(self.palette.background))
                         .shadow_sm()
                         .text_color(rgb(self.palette.ink))
                         .text_xs()

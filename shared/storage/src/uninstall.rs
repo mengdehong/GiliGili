@@ -76,7 +76,8 @@ fn paths(
                 .collect()
         }
         UninstallData::Configuration => {
-            let mut paths = vec![settings, root.join(CUSTOM_FONT_FILENAME)];
+            let cli = settings.with_file_name(crate::cli::FILENAME);
+            let mut paths = vec![settings, cli, root.join(CUSTOM_FONT_FILENAME)];
             paths.extend([AccountStore::FILENAME, HistoryStore::FILENAME].into_iter().flat_map(
                 |name| {
                     ["", "-wal", "-shm", "-journal"]

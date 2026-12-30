@@ -1,0 +1,46 @@
+{
+  "credit": "Video courtesy of the Earth Science and Remote Sensing Unit, NASA Johnson Space Center.",
+  "source": "https://eol.jsc.nasa.gov/BeyondThePhotography/CrewEarthObservationsVideos/",
+  "chapters": [
+    {
+      "start": 0,
+      "title": "空间站的窗外",
+      "clip": "ContinentsClouds_2018-06",
+      "captions": [
+        "从空间站俯瞰，云层下露出陆地。",
+        "视野的尽头，是弧形的地平线。"
+      ],
+      "danmaku": "居然能看到地球的弧度"
+    },
+    {
+      "start": 6,
+      "title": "飞越地中海",
+      "clip": "MediterraneanSea_ISS060_2019-08",
+      "captions": [
+        "从突尼斯海岸向东北飞行。",
+        "越过西西里岛，前方是意大利。"
+      ],
+      "danmaku": "原来西西里岛在这里"
+    },
+    {
+      "start": 12,
+      "title": "亚洲城市夜景",
+      "clip": "CityLights_ISS060_2019-08",
+      "captions": [
+        "这是夜晚的中国东部。",
+        "沿海城市的灯光连成了一片。"
+      ],
+      "danmaku": "能找到上海吗？"
+    },
+    {
+      "start": 18,
+      "title": "南半球的极光",
+      "clip": "Aurora_ISS060_2019-08",
+      "captions": [
+        "空间站的镜头朝向南极洲。",
+        "地平线上方，那抹绿色是南极光。"
+      ],
+      "danmaku": "绿色的光带好清楚"
+    }
+  ]
+}

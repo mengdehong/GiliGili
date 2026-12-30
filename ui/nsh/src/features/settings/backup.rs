@@ -1,6 +1,12 @@
 use super::*;
-use crate::kit::sheet::confirmation_dialog;
-use mobile_client::backup::{self, Operation};
+use crate::{
+    host,
+    kit::{
+        controls::{ButtonVariant, button},
+        sheet::{confirmation_dialog, confirmation_surface},
+    },
+};
+use nsh_client::backup::{self, Operation};
 use nsh_core::picker::{FilePickRequest, PickedStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8,13 +14,19 @@ pub(super) enum Confirm {
     Cache,
     OfflineFiles,
     SearchHistory,
-    Block(mobile_client::blocks::Scope, std::num::NonZeroU64),
     Reset,
     ClearAllData,
     Wallpaper,
     Font,
     Upload,
     Restore,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResetChoice {
+    Backup,
+    Cancel,
+    Reset,
 }
 
 #[derive(Clone, Copy)]
@@ -24,6 +36,7 @@ pub(super) struct Panel {
     password: Stored<String>,
     has_password: Signal<bool>,
     candidate: Stored<Option<(Preferences, Preferences)>>,
+    reset_choice: Signal<ResetChoice>,
 }
 
 impl Panel {
@@ -34,6 +47,7 @@ impl Panel {
             password: stored(String::new()),
             has_password: signal(false),
             candidate: stored(None),
+            reset_choice: signal(ResetChoice::Cancel),
         }
     }
 
@@ -125,25 +139,78 @@ impl Editor {
 
     pub(super) fn ask(self, confirm: Confirm) {
         self.yes.set(false);
+        if confirm == Confirm::Reset && !self.shell.tv {
+            self.backup.reset_choice.set(ResetChoice::Cancel);
+        }
         self.open_overlay(Overlay::Confirm(confirm));
+    }
+
+    fn choose_reset(self, choice: ResetChoice) {
+        if self.busy.get_untracked()
+            || self.overlay.get_untracked() != Some(Overlay::Confirm(Confirm::Reset))
+        {
+            return;
+        }
+        self.confirm_action(choice == ResetChoice::Reset);
+        if choice == ResetChoice::Backup {
+            self.open_detail(Detail::Backup);
+        }
+    }
+
+    pub(super) fn reset_key(self, key: &str) {
+        use ResetChoice::*;
+        let selected = self.backup.reset_choice;
+        let current = selected.get_untracked();
+        match key {
+            "left" | "shiftTab" => selected.set(if current == Reset { Cancel } else { Backup }),
+            "right" | "tab" => selected.set(if current == Backup { Cancel } else { Reset }),
+            "back" => self.choose_reset(Cancel),
+            "ok" => self.choose_reset(current),
+            _ => {}
+        }
+    }
+
+    fn reset_dialog(
+        self,
+        title: &'static str,
+        message: &'static str,
+        action: &'static str,
+    ) -> View {
+        let ctx = self.shell.ui_ctx;
+        let press = move |choice| {
+            self.shell.note_touch_input();
+            self.choose_reset(choice);
+        };
+        let item = |label: &'static str, variant, choice| {
+            button(
+                ctx,
+                None,
+                label,
+                variant,
+                move || self.shell.keys.get() && self.backup.reset_choice.get() == choice,
+                || false,
+                move || !self.busy.get(),
+                move || press(choice),
+            )
+            .px(px(tokens::space::SM))
+            .h(move || px(ControlScale::for_distance(ctx.get().distance).button))
+        };
+        let actions = view()
+            .flex_row()
+            .gap(px(tokens::space::SM))
+            .child(
+                item("先导出备份", ButtonVariant::Ghost, ResetChoice::Backup)
+                    .test_id("settings-reset-backup"),
+            )
+            .child(item("取消", ButtonVariant::Outlined, ResetChoice::Cancel).flex_1())
+            .child(item(action, ButtonVariant::Destructive, ResetChoice::Reset).flex_1());
+        confirmation_surface(ctx, title, Some(message.into()), actions, move || {
+            press(ResetChoice::Cancel)
+        })
     }
 
     pub(super) fn confirm_dialog(self, confirm: Confirm) -> View {
         let (id, title, message, action) = match confirm {
-            Confirm::Block(scope, uid) => {
-                let group = blocks::kind(scope);
-                return confirmation_dialog(
-                    self.shell,
-                    format!("{}？", group.info(true).1),
-                    Some(format!("UID {uid}\n{}", group.description()).into()),
-                    "确认添加",
-                    true,
-                    self.yes,
-                    move || !self.busy.get(),
-                    move |yes| self.confirm_action(yes),
-                )
-                .test_id("settings-confirm-block");
-            }
             Confirm::SearchHistory => (
                 "settings-confirm-search",
                 "清空本机搜索记录？",
@@ -153,7 +220,7 @@ impl Editor {
             Confirm::Cache => (
                 "settings-confirm-cache",
                 "清理资源与页面缓存？",
-                if self.shell.offline {
+                if self.shell.caps.offline {
                     "保留离线下载、账号、观看记录和设置。"
                 } else {
                     "保留账号、观看记录和设置。"
@@ -181,7 +248,7 @@ impl Editor {
             Confirm::Reset => (
                 "settings-confirm-reset",
                 "恢复默认设置？",
-                if self.shell.offline {
+                if self.shell.caps.offline {
                     "将重置设置并移除应用内的字体和壁纸。保留账号、记录与同步偏好、收藏夹关联和离线下载。"
                 } else {
                     "将重置设置并恢复默认配置。保留账号、记录与同步偏好和收藏夹关联。"
@@ -211,6 +278,9 @@ impl Editor {
                 "恢复",
             ),
         };
+        if confirm == Confirm::Reset && !self.shell.tv {
+            return self.reset_dialog(title, message, action).test_id(id);
+        }
         confirmation_dialog(
             self.shell,
             title,
@@ -237,7 +307,6 @@ impl Editor {
             return;
         }
         match action {
-            Confirm::Block(scope, uid) => self.confirm_block(scope, uid),
             Confirm::Cache => self.clear_cache(),
             Confirm::OfflineFiles => self.clear_residual_offline(),
             Confirm::SearchHistory => self.clear_search_history(),
@@ -277,7 +346,7 @@ impl Editor {
     }
 
     fn clear_all_data(self) {
-        if self.shell.tv || self.busy.get_untracked() {
+        if !self.shell.caps.clear_app_data || self.busy.get_untracked() {
             return;
         }
         self.busy.set(true);
@@ -287,7 +356,7 @@ impl Editor {
         self.save.start(async move {
             let result = client.clear_all_data().await;
             let host = match &result {
-                Ok(()) => Some(host_call("giligili.clearAppData", Value::Null).await),
+                Ok(()) => Some(host::call(host::CLEAR_APP_DATA, Value::Null).await),
                 Err(_) => None,
             };
             self.busy.set(false);
@@ -302,10 +371,9 @@ impl Editor {
                         .enter(self.shell, self.category.get_untracked());
                     let notice = match host {
                         Some(Ok(Value::Bool(false))) => {
-                            mobile_client::maintenance::record_error(
-                                "系统凭据清理失败",
-                                "clearAppData returned false",
-                            );
+                            client
+                                .diagnostics()
+                                .record_error("系统凭据清理失败", "clearAppData returned false");
                             "已安排清除本地数据，系统凭据清理失败，请重启应用"
                         }
                         _ => "已清除全部数据，重启应用后生效",
@@ -375,12 +443,7 @@ impl Editor {
                 match text {
                     Err(e) => self.settings_error(e),
                     Ok(text) => {
-                        match host_call_with(
-                            "giligili.exportSettings",
-                            Value::String(text),
-                            HostCallOptions::default().timeout(std::time::Duration::ZERO),
-                        )
-                        .await
+                        match host::call_unbounded(host::EXPORT_SETTINGS, Value::String(text)).await
                         {
                             Ok(Value::Bool(true)) => self.message.set("已导出".into()),
                             Ok(Value::Bool(false)) => {}

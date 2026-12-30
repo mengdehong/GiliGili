@@ -1,4 +1,5 @@
 use super::*;
+use crate::icons::IconMotion;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonVariant {
@@ -11,6 +12,41 @@ pub enum ButtonVariant {
 }
 
 impl Control {
+    pub(crate) fn with_icon(
+        &self,
+        target: View,
+        source: &'static str,
+        scale: f32,
+        ink: impl Fn() -> Rgba + Clone + 'static,
+    ) -> View {
+        let motion = IconMotion::new();
+        motion
+            .attach_icon(
+                target,
+                source,
+                self.bind(|s| s.enabled() && s.style().layout != ControlLayout::Tv),
+            )
+            .child(dynamic(self.bind(move |s| {
+                motion.icon(source, s.style().scale.icon * scale, false, ink.clone())
+            })))
+    }
+
+    pub(crate) fn check_mark(
+        &self,
+        size: impl Fn(&dyn ControlState) -> f32 + Copy + 'static,
+    ) -> View {
+        view()
+            .flex_none()
+            .size(self.bind(move |s| px(size(s))))
+            .pointer_events(PointerEvents::None)
+            .opacity(self.bind(|s| if s.active() { 1_f32 } else { 0. }))
+            .transition_opacity()
+            .duration(tokens::motion::FEEDBACK_MS)
+            .child(dynamic(self.bind(move |s| {
+                icon(tokens::icons::DONE, size(s), || tokens::ACCENT.rgba())
+            })))
+    }
+
     fn action(&self, press: Listener<PressEvent>) -> View {
         view()
             .flex_none()
@@ -28,33 +64,58 @@ impl Control {
     }
 }
 
-const CHECK_PADDING: f32 = tokens::space::SM;
+const CHECK_PADDING: f32 = 6.;
 const CHECK_ICON: f32 = 12.;
 const CHECK_GAP: f32 = 3.;
 
-fn check_width(ctx: impl ControlContext, caption: &str) -> f32 {
-    let style = ctx.controls();
-    let size = style.typography.label * font_scale();
-    let text = measure_text(&format!("500 {size}px sans-serif"), caption).0;
-    let inset = if style.layout == ControlLayout::Desktop {
-        CHECK_ICON + CHECK_GAP + 12.
-    } else {
-        2. * CHECK_PADDING
-    };
-    (text + inset + 2. * focus_border_width(ctx))
-        .ceil()
-        .max(48.)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CheckStyle {
+    Button,
+    Chip,
+    Segment,
 }
 
-pub fn checks_fit<'a>(
-    ctx: impl ControlContext,
-    names: impl Iterator<Item = &'a str>,
-    available: f32,
-) -> bool {
-    names
-        .map(|name| check_width(ctx, name) + tokens::space::XS)
-        .sum::<f32>()
-        <= available
+impl CheckStyle {
+    fn padding(self) -> f32 {
+        match self {
+            Self::Button => CHECK_PADDING,
+            Self::Chip => tokens::space::MD,
+            Self::Segment => tokens::space::LG,
+        }
+    }
+
+    pub fn fits<'a>(
+        self,
+        ctx: impl ControlContext,
+        names: impl Iterator<Item = &'a str>,
+        available: f32,
+    ) -> bool {
+        let size = ctx.controls().typography.label * font_scale();
+        let font = format!("500 {size}px sans-serif");
+        let (mark, gap) = match self {
+            Self::Button => (CHECK_ICON + CHECK_GAP, tokens::space::XS),
+            Self::Chip => (0., tokens::space::XS),
+            Self::Segment => (0., 0.),
+        };
+        let inset = mark + 2. * (self.padding() + focus_border_width(ctx));
+        names
+            .map(|name| (measure_text(&font, name).0 + inset).ceil().max(48.) + gap)
+            .sum::<f32>()
+            <= available
+    }
+
+    pub fn render(
+        self,
+        ctx: Memo<impl ControlContext>,
+        caption: &'static str,
+        focused: impl Fn() -> bool + Copy + 'static,
+        checked: impl Fn() -> bool + Copy + 'static,
+        enabled: impl Fn() -> bool + Copy + 'static,
+        press: impl Fn() + 'static,
+    ) -> View {
+        let state = Control::new(ctx, move || enabled() && focused(), checked, enabled);
+        check_button_inner(&state, caption, state.press(press), self)
+    }
 }
 
 pub(crate) fn phone_hit_slop(ctx: impl ControlContext) -> EdgeInsets {
@@ -75,22 +136,23 @@ pub fn check_button(
     enabled: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> View {
-    let state = Control::new(ctx, move || enabled() && focused(), checked, enabled);
-    let desktop = ctx.get_untracked().controls().layout == ControlLayout::Desktop;
-    check_button_inner(&state, caption, desktop, state.press(press))
+    CheckStyle::Button.render(ctx, caption, focused, checked, enabled, press)
 }
 
 fn check_button_inner(
     state: &Control,
     caption: &'static str,
-    desktop: bool,
     press: Listener<PressEvent>,
+    style: CheckStyle,
 ) -> View {
-    let ink = state.bind(|s| {
-        if s.active() {
+    let marked = style == CheckStyle::Button;
+    let ink = state.bind(move |s| {
+        if !s.active() {
+            tokens::MUTED.rgba()
+        } else if marked {
             tokens::ACCENT.rgba()
         } else {
-            tokens::MUTED.rgba()
+            tokens::INK.rgba()
         }
     });
     let base = state
@@ -100,34 +162,48 @@ fn check_button_inner(
         .accessibility_state(state.bind(|s| switch_state(s.active(), s.ring(), s.enabled())))
         .min_w(px(48.))
         .h(px(30.))
-        .px(px(CHECK_PADDING))
+        .px(px(style.padding()))
         .hit_slop(state.bind(|s| touch_insets(s.style(), 30., Some(4.))))
-        .when(desktop, |button| {
-            let tint = ink.clone();
-            button.px(px(6.)).gap(px(CHECK_GAP)).child(
-                view()
-                    .size(px(CHECK_ICON))
-                    .child(when(state.bind(|s| s.active()), move || {
-                        icon(tokens::icons::DONE, CHECK_ICON, tint.clone())
-                    })),
-            )
-        })
         .child(
             text(caption)
                 .text_size(state.bind(|s| px(s.style().typography.label)))
                 .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(1)
                 .text_color(ink),
-        );
+        )
+        .when(marked, |v| {
+            v.gap(px(CHECK_GAP)).child(state.check_mark(|_| CHECK_ICON))
+        });
+    let radius = if style == CheckStyle::Segment {
+        tokens::radius::SEGMENT
+    } else {
+        tokens::radius::SM
+    };
     state
-        .chrome(base, tokens::radius::SM.into_reactive())
-        .bg(state.bind(|s| {
-            if s.active() {
-                tokens::active_fill_rgba()
+        .chrome(base, radius.into_reactive())
+        .border_color(state.bind(|s| {
+            if s.ring() {
+                tokens::FOCUS_RING.rgba()
+            } else if s.active() {
+                tokens::transparent()
             } else {
-                tokens::INK.rgba().opacity(0.05)
+                tokens::BORDER.rgba()
             }
         }))
+        .bg(state.bind(move |s| {
+            if !marked {
+                tokens::segment_fill(s.active(), false)
+            } else if s.active() {
+                tokens::active_fill_rgba()
+            } else if s.ring() {
+                tokens::FOCUS_SURFACE.rgba()
+            } else {
+                tokens::transparent()
+            }
+        }))
+        .when(!marked, |v| {
+            v.hover(|v| v.bg(state.bind(|s| tokens::segment_fill(s.active(), true))))
+        })
 }
 
 pub fn icon_button(
@@ -162,6 +238,94 @@ pub fn sized_icon_button(
     )
 }
 
+pub(crate) fn icon_plate_size(style: tokens::ControlStyle, outer: f32, icon_size: f32) -> f32 {
+    let target = if style.layout == ControlLayout::Tv {
+        icon_size + 14.
+    } else {
+        (icon_size + 12.).min(32.)
+    };
+    outer.min(target)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_icon_button_outer(
+    ctx: Memo<impl ControlContext>,
+    glyph: &'static str,
+    name: &'static str,
+    outer: impl Fn(tokens::ControlStyle) -> f32 + Copy + 'static,
+    icon_size: impl Fn(tokens::ControlStyle) -> f32 + Copy + 'static,
+    focused: impl Fn() -> bool + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    enabled: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> View {
+    let state = Control::new(ctx, move || enabled() && focused(), active, enabled);
+    let ink = state.bind(|s| {
+        (if s.ring() || s.active() {
+            tokens::ACCENT
+        } else {
+            tokens::INK
+        })
+        .rgba()
+    });
+    let motion = IconMotion::new();
+    let plate = view()
+        .pointer_events(PointerEvents::None)
+        .items_center()
+        .justify_center()
+        .size(state.bind(move |s| {
+            let style = s.style();
+            px(icon_plate_size(style, outer(style), icon_size(style)))
+        }))
+        .rounded(state.bind(|s| px(s.style().radii.small)))
+        .border(state.bind(|s| px(s.style().scale.focus_border)))
+        .border_color(state.bind(|s| {
+            if s.ring() {
+                tokens::FOCUS_RING.rgba()
+            } else {
+                tokens::transparent()
+            }
+        }))
+        .bg(state.bind(|s| crate::focus::focus_fill(s.style(), s.ring(), || s.active())))
+        .group_hover(|v| {
+            v.bg(state.bind(|s| {
+                if !s.enabled() {
+                    tokens::transparent()
+                } else if s.active() && s.style().layout != ControlLayout::Phone {
+                    tokens::SELECTION.rgba()
+                } else {
+                    tokens::HOVER.rgba()
+                }
+            }))
+        })
+        .group_active(|v| {
+            v.bg(state.bind(|s| {
+                if s.enabled() {
+                    tokens::PRESSED.rgba()
+                } else {
+                    tokens::transparent()
+                }
+            }))
+        })
+        .map(crate::focus::feedback)
+        .child(dynamic(state.bind(move |s| {
+            motion.icon(glyph, icon_size(s.style()), false, ink.clone())
+        })));
+    motion
+        .attach_icon(state.action(state.press(press)), glyph, move || {
+            enabled() && ctx.get().controls().layout != ControlLayout::Tv
+        })
+        .group()
+        .size(state.bind(move |s| px(outer(s.style()))))
+        .hit_slop(state.bind(move |s| {
+            let style = s.style();
+            touch_insets(style, outer(style), None)
+        }))
+        .label(name)
+        .tooltip(icon_hint(name))
+        .child(plate)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_icon_button(
     ctx: Memo<impl ControlContext>,
@@ -173,10 +337,17 @@ pub fn render_icon_button(
     enabled: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
 ) -> View {
-    let state = Control::new(ctx, move || enabled() && focused(), active, enabled);
-    let base = icon_button_inner(&state, glyph, name, size, state.press(press));
-    let radius = state.bind(|s| s.style().radii.medium).into_reactive();
-    state.chrome(base, radius)
+    render_icon_button_outer(
+        ctx,
+        glyph,
+        name,
+        move |style| size.unwrap_or(style.scale.button),
+        move |style| size.map_or(style.scale.icon, |value| value * 0.5),
+        focused,
+        active,
+        enabled,
+        press,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -210,15 +381,17 @@ fn icon_button_inner(
         })
         .rgba()
     });
-    state
-        .action(press)
+    let motion = IconMotion::new();
+    let run = state.bind(|s| s.enabled() && s.style().layout != ControlLayout::Tv);
+    motion
+        .attach_icon(state.action(press), glyph, run)
         .size(state.bind(move |s| px(side(s))))
         .hit_slop(state.bind(move |s| touch_insets(s.style(), side(s), None)))
         .label(name)
         .tooltip(icon_hint(name))
         .child(dynamic(state.bind(move |s| {
             let size = size.map_or_else(|| s.style().scale.icon, |value| value * 0.5);
-            icon(glyph, size, ink.clone())
+            motion.icon(glyph, size, false, ink.clone())
         })))
 }
 
@@ -290,10 +463,9 @@ fn button_inner(
         .gap(px(tokens::space::SM))
         .hit_slop(state.bind(|s| phone_hit_slop(s.style())))
         .label(caption.clone())
-        .children(glyph.map(|source| {
-            let ink = ink.clone();
-            dynamic(state.bind(move |s| icon(source, s.style().scale.icon * 0.82, ink.clone())))
-        }))
+        .when_some(glyph, |v, source| {
+            state.with_icon(v, source, 0.82, ink.clone())
+        })
         .child(
             text(caption)
                 .text_size(state.bind(|s| px(s.style().typography.label)))
@@ -327,7 +499,7 @@ fn button_inner(
         }))
         .bg(state.bind(move |s| {
             if primary {
-                tokens::ACCENT.rgba()
+                tokens::ACCENT_FILL.rgba()
             } else if s.active() {
                 tokens::active_fill_rgba()
             } else if s.ring() {
@@ -349,7 +521,16 @@ fn button_inner(
                 }
             }))
         })
-        .active(|s| s.opacity(0.76))
+        .active(|s| {
+            if primary {
+                s.bg(tokens::ACCENT_ACTIVE)
+            } else if variant == ButtonVariant::Destructive {
+                s.bg(tokens::status::DANGER_TINT)
+            } else {
+                s.bg(tokens::PRESSED)
+            }
+        })
+        .map(crate::focus::feedback)
 }
 
 pub fn pill_button(
@@ -393,12 +574,8 @@ pub fn action_pill(
 }
 
 pub fn icon_hint(name: impl IntoReactive<SharedString>) -> View {
-    view()
-        .bg(tokens::POPOVER)
+    crate::sheet::popover_surface(view())
         .px(px(tokens::space::SM))
         .py(px(tokens::space::XS))
-        .rounded(px(tokens::radius::SM))
-        .border_1()
-        .border_color(tokens::hairline)
         .child(text(name).text_size(px(13.)).text_color(tokens::INK))
 }

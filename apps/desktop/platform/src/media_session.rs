@@ -70,6 +70,12 @@ pub trait Source: Clone + Send + Sync + 'static {
     fn dispatch(&self, command: Command, matches_track: impl FnOnce(u64) -> bool);
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub fn start(source: impl Source, changes: Receiver<()>, window: &Window, cx: &App) -> Task<()> {
     platform::start(source, changes, window, cx)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn start(_source: impl Source, _changes: Receiver<()>, _window: &Window, _cx: &App) -> Task<()> {
+    Task::ready(())
 }

@@ -24,7 +24,7 @@ use http::HeaderValue;
 use ui_core::danmaku::{CloudRules, Matcher, RuleSync};
 
 use ui_core::{
-    preferences::danmaku::{BlockType, Numeric, Prefs, Rule},
+    preferences::danmaku::{BlockType, FontScale, Numeric, Prefs, Rule},
     snapshot::{Load, Read},
 };
 use ui_kit::ui::player::danmaku::{
@@ -110,24 +110,95 @@ enum SegmentRequest {
     Refresh,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FilterKey {
+    rules_revision: u64,
+    cloud_level: u16,
+    blocked_types: u8,
+    exact_revision: u64,
+}
+
+#[derive(Clone)]
+struct FilteredPage {
+    key: FilterKey,
+    rows_revision: u64,
+    allowed: Arc<Vec<u64>>,
+}
+
 #[derive(Default)]
 struct PageData {
     rows: Arc<Vec<Danmaku>>,
+    rows_revision: u64,
+    filtered: Option<FilteredPage>,
     closed: bool,
     fetch: Fetch,
 }
 
-struct Filter {
-    local: Matcher,
-    cloud: Option<Arc<CloudRules>>,
+impl PageData {
+    fn ready(rows: Vec<Danmaku>) -> Self {
+        Self {
+            rows: Arc::new(rows),
+            rows_revision: 1,
+            filtered: None,
+            closed: false,
+            fetch: Fetch::Ready,
+        }
+    }
+
+    fn set_rows(&mut self, rows: Vec<Danmaku>) {
+        self.rows = Arc::new(rows);
+        self.rows_revision = self.rows_revision.wrapping_add(1);
+        self.filtered = None;
+    }
+
+    fn mutate_rows(&mut self, edit: impl FnOnce(&mut Vec<Danmaku>)) {
+        edit(Arc::make_mut(&mut self.rows));
+        self.rows_revision = self.rows_revision.wrapping_add(1);
+        self.filtered = None;
+    }
 }
 
-impl Filter {
-    fn allows(&self, row: &Danmaku, state: &DanmakuState) -> bool {
-        let cloud_level = state.numeric(Numeric::Cloud, state.prefs.cloud_level);
+fn has_list_content(total: Option<u64>, pages: Option<&BTreeMap<u64, PageData>>) -> bool {
+    total != Some(0) || pages.is_some_and(|pages| pages.values().any(|page| !page.rows.is_empty()))
+}
+
+struct Filter {
+    local: Arc<Matcher>,
+    cloud: Option<Arc<CloudRules>>,
+    revision: u64,
+}
+
+struct FilterSnapshot {
+    key: FilterKey,
+    local: Arc<Matcher>,
+    cloud: Option<Arc<CloudRules>>,
+    exact: Arc<HashSet<String>>,
+}
+
+fn block_type_bit(kind: BlockType) -> u8 {
+    match kind {
+        BlockType::Scroll => 1 << 0,
+        BlockType::Top => 1 << 1,
+        BlockType::Bottom => 1 << 2,
+        BlockType::Colored => 1 << 3,
+        BlockType::Advanced => 1 << 4,
+    }
+}
+
+const ALL_BLOCK_TYPES: [BlockType; 5] = [
+    BlockType::Scroll,
+    BlockType::Top,
+    BlockType::Bottom,
+    BlockType::Colored,
+    BlockType::Advanced,
+];
+
+impl FilterSnapshot {
+    fn allows(&self, row: &Danmaku) -> bool {
         let content = row.display_text();
-        if !danmaku_core::allows_style(row, cloud_level, |kind| state.blocks_type(kind))
-            || state.quick().is_some_and(|quick| quick.exact.contains(content))
+        if !danmaku_core::allows_style(row, self.key.cloud_level, |kind| {
+            self.key.blocked_types & block_type_bit(kind) != 0
+        }) || (!self.exact.is_empty() && self.exact.contains(content))
         {
             return false;
         }
@@ -135,6 +206,101 @@ impl Filter {
             .local
             .blocks_with_cloud(self.cloud.as_deref(), content, row.user_hash)
     }
+}
+
+struct SegmentInput {
+    page: u64,
+    rows_revision: u64,
+    rows: Arc<Vec<Danmaku>>,
+    cached: Option<Arc<Vec<u64>>>,
+}
+
+struct RebuildInput {
+    revision: u64,
+    segments: Vec<SegmentInput>,
+    filter: FilterSnapshot,
+    uid: Option<UserHash>,
+    merge: bool,
+}
+
+struct RebuildOutput {
+    cues: Arc<Vec<Cue>>,
+    computed: Vec<(u64, FilteredPage)>,
+}
+
+fn build_allowed_bits(rows: &[Danmaku], filter: &FilterSnapshot) -> Arc<Vec<u64>> {
+    let mut bits = vec![0u64; rows.len().div_ceil(64)];
+    for (index, row) in rows.iter().enumerate() {
+        if filter.allows(row) {
+            bits[index >> 6] |= 1u64 << (index & 63);
+        }
+    }
+    Arc::new(bits)
+}
+
+fn bit_is_set(bits: &[u64], index: usize) -> bool {
+    bits.get(index >> 6).is_some_and(|word| (word >> (index & 63)) & 1 != 0)
+}
+
+fn compute_cues(
+    segments: Vec<SegmentInput>,
+    filter: FilterSnapshot,
+    uid: Option<UserHash>,
+    merge: bool,
+) -> RebuildOutput {
+    let mut computed = Vec::new();
+    let mut resolved = Vec::with_capacity(segments.len());
+    for segment in segments {
+        let bits = match segment.cached {
+            Some(bits) => bits,
+            None => {
+                let bits = build_allowed_bits(&segment.rows, &filter);
+                computed.push((
+                    segment.page,
+                    FilteredPage {
+                        key: filter.key,
+                        rows_revision: segment.rows_revision,
+                        allowed: bits.clone(),
+                    },
+                ));
+                bits
+            }
+        };
+        resolved.push((segment.rows, bits));
+    }
+    let spans: Vec<(std::ops::Range<usize>, &Arc<Vec<u64>>)> = resolved
+        .iter()
+        .map(|(rows, bits)| {
+            let range = rows.as_ptr_range();
+            (range.start.addr()..range.end.addr(), bits)
+        })
+        .collect();
+    let rows = resolved.iter().flat_map(|(rows, _)| rows.iter());
+    let cues = danmaku_core::group_rows(
+        rows,
+        uid,
+        merge,
+        |row| {
+            let addr = std::ptr::from_ref(row).addr();
+            spans.iter().any(|(range, bits)| {
+                range.contains(&addr)
+                    && bit_is_set(bits, (addr - range.start) / std::mem::size_of::<Danmaku>())
+            })
+        },
+        |row, own| Cue {
+            occurrences: smallvec::smallvec![Occurrence { id: row.id, delay: Duration::ZERO }],
+            position: row.position.as_secs_f64(),
+            mode: row.mode,
+            font_size: row.font_size,
+            color: row.color,
+            colorful: row.colorful,
+            parts: row.parts().collect(),
+            advanced: row.advanced.clone(),
+            own,
+        },
+        |cue, id, delay| cue.occurrences.push(Occurrence { id, delay }),
+    );
+    RebuildOutput { cues: Arc::new(cues), computed }
 }
 
 #[derive(Clone, Default)]
@@ -184,7 +350,8 @@ impl DefaultChanges {
 struct QuickSettings {
     video: Video,
     defaults: DefaultChanges,
-    exact: HashSet<String>,
+    exact: Arc<HashSet<String>>,
+    exact_revision: u64,
 }
 
 impl QuickSettings {
@@ -192,8 +359,18 @@ impl QuickSettings {
         Self {
             video,
             defaults: DefaultChanges::default(),
-            exact: HashSet::new(),
+            exact: Arc::default(),
+            exact_revision: 0,
         }
+    }
+
+    fn insert_exact(&mut self, content: String) -> bool {
+        if self.exact.contains(&content) {
+            return false;
+        }
+        Arc::make_mut(&mut self.exact).insert(content);
+        self.exact_revision = self.exact_revision.wrapping_add(1).max(1);
+        true
     }
 }
 
@@ -277,6 +454,9 @@ pub(super) struct DanmakuState {
     composer: Option<Composer>,
     timeline_page: Option<u64>,
     cues: Arc<Vec<Cue>>,
+    rebuild_revision: u64,
+    rebuild_task: Option<Task<()>>,
+    pending_clear_overlay: bool,
     overlay: Entity<Overlay>,
     write: Option<Task<()>>,
     send_confirmation: Option<Task<()>>,
@@ -304,8 +484,9 @@ impl DanmakuState {
         let cloud = cx.try_global::<RuleSync>().and_then(|sync| sync.rules.clone());
         Self {
             filter: Filter {
-                local: Matcher::local(&prefs.rules, cloud.as_deref()),
+                local: Arc::new(Matcher::local(&prefs.rules, cloud.as_deref())),
                 cloud,
+                revision: 1,
             },
             prefs,
             quick: None,
@@ -316,6 +497,9 @@ impl DanmakuState {
             composer: None,
             timeline_page: None,
             cues: Arc::default(),
+            rebuild_revision: 0,
+            rebuild_task: None,
+            pending_clear_overlay: false,
             overlay: cx.new(|_| Overlay::default()),
             write: None,
             send_confirmation: None,
@@ -330,13 +514,18 @@ impl DanmakuState {
     pub(super) fn release_overlay(&mut self, cx: &mut Context<DetailView>) {
         self.clear_mask();
         self.timeline_page = None;
+        self.rebuild_revision = self.rebuild_revision.wrapping_add(1);
+        self.rebuild_task = None;
+        self.pending_clear_overlay = false;
         self.cues = Arc::default();
         self.overlay = cx.new(|_| Overlay::default());
     }
 
     pub(super) fn reset(&mut self, cx: &mut Context<DetailView>) {
         let quick = self.quick.take();
+        let next_revision = self.rebuild_revision.wrapping_add(1);
         *self = Self::new(std::mem::take(&mut self.prefs), cx);
+        self.rebuild_revision = next_revision;
         self.quick = quick;
     }
 
@@ -352,6 +541,14 @@ impl DanmakuState {
         match &self.source {
             DanmakuSource::Unbound => None,
             DanmakuSource::Online(online) => Some(&online.pages),
+            DanmakuSource::Cached { pages, .. } => Some(pages),
+        }
+    }
+
+    fn pages_mut(&mut self) -> Option<&mut BTreeMap<u64, PageData>> {
+        match &mut self.source {
+            DanmakuSource::Unbound => None,
+            DanmakuSource::Online(online) => Some(&mut online.pages),
             DanmakuSource::Cached { pages, .. } => Some(pages),
         }
     }
@@ -422,7 +619,7 @@ impl DanmakuState {
         self.account()?.as_ref().ok().and_then(Account::uid)
     }
 
-    fn refresh_account(&mut self, api: &app_core::Application) -> bool {
+    fn refresh_account(&mut self, api: &app_core::Application, cx: &mut Context<DetailView>) -> bool {
         let DanmakuSource::Online(online) = &mut self.source else {
             return false;
         };
@@ -436,18 +633,19 @@ impl DanmakuState {
         if let Some(composer) = &mut self.composer {
             composer.clear_vip_color();
         }
-        self.rebuild_cues();
+        self.rebuild_cues(cx);
         true
     }
 
-    fn set_prefs(&mut self, prefs: Prefs, error: Option<String>) {
+    fn set_prefs(&mut self, prefs: Prefs, error: Option<String>, cx: &mut Context<DetailView>) {
         let rules_changed = self.prefs.rules != prefs.rules;
         let rebuild = rules_changed
             || self.prefs.merge != prefs.merge
             || self.prefs.cloud_level != prefs.cloud_level
             || self.prefs.blocked != prefs.blocked;
         if rules_changed {
-            self.filter.local = Matcher::local(&prefs.rules, self.filter.cloud.as_deref());
+            self.filter.local = Arc::new(Matcher::local(&prefs.rules, self.filter.cloud.as_deref()));
+            self.filter.revision = self.filter.revision.wrapping_add(1);
         }
         self.prefs = prefs;
         self.prefs_error = error;
@@ -458,7 +656,7 @@ impl DanmakuState {
             self.clear_mask();
         }
         if rebuild {
-            self.rebuild_cues();
+            self.rebuild_cues_and_clear_overlay(cx);
         }
     }
 
@@ -470,46 +668,135 @@ impl DanmakuState {
                 .is_some_and(|page| page.closed)
     }
 
-    fn rebuild_cues(&mut self) {
-        let Some(page) = self.timeline_page else {
-            return;
-        };
-        let Some(pages) = self.pages() else {
-            return;
-        };
-        let uid = self.uid().map(UserHash::from_uid);
-        let rows = pages
-            .range(page.saturating_sub(1)..=page + 1)
-            .flat_map(|(_, page)| page.rows.iter());
-        let cues = danmaku_core::group_rows(
-            rows,
-            uid,
-            self.merge(),
-            |row| self.filter.allows(row, self),
-            |row, own| Cue {
-                occurrences: smallvec::smallvec![Occurrence { id: row.id, delay: Duration::ZERO }],
-                position: row.position.as_secs_f64(),
-                mode: row.mode,
-                font_size: row.font_size,
-                color: row.color,
-                colorful: row.colorful,
-                parts: row.parts().collect(),
-                advanced: row.advanced.clone(),
-                own,
+    fn filter_snapshot(&self) -> FilterSnapshot {
+        let mut blocked_types = 0u8;
+        for kind in ALL_BLOCK_TYPES {
+            if self.blocks_type(kind) {
+                blocked_types |= block_type_bit(kind);
+            }
+        }
+        let (exact, exact_revision) = self
+            .quick()
+            .filter(|quick| !quick.exact.is_empty())
+            .map_or_else(|| (Arc::default(), 0), |quick| (quick.exact.clone(), quick.exact_revision));
+        FilterSnapshot {
+            key: FilterKey {
+                rules_revision: self.filter.revision,
+                cloud_level: self.numeric(Numeric::Cloud, self.prefs.cloud_level),
+                blocked_types,
+                exact_revision,
             },
-            |cue, id, delay| cue.occurrences.push(Occurrence { id, delay }),
-        );
-        self.cues = Arc::new(cues);
+            local: self.filter.local.clone(),
+            cloud: self.filter.cloud.clone(),
+            exact,
+        }
+    }
+
+    fn prepare_rebuild(&mut self) -> Option<RebuildInput> {
+        self.rebuild_revision = self.rebuild_revision.wrapping_add(1);
+        self.rebuild_task = None;
+        let page = self.timeline_page?;
+        let filter = self.filter_snapshot();
+        let uid = self.uid().map(UserHash::from_uid);
+        let merge = self.merge();
+        let pages = self.pages()?;
+        let mut segments = Vec::with_capacity(3);
+        let mut any_rows = false;
+        for (&index, data) in pages.range(page.saturating_sub(1)..=page + 1) {
+            if data.rows.is_empty() {
+                continue;
+            }
+            any_rows = true;
+            let cached = data
+                .filtered
+                .as_ref()
+                .filter(|cached| cached.key == filter.key && cached.rows_revision == data.rows_revision)
+                .map(|cached| cached.allowed.clone());
+            segments.push(SegmentInput {
+                page: index,
+                rows_revision: data.rows_revision,
+                rows: data.rows.clone(),
+                cached,
+            });
+        }
+        if !any_rows {
+            self.cues = Arc::default();
+            return None;
+        }
+        Some(RebuildInput {
+            revision: self.rebuild_revision,
+            segments,
+            filter,
+            uid,
+            merge,
+        })
+    }
+
+    fn apply_rebuild(&mut self, output: RebuildOutput) {
+        if let Some(pages) = self.pages_mut() {
+            for (page_index, filtered) in output.computed {
+                if let Some(page) = pages.get_mut(&page_index)
+                    && page.rows_revision == filtered.rows_revision
+                {
+                    page.filtered = Some(filtered);
+                }
+            }
+        }
+        self.cues = output.cues;
+    }
+
+    fn schedule_rebuild_in<V: 'static>(
+        &mut self,
+        clear_overlay: bool,
+        cx: &mut Context<V>,
+        access: fn(&mut V) -> &mut Self,
+    ) {
+        self.pending_clear_overlay |= clear_overlay;
+        let Some(RebuildInput { revision, segments, filter, uid, merge }) = self.prepare_rebuild()
+        else {
+            if std::mem::take(&mut self.pending_clear_overlay) {
+                self.clear_overlay(cx);
+            }
+            return;
+        };
+        self.rebuild_task = Some(cx.spawn(async move |view, cx| {
+            let output = cx
+                .background_executor()
+                .spawn(async move { compute_cues(segments, filter, uid, merge) })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                let state = access(view);
+                if state.rebuild_revision != revision {
+                    return;
+                }
+                state.rebuild_task = None;
+                state.apply_rebuild(output);
+                if std::mem::take(&mut state.pending_clear_overlay) {
+                    state.clear_overlay(cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn rebuild_cues(&mut self, cx: &mut Context<DetailView>) {
+        self.schedule_rebuild_in(false, cx, |view| &mut view.danmaku);
+    }
+
+    fn rebuild_cues_and_clear_overlay(&mut self, cx: &mut Context<DetailView>) {
+        self.schedule_rebuild_in(true, cx, |view| &mut view.danmaku);
     }
 
     fn style(&self, fullscreen: bool) -> Style {
         let prefs = &self.prefs;
+        let (kind, base) = if fullscreen {
+            (Numeric::FullscreenSize, FontScale::FULLSCREEN_PX)
+        } else {
+            (Numeric::WindowSize, FontScale::WINDOW_PX)
+        };
+        let scale = self.numeric(kind, kind.setting().value(prefs));
         Style {
-            font_size: f32::from(if fullscreen {
-                self.numeric(Numeric::FullscreenSize, prefs.fullscreen_font_size)
-            } else {
-                self.numeric(Numeric::WindowSize, prefs.font_size)
-            }),
+            font_size: f32::from(base) * f32::from(scale) / 100.,
             font_weight: prefs.font_weight,
             outline: f32::from(prefs.outline) / 10.,
             line_height: f32::from(prefs.line_height) / 10.,
@@ -543,10 +830,11 @@ impl DetailView {
             (Some(old), Some(new)) if old.data.rules == new.data.rules => return,
             _ => {}
         }
-        self.danmaku.filter.local = Matcher::local(&self.danmaku.prefs.rules, rules.as_deref());
+        self.danmaku.filter.local =
+            Arc::new(Matcher::local(&self.danmaku.prefs.rules, rules.as_deref()));
         self.danmaku.filter.cloud = rules.clone();
-        self.danmaku.rebuild_cues();
-        self.danmaku.clear_overlay(cx);
+        self.danmaku.filter.revision = self.danmaku.filter.revision.wrapping_add(1);
+        self.danmaku.rebuild_cues_and_clear_overlay(cx);
         cx.notify();
     }
 
@@ -564,7 +852,7 @@ impl DetailView {
     ) {
         let previous_enabled = self.danmaku.prefs.enabled;
         let previous_avoid_subjects = self.danmaku.avoid_subjects();
-        self.danmaku.set_prefs(prefs, error);
+        self.danmaku.set_prefs(prefs, error, cx);
         if previous_enabled && !self.danmaku.prefs.enabled {
             self.danmaku.clear_overlay(cx);
         }
@@ -594,6 +882,19 @@ impl DetailView {
 
     pub(super) fn toggle_danmaku(&mut self, cx: &mut Context<Self>) {
         cx.emit(DanmakuPreferences::Toggle);
+    }
+
+    pub(super) fn online_danmaku_list_available(&self) -> bool {
+        let Load::Ready(video) = &self.detail else {
+            return false;
+        };
+        !self.media.audio_only
+            && self.playback_kind().supports_online_danmaku()
+            && video.start.is_ok()
+            && has_list_content(
+                video.detail.stats.as_ref().and_then(|stats| stats.danmaku),
+                self.danmaku.pages(),
+            )
     }
 
     fn bind_danmaku(&mut self, cx: &mut Context<Self>) -> Option<Video> {
@@ -672,7 +973,11 @@ impl DetailView {
                     if self.sidebar_tab == Some(super::episodes::SidebarTab::Danmaku)
                         && self.danmaku.list.is_none() =>
                 {
-                    self.open_danmaku_list(segment_index(position), cx);
+                    if self.online_danmaku_list_available() {
+                        self.open_danmaku_list(segment_index(position), cx);
+                    } else {
+                        self.sidebar_tab = None;
+                    }
                 }
                 DanmakuSource::Unbound
                 | DanmakuSource::Online(_)
@@ -720,19 +1025,10 @@ impl DetailView {
                     *count = pages.values().map(Vec::len).sum();
                     *target_pages = pages
                         .into_iter()
-                        .map(|(index, rows)| {
-                            (
-                                index,
-                                PageData {
-                                    rows: Arc::new(rows),
-                                    closed: false,
-                                    fetch: Fetch::Ready,
-                                },
-                            )
-                        })
+                        .map(|(index, rows)| (index, PageData::ready(rows)))
                         .collect();
                     *load = CachedLoad::Ready;
-                    view.danmaku.rebuild_cues();
+                    view.danmaku.rebuild_cues(cx);
                     cx.notify();
                 }
             });
@@ -776,7 +1072,7 @@ impl DetailView {
     fn danmaku_at(&mut self, position: Duration, duration: Option<Duration>, cx: &mut Context<Self>) {
         let index = segment_index(position);
         if self.danmaku.timeline_page.replace(index) != Some(index) {
-            self.danmaku.rebuild_cues();
+            self.danmaku.rebuild_cues(cx);
         }
         if !self.playback_kind().supports_online_danmaku() {
             return;
@@ -848,7 +1144,7 @@ impl DetailView {
                                 rows.extend(sent.filter(|row| seen.insert(row.id)).cloned());
                             }
                             rows.sort_by_key(|row| row.position);
-                            page.rows = Arc::new(rows);
+                            page.set_rows(rows);
                             page.closed = segment.closed;
                             Fetch::Ready
                         }
@@ -861,8 +1157,11 @@ impl DetailView {
                     view.fetch_danmaku_segment(index, SegmentRequest::Load, cx);
                     return;
                 }
+                if request == SegmentRequest::Refresh {
+                    view.dismiss_empty_danmaku_list();
+                }
                 if view.danmaku.timeline_page.is_some_and(|page| page.abs_diff(index) <= 1) {
-                    view.danmaku.rebuild_cues();
+                    view.danmaku.rebuild_cues(cx);
                 }
                 cx.notify();
             });
@@ -992,35 +1291,200 @@ impl DetailView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use app_core::danmaku::Mode;
 
     #[test]
     fn saving_quick_settings_only_updates_edited_defaults_and_clears_the_draft() {
         let mut prefs = Prefs {
-            fullscreen_font_size: 30,
+            font_scale: FontScale { window_scale: 100, fullscreen_scale: 115 },
             blocked: [BlockType::Top, BlockType::Advanced].into(),
             rules: vec![Rule::Keyword("剧透".into())],
             ..Prefs::default()
         };
         let mut changes = DefaultChanges {
-            numeric: [(Numeric::Opacity, 75), (Numeric::WindowSize, prefs.font_size)].into(),
+            numeric: [
+                (Numeric::Opacity, 75),
+                (Numeric::WindowSize, prefs.font_scale.window_scale),
+            ]
+            .into(),
             blocked: [(BlockType::Top, false), (BlockType::Bottom, true)].into(),
             merge: Some(true),
             avoid_subjects: Some(false),
         };
 
         changes.retain_differences(&prefs);
-        prefs.font_size = 24;
+        prefs.font_scale.window_scale = 114;
         prefs.avoid_subjects = true;
         DanmakuPreferences::SaveDefaults(changes.clone()).apply(&mut prefs);
 
         assert_eq!(prefs.opacity, 75);
-        assert_eq!(prefs.font_size, 24);
-        assert_eq!(prefs.fullscreen_font_size, 30);
+        assert_eq!(prefs.font_scale.window_scale, 114);
+        assert_eq!(prefs.font_scale.fullscreen_scale, 115);
         assert_eq!(prefs.blocked, [BlockType::Bottom, BlockType::Advanced].into());
         assert_eq!(prefs.rules, vec![Rule::Keyword("剧透".into())]);
         assert!(prefs.merge);
         assert!(prefs.avoid_subjects);
         changes.retain_differences(&prefs);
         assert!(changes.is_empty());
+    }
+
+    fn row(id: u64, secs: u64, text: &str) -> Danmaku {
+        Danmaku {
+            id: NonZeroU64::new(id).unwrap(),
+            position: Duration::from_secs(secs),
+            mode: Mode::Scroll,
+            font_size: None,
+            color: 0xffffff,
+            colorful: false,
+            likes: 0,
+            user_hash: None,
+            text: text.into(),
+            advanced: None,
+            picture: None,
+            weight: 5,
+        }
+    }
+
+    #[test]
+    fn danmaku_list_hides_only_for_a_confirmed_empty_video() {
+        assert!(!has_list_content(Some(0), None));
+        let mut pages = BTreeMap::from([(25, PageData::ready(vec![]))]);
+        assert!(!has_list_content(Some(0), Some(&pages)));
+        assert!(has_list_content(None, Some(&pages)));
+        assert!(has_list_content(Some(1), Some(&pages)));
+
+        pages.insert(1, PageData::ready(vec![row(1, 10, "第一条")]));
+        assert!(has_list_content(Some(0), Some(&pages)));
+        pages.get_mut(&1).unwrap().set_rows(vec![]);
+        assert!(!has_list_content(Some(0), Some(&pages)));
+    }
+
+    #[test]
+    fn async_rebuild_caches_segments_invalidates_on_changes_and_drops_stale_revisions() {
+        use gpui_kit::{AppContext, TestAppContext, TestDispatcher};
+
+        struct Harness(DanmakuState);
+
+        let app = TestAppContext::build(TestDispatcher::new(0), None);
+        let entity = app.update(|cx| {
+            let prefs = Prefs {
+                rules: vec![Rule::Keyword("blocked".into())],
+                ..Prefs::default()
+            };
+            let mut pages = BTreeMap::new();
+            pages.insert(1, PageData::ready(vec![row(1, 10, "blocked"), row(2, 20, "keep1")]));
+            pages.insert(
+                2,
+                PageData::ready(vec![row(1, 370, "duplicate_of_blocked"), row(3, 380, "keep2")]),
+            );
+            pages.insert(3, PageData::ready(vec![row(4, 730, "keep3")]));
+            let overlay = cx.new(|_| Overlay::default());
+            cx.new(|_| {
+                Harness(DanmakuState {
+                    filter: Filter {
+                        local: Arc::new(Matcher::local(&prefs.rules, None)),
+                        cloud: None,
+                        revision: 1,
+                    },
+                    prefs,
+                    quick: None,
+                    defaults_feedback: None,
+                    prefs_error: None,
+                    source: DanmakuSource::Cached {
+                        video: Video {
+                            bvid: Bvid::parse("BV1xx411c7mD").unwrap(),
+                            aid: None,
+                            cid: NonZeroU64::MIN,
+                        },
+                        pages,
+                        count: 5,
+                        load: CachedLoad::Ready,
+                    },
+                    list: None,
+                    composer: None,
+                    timeline_page: Some(2),
+                    cues: Arc::default(),
+                    rebuild_revision: 0,
+                    rebuild_task: None,
+                    pending_clear_overlay: false,
+                    overlay,
+                    write: None,
+                    send_confirmation: None,
+                    notice: None,
+                })
+            })
+        });
+
+        app.update(|cx| {
+            entity.update(cx, |h, cx| h.0.schedule_rebuild_in(false, cx, |h| &mut h.0));
+            assert!(entity.read(cx).0.cues.is_empty());
+        });
+        app.run_until_parked();
+        app.update(|cx| {
+            let state = &entity.read(cx).0;
+            let ids: Vec<_> = state.cues.iter().map(|c| c.occurrences[0].id.get()).collect();
+            assert_eq!(ids, [2, 3, 4]);
+            let pages = state.pages().unwrap();
+            assert!(pages.values().all(|page| page.filtered.is_some()));
+        });
+
+        let cached_ptrs = app.update(|cx| {
+            entity
+                .read(cx)
+                .0
+                .pages()
+                .unwrap()
+                .iter()
+                .map(|(&k, p)| (k, Arc::as_ptr(&p.filtered.as_ref().unwrap().allowed)))
+                .collect::<BTreeMap<_, _>>()
+        });
+
+        app.update(|cx| {
+            entity.update(cx, |h, cx| {
+                h.0.schedule_rebuild_in(false, cx, |h| &mut h.0);
+                h.0.prefs.rules.push(Rule::Keyword("keep2".into()));
+                h.0.filter.local = Arc::new(Matcher::local(&h.0.prefs.rules, None));
+                h.0.filter.revision += 1;
+                h.0.schedule_rebuild_in(false, cx, |h| &mut h.0);
+            });
+        });
+        app.run_until_parked();
+        app.update(|cx| {
+            let state = &entity.read(cx).0;
+            let ids: Vec<_> = state.cues.iter().map(|c| c.occurrences[0].id.get()).collect();
+            assert_eq!(ids, [2, 4]);
+            for (&k, old_ptr) in &cached_ptrs {
+                let new_ptr =
+                    Arc::as_ptr(&state.pages().unwrap()[&k].filtered.as_ref().unwrap().allowed);
+                assert_ne!(new_ptr, *old_ptr);
+            }
+        });
+
+        let ptr_page1 = app.update(|cx| {
+            Arc::as_ptr(
+                &entity.read(cx).0.pages().unwrap()[&1]
+                    .filtered
+                    .as_ref()
+                    .unwrap()
+                    .allowed,
+            )
+        });
+        app.update(|cx| {
+            entity.update(cx, |h, cx| {
+                h.0.pages_mut().unwrap().get_mut(&2).unwrap().mutate_rows(|rows| {
+                    rows.push(row(5, 390, "added"));
+                });
+                h.0.schedule_rebuild_in(false, cx, |h| &mut h.0);
+            });
+        });
+        app.run_until_parked();
+        app.update(|cx| {
+            let state = &entity.read(cx).0;
+            let ids: Vec<_> = state.cues.iter().map(|c| c.occurrences[0].id.get()).collect();
+            assert_eq!(ids, [2, 5, 4]);
+            let next_ptr_page1 =
+                Arc::as_ptr(&state.pages().unwrap()[&1].filtered.as_ref().unwrap().allowed);
+            assert_eq!(next_ptr_page1, ptr_page1);
+        });
     }
 }

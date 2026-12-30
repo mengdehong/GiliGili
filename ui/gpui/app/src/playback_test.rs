@@ -54,6 +54,7 @@ async fn measure(
             if let Some(root) = std::env::var_os("GILIGILI_PLAYBACK_OUTPUT") {
                 return check_picture(PathBuf::from(root), cx).await;
             }
+            let detail = check_update_restart(&main, &detail, cx).await?;
             check_stage_input(&detail, cx).await?;
             check_audio_shortcuts(&main, &detail, cx).await?;
             check_episode_shortcuts(&main, cx).await?;
@@ -240,6 +241,58 @@ async fn check_controls(detail: &Detail, cx: &mut AsyncWindowContext) -> gpui_ki
         start = Instant::now();
         key(PLAYBACK_SPACE, cx)?;
     }
+}
+
+async fn check_update_restart(
+    main: &WeakEntity<MainView>,
+    detail: &Detail,
+    cx: &mut AsyncWindowContext,
+) -> gpui_kit::Result<Detail> {
+    use app_core::{
+        accounts::{Identity, Purpose},
+        feed::Source,
+    };
+    use crate::{Page, SettingsSection, navigation::Session};
+
+    key(PLAYBACK_SPACE, cx)?;
+    wait_for_audio(detail, cx, "更新前暂停", |s| s.phase == Phase::Paused).await?;
+    let position = detail
+        .read_with(cx, |view, _| view.sample_status()?.confirmed_position)?
+        .ok_or_else(|| io::Error::other("更新前没有播放位置"))?;
+    let (save, api, settings) = main.update_in(cx, |main, window, cx| {
+        main.open_page(Page::Settings(SettingsSection::General), window, cx);
+        let save = main.save_session_on_quit(Some(env!("CARGO_PKG_VERSION")), cx);
+        (save, crate::application(cx), main.settings.clone())
+    })?;
+    save.ok_or_else(|| io::Error::other("从设置页更新时丢失播放状态"))?
+        .await;
+    let session = cx
+        .background_executor()
+        .spawn(async move {
+            let accounts = [Identity::Guest; Purpose::ALL.len()];
+            Session::read(api.snapshots(), &settings, accounts, Source::Web, true)
+        })
+        .await
+        .ok_or_else(|| io::Error::other("更新后未读取播放会话"))?;
+    main.update_in(cx, |main, window, cx| {
+        main.leave_current(window, cx);
+        main.resume(session, window, cx);
+        main.show_current_on_entry(true, window, cx);
+    })?;
+    let restored = current(main, cx)?;
+    wait_for_audio(&restored, cx, "更新后恢复暂停位置", |s| {
+        s.phase == Phase::Paused
+            && s.confirmed_position
+                .is_some_and(|at| at.abs_diff(position) < Duration::from_millis(150))
+    })
+    .await?;
+    key(PLAYBACK_SPACE, cx)?;
+    wait_for_audio(&restored, cx, "更新后继续播放", |s| {
+        s.phase == Phase::Playing && s.confirmed_position.is_some_and(|at| at > position)
+    })
+    .await?;
+    println!("已验证从设置页更新后保留暂停位置 {position:?} 并继续播放");
+    Ok(restored)
 }
 
 async fn check_stage_input(detail: &Detail, cx: &mut AsyncWindowContext) -> gpui_kit::Result<()> {
@@ -772,17 +825,35 @@ async fn check_playlist_fling(
         );
     })?;
     let detail = current(main, cx)?;
-    draw_frame(cx).await?;
-    let scroll = detail.update_in(cx, |view, _, _| view.sampled_episodes())?;
+    let layout_deadline = Instant::now() + Duration::from_secs(1);
+    let scroll = loop {
+        draw_frame(cx).await?;
+        let scroll = detail.update_in(cx, |view, _, _| view.sampled_episodes())?;
+        if (scroll.bounds().size.height > px(0.) && scroll.max_offset().y > px(0.))
+            || Instant::now() >= layout_deadline
+        {
+            break scroll;
+        }
+    };
     let selected = detail.read_with(cx, |view, _| view.sampled_video().cloned())?;
     let center = scroll.bounds().center();
     let send = |phase, dy, cx: &mut AsyncWindowContext| {
         send_touch(20, phase, center + point(px(0.), px(dy)), cx)
     };
     let start = scroll.offset().y;
-    send(Started, 30., cx)?;
-    send(Moved, -30., cx)?;
-    send(Ended, -30., cx)?;
+    cx.update(|window, cx| {
+        for (phase, dy) in [(Started, 30.), (Moved, -30.), (Ended, -30.)] {
+            window.dispatch_event(
+                gpui::PlatformInput::Touch(gpui::TouchEvent {
+                    id: gpui::TouchId(20),
+                    phase,
+                    position: center + point(px(0.), px(dy)),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        }
+    })?;
     let released = scroll.offset().y;
     let deadline = Instant::now() + Duration::from_secs(1);
     while scroll.offset().y == released && Instant::now() < deadline {

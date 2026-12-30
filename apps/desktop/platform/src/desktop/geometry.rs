@@ -1,13 +1,18 @@
+#[cfg(not(target_arch = "wasm32"))]
+use std::fs;
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
 #[cfg(target_os = "linux")]
 use gpui_kit::size;
 use gpui_kit::{App, Bounds, DisplayId, Pixels, Size, Window, WindowBounds, point, px};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+#[cfg(not(target_arch = "wasm32"))]
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
+#[cfg(not(target_arch = "wasm32"))]
 const MAIN_WINDOW_STATE: &str = "window.json";
 const PIP_WINDOW_STATE: &str = "pip-window.json";
 
@@ -60,6 +65,7 @@ impl Screen {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PipZoom(f32);
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Deserialize, Serialize)]
 struct SavedPipSize {
     zoom: f32,
@@ -90,24 +96,50 @@ impl PipZoom {
         state_path(PIP_WINDOW_STATE).map_or(Ok(()), |path| self.write(&path))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn read(path: &Path) -> Self {
         read_state::<SavedPipSize>(path)
             .and_then(|state| Self::new(state.zoom))
             .unwrap_or_default()
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn read(_path: &Path) -> Self {
+        Self::default()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn write(self, path: &Path) -> io::Result<()> {
         write_state(path, &SavedPipSize { zoom: self.0 })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn write(self, _path: &Path) -> io::Result<()> {
+        Ok(())
     }
 }
 
 impl Placement {
     pub fn load() -> Option<Self> {
-        read_state(&state_path(MAIN_WINDOW_STATE)?)
+        #[cfg(target_arch = "wasm32")]
+        {
+            None
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            read_state(&state_path(MAIN_WINDOW_STATE)?)
+        }
     }
 
     pub(super) fn save(&self) -> io::Result<()> {
-        state_path(MAIN_WINDOW_STATE).map_or(Ok(()), |path| write_state(&path, self))
+        #[cfg(target_arch = "wasm32")]
+        {
+            Ok(())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            state_path(MAIN_WINDOW_STATE).map_or(Ok(()), |path| write_state(&path, self))
+        }
     }
 
     pub(super) fn capture(
@@ -202,10 +234,17 @@ fn overlap(a: Bounds<Pixels>, b: Bounds<Pixels>) -> u64 {
     (f32::from(intersection.size.width) * f32::from(intersection.size.height)) as u64
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn state_path(file: &str) -> Option<PathBuf> {
     Some(dirs::config_dir()?.join(crate::APP_ID).join(file))
 }
 
+#[cfg(target_arch = "wasm32")]
+fn state_path(_file: &str) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn read_state<T: DeserializeOwned>(path: &Path) -> Option<T> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let bytes = match fs::read(path) {
@@ -230,6 +269,7 @@ fn read_state<T: DeserializeOwned>(path: &Path) -> Option<T> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn write_state(path: &Path, state: &impl Serialize) -> io::Result<()> {
     let folder = path
         .parent()

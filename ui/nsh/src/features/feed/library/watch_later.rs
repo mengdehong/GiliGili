@@ -1,7 +1,7 @@
 use super::*;
 use crate::kit::sheet::{confirmation_dialog, confirmation_key};
 use app_core::list::{WatchLaterCleanup, WatchLaterTransfer};
-use mobile_client::catalog::engagement;
+use nsh_client::catalog::engagement;
 use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,7 +36,7 @@ impl WatchLaterBatch {
     }
 
     pub(in crate::features::feed) fn enter(self, b: Browser) {
-        if !b.shell.secure_storage || b.count.get_untracked() == 0 {
+        if !b.shell.caps.secure_storage || b.count.get_untracked() == 0 {
             return;
         }
         self.selected.set(HashSet::new());
@@ -224,7 +224,6 @@ impl WatchLaterBatch {
             batch: self,
             picker: Picker::for_shell(b.shell),
             aids: stored(aids),
-            folders: stored(Vec::new()),
             actions: stored(Vec::new()),
             stage: stored(Stage::Actions),
             task: Task::new(),
@@ -235,7 +234,7 @@ impl WatchLaterBatch {
             menu.back();
             true
         });
-        on_host_event("giligili.key", move |e| {
+        crate::host::on_event(crate::host::KEY, move |e| {
             if let Some(key) = e.as_str() {
                 menu.picker
                     .key(key, move || menu.back(), move |i| menu.choose(i));
@@ -340,7 +339,7 @@ impl WatchLaterBatch {
             }
             true
         });
-        on_host_event("giligili.key", move |e| {
+        crate::host::on_event(crate::host::KEY, move |e| {
             let Some(key) = e.as_str() else { return };
             if mode.get_untracked().is_some() {
                 confirmation_key(key, confirm_action, respond);
@@ -397,7 +396,6 @@ enum Stage {
 enum MenuAction {
     DeleteConfirm,
     LoadFolders(WatchLaterTransfer),
-    ConfirmTransfer(NonZeroU64, WatchLaterTransfer),
     Cancel,
     ApplyDelete,
     ApplyTransfer(NonZeroU64, WatchLaterTransfer),
@@ -409,7 +407,6 @@ struct BatchMenu {
     batch: WatchLaterBatch,
     picker: Picker,
     aids: Stored<Vec<NonZeroU64>>,
-    folders: Stored<Vec<app_core::favorites::Folder>>,
     actions: Stored<Vec<MenuAction>>,
     stage: Stored<Stage>,
     task: Task,
@@ -478,30 +475,6 @@ impl BatchMenu {
                 );
             }
             MenuAction::LoadFolders(transfer) => self.load_folders(transfer),
-            MenuAction::ConfirmTransfer(destination, transfer) => {
-                let count = self.aids.with(|v| v.len());
-                let name = self.folders.with(|list| {
-                    list.iter()
-                        .find(|f| f.id == destination)
-                        .map(|f| f.title.clone())
-                        .unwrap_or_else(|| "目标收藏夹".into())
-                });
-                let verb = match transfer {
-                    WatchLaterTransfer::Copy => "复制",
-                    WatchLaterTransfer::Move => "移动",
-                };
-                self.show(
-                    Stage::Confirm,
-                    format!("将 {count} 项{verb}到「{name}」？"),
-                    vec![
-                        (Choice::new("取消", "", false), MenuAction::Cancel),
-                        (
-                            Choice::new(verb, "", false),
-                            MenuAction::ApplyTransfer(destination, transfer),
-                        ),
-                    ],
-                );
-            }
             MenuAction::ApplyDelete => self.apply_delete(),
             MenuAction::ApplyTransfer(destination, transfer) => {
                 self.apply_transfer(destination, transfer)
@@ -530,11 +503,10 @@ impl BatchMenu {
                                         format!("{} 个视频", f.media_count),
                                         false,
                                     ),
-                                    MenuAction::ConfirmTransfer(f.id, transfer),
+                                    MenuAction::ApplyTransfer(f.id, transfer),
                                 )
                             })
                             .collect();
-                        self.folders.replace(folders);
                         if rows.is_empty() {
                             self.b.notify("暂无可用收藏夹");
                             self.show_actions();

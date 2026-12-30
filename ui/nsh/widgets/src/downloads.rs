@@ -1,9 +1,10 @@
 use crate::{
     controls::{
-        ButtonVariant, SegmentedControl, SegmentedItem, button, cover_scrim, icon_button, selection,
+        ButtonVariant, SegmentedControl, SegmentedItem, button, cover_scrim, icon_button,
+        render_icon_button, selection,
     },
     focus::{focus_chrome, shows_focus},
-    icons::{DONE, DOWNLOAD, ERASE, icon},
+    icons::{self, DONE, DOWNLOAD, ERASE, icon},
     tokens::{self, ControlContext, ControlLayout},
 };
 use nsh_core::{element::ImageSrc, prelude::*};
@@ -21,6 +22,16 @@ pub enum Phase {
 }
 
 impl Phase {
+    pub fn primary_icon(self) -> &'static str {
+        match self {
+            Self::Queued | Self::Downloading => icons::PAUSE,
+            Self::Paused => DOWNLOAD,
+            Self::Failed => icons::REFRESH,
+            Self::Complete => icons::PLAY_SOLID,
+            Self::Removing | Self::DeleteFailed => ERASE,
+        }
+    }
+
     pub fn primary(self) -> &'static str {
         match self {
             Self::Complete => "播放",
@@ -79,16 +90,52 @@ impl Transfer {
         }
     }
 
-    pub fn status(self, format: fn(u64) -> String) -> String {
-        let label = match self.phase {
+    fn has_progress(self) -> bool {
+        self.total.is_some_and(|n| n > 0)
+            && matches!(
+                self.phase,
+                Phase::Downloading | Phase::Paused | Phase::Queued
+            )
+    }
+
+    fn state_label(self) -> &'static str {
+        match self.phase {
+            Phase::Downloading => "正在下载",
             Phase::Queued if self.waiting_for_wifi => "等待 Wi-Fi",
             Phase::Queued => "等待下载",
-            Phase::Downloading => "正在下载",
             Phase::Paused => "已暂停",
+            Phase::Failed => "下载失败",
+            Phase::Complete => "已下载",
+            Phase::Removing => "正在删除",
+            Phase::DeleteFailed => "删除失败",
+        }
+    }
+
+    fn activity(self, format: fn(u64) -> String) -> String {
+        if self.phase == Phase::Downloading
+            && let Some(speed) = self.speed.filter(|s| *s > 0)
+        {
+            return format!("{}/s", format(speed));
+        }
+        self.state_label().into()
+    }
+
+    fn trailing(self, format: fn(u64) -> String) -> String {
+        match self.phase {
+            Phase::Complete => format(self.bytes),
+            Phase::Failed | Phase::DeleteFailed => self.phase.primary().to_owned(),
+            _ if self.has_progress() => format!("{:.0}%", self.fraction() * 100.),
+            _ if self.bytes > 0 => format(self.bytes),
+            _ => String::new(),
+        }
+    }
+
+    pub fn status(self, format: fn(u64) -> String) -> String {
+        let label = match self.phase {
             Phase::Failed => "下载失败，请检查网络与剩余空间后重试",
             Phase::Complete => return format!("已完成 · {}", format(self.bytes)),
-            Phase::Removing => "正在删除",
             Phase::DeleteFailed => "删除失败，请重试",
+            _ => self.state_label(),
         };
         let mut value = match self.total.filter(|n| *n > 0) {
             Some(total) => format!(
@@ -264,6 +311,85 @@ pub fn tasks<K: std::hash::Hash>(
         .on_scroll_drag_start(move |_: &Point<Points>| drag())
 }
 
+fn transfer_line(
+    ctx: Memo<impl ControlContext>,
+    data: Memo<TaskRow>,
+    wide: impl Fn() -> bool + Copy + 'static,
+    format: fn(u64) -> String,
+) -> View {
+    let transfer = move || data.with(|r| r.transfer);
+    let phase = computed(move || transfer().phase);
+    let progress = computed(move || transfer().has_progress());
+    let size = move || px(ctx.get().controls().typography.meta);
+    let tone = move || {
+        match phase.get() {
+            Phase::Complete => tokens::status::SUCCESS,
+            Phase::Failed | Phase::DeleteFailed => tokens::status::DANGER,
+            Phase::Downloading => tokens::ACCENT,
+            _ => tokens::MUTED,
+        }
+        .rgba()
+    };
+    view()
+        .gap(px(5.))
+        .child(when(
+            move || progress.get(),
+            move || {
+                view().h(px(4.)).rounded_full().bg(tokens::SELECTION).child(
+                    view()
+                        .h_full()
+                        .rounded_full()
+                        .bg(tone)
+                        .w(move || relative(transfer().fraction())),
+                )
+            },
+        ))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(5.))
+                .child(dynamic(move || match phase.get() {
+                    Phase::Complete => Some(icon(icons::CHECK_CIRCLE, 15., tone)),
+                    Phase::Failed | Phase::DeleteFailed => {
+                        Some(icon(icons::WARNING_CIRCLE, 15., tone))
+                    }
+                    _ => None,
+                }))
+                .child(
+                    text(move || transfer().activity(format))
+                        .number_of_lines(1)
+                        .tabular_nums()
+                        .text_color(tone)
+                        .text_size(size),
+                )
+                .child(view().min_w_0().flex_1().child(when(wide, move || {
+                    text(move || {
+                        let t = transfer();
+                        if progress.get() {
+                            format!(
+                                "{} / {}",
+                                format(t.bytes),
+                                format(t.total.unwrap_or_default())
+                            )
+                        } else {
+                            String::new()
+                        }
+                    })
+                    .text_color(tokens::MUTED)
+                    .text_size(size)
+                    .number_of_lines(1)
+                })))
+                .child(
+                    text(move || transfer().trailing(format))
+                        .tabular_nums()
+                        .number_of_lines(1)
+                        .text_color(tokens::MUTED)
+                        .text_size(size),
+                ),
+        )
+}
+
 pub fn task_row(
     ctx: Memo<impl ControlContext>,
     at: Position,
@@ -276,8 +402,10 @@ pub fn task_row(
     let tv = move || ctx.get().controls().layout == ControlLayout::Tv;
     let narrow = move || width() < 540.;
     let selected = move || focus(false);
-    let deleting = move || focus(true);
-    let caption = move || data.with(|r| r.transfer.phase.primary());
+    let secondary = move || focus(true);
+    let phase = computed(move || data.with(|r| r.transfer.phase));
+    let badges = computed(move || data.with(|r| r.badges.clone()));
+    let caption = move || phase.get().primary();
     let details = move || data.with(|r| r.transfer.status(format));
     let cover = computed(move || data.with(|r| r.cover.clone()));
     let duration = computed(move || data.with(|r| r.duration.clone()));
@@ -285,6 +413,8 @@ pub fn task_row(
         .w(move || {
             px(if tv() {
                 180.
+            } else if width() < 360. {
+                92.
             } else if width() < 540. {
                 108.
             } else {
@@ -299,7 +429,7 @@ pub fn task_row(
         .items_center()
         .justify_center()
         .child(dynamic(move || {
-            icon(DOWNLOAD, if tv() { 36. } else { 25. }, || {
+            icons::icon_bold(DOWNLOAD, if tv() { 36. } else { 25. }, || {
                 tokens::MUTED.rgba()
             })
         }))
@@ -333,9 +463,42 @@ pub fn task_row(
                     ))
             },
         ))
+        .child(when(
+            move || !tv() && badges.with(|b| !b.is_empty()),
+            move || {
+                view()
+                    .absolute()
+                    .top(px(5.))
+                    .left(px(5.))
+                    .right(px(5.))
+                    .items_start()
+                    .child(
+                        view()
+                            .max_w_full()
+                            .rounded(px(4.))
+                            .px(px(4.))
+                            .bg(rgb(tokens::player::SCRIM).opacity(0.76))
+                            .child(
+                                text(move || badges.with(|b| b.join(" · ")))
+                                    .number_of_lines(1)
+                                    .text_size(move || px(ctx.get().controls().typography.badge))
+                                    .text_color(rgb(0xffffff)),
+                            ),
+                    )
+            },
+        ))
         .child(
-            crate::VideoCard::progress(move || data.with(|r| r.transfer.fraction()), 3.)
-                .h(move || px(if tv() { 4. } else { 3. })),
+            crate::VideoCard::progress(
+                move || {
+                    if tv() || phase.get() == Phase::Complete {
+                        data.with(|r| r.transfer.fraction())
+                    } else {
+                        0.
+                    }
+                },
+                3.,
+            )
+            .h(move || px(if tv() { 4. } else { 3. })),
         );
     let selecting = move || data.with(|r| r.selected.is_some());
     let checked = move || data.with(|r| r.selected == Some(true));
@@ -410,63 +573,61 @@ pub fn task_row(
                     .child(
                         text(move || data.with(|row| row.title.clone()))
                             .text_size(move || px(ctx.get().controls().typography.card_title))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(tokens::INK)
                             .number_of_lines(2),
                     )
-                    .child(dynamic(move || {
-                        let badges = data.with(|r| r.badges.clone());
-                        (!badges.is_empty()).then(|| {
-                            view()
-                                .flex_row()
-                                .gap(px(4.))
-                                .children(badges.into_iter().map(move |badge| {
-                                    view()
-                                        .rounded(px(4.))
-                                        .bg(tokens::SELECTION)
-                                        .px(px(5.))
-                                        .child(
-                                            text(badge)
+                    .child(when(tv, move || {
+                        view()
+                            .gap(px(8.))
+                            .child(dynamic(move || {
+                                let tags = badges.get();
+                                (!tags.is_empty()).then(|| {
+                                    view().flex_row().gap(px(4.)).children(tags.into_iter().map(
+                                        move |badge| {
+                                            let caption = text(badge)
                                                 .number_of_lines(1)
                                                 .text_size(move || {
                                                     px(ctx.get().controls().typography.badge)
                                                 })
-                                                .text_color(tokens::MUTED),
-                                        )
-                                }))
-                        })
+                                                .text_color(tokens::MUTED);
+                                            view()
+                                                .rounded(px(4.))
+                                                .bg(tokens::SELECTION)
+                                                .px(px(5.))
+                                                .child(caption)
+                                        },
+                                    ))
+                                })
+                            }))
+                            .child(
+                                text(details)
+                                    .text_size(move || px(ctx.get().controls().typography.meta))
+                                    .text_color(tokens::MUTED)
+                                    .number_of_lines(1),
+                            )
                     }))
+                    .child(when(
+                        move || !tv(),
+                        move || transfer_line(ctx, data, move || !narrow(), format),
+                    )),
+            )
+            .child(when(tv, move || {
+                view()
+                    .flex_none()
+                    .px(px(16.))
+                    .h(px(46.))
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(tokens::radius::MD))
+                    .bg(tokens::SELECTION)
                     .child(
-                        text(details)
-                            .text_size(move || px(ctx.get().controls().typography.meta))
-                            .text_color(tokens::MUTED)
+                        text(caption)
+                            .text_size(move || px(ctx.get().controls().typography.label))
+                            .text_color(tokens::ACCENT)
                             .number_of_lines(1),
                     )
-                    .child(when(narrow, move || {
-                        text(caption)
-                            .text_size(px(13.))
-                            .text_color(tokens::ACCENT)
-                            .number_of_lines(1)
-                    })),
-            )
-            .child(when(
-                move || !narrow(),
-                move || {
-                    view()
-                        .flex_none()
-                        .px(px(16.))
-                        .h(move || px(if tv() { 46. } else { 38. }))
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(tokens::radius::MD))
-                        .bg(tokens::SELECTION)
-                        .child(
-                            text(caption)
-                                .text_size(move || px(ctx.get().controls().typography.label))
-                                .text_color(tokens::ACCENT)
-                                .number_of_lines(1),
-                        )
-                },
-            )),
+            })),
         ctx,
         selected,
         || false,
@@ -491,16 +652,47 @@ pub fn task_row(
         .gap(move || px(if tv() { 10. } else { 4. }))
         .child(main_row)
         .child(when(
-            move || !selecting(),
+            move || !selecting() && tv(),
             move || {
                 icon_button(
                     ctx,
                     ERASE,
                     "删除离线任务",
-                    deleting,
+                    secondary,
                     || false,
                     move || press(RowAction::Delete),
                 )
+            },
+        ))
+        .child(when(
+            move || !selecting() && !tv(),
+            move || {
+                view()
+                    .flex_none()
+                    .items_center()
+                    .child(dynamic(move || {
+                        let state = phase.get();
+                        render_icon_button(
+                            ctx,
+                            state.primary_icon(),
+                            state.primary(),
+                            Some(44.),
+                            || false,
+                            || true,
+                            move || state != Phase::Removing,
+                            move || press(RowAction::Primary),
+                        )
+                    }))
+                    .child(render_icon_button(
+                        ctx,
+                        icons::MORE_HORIZ,
+                        "更多离线操作",
+                        Some(44.),
+                        secondary,
+                        || false,
+                        move || phase.get() != Phase::Removing,
+                        move || press(RowAction::Menu),
+                    ))
             },
         ))
 }
@@ -517,6 +709,27 @@ mod tests {
         assert!(Filter::Failed.includes(Phase::DeleteFailed));
         assert!(Filter::All.includes(Phase::Removing));
         assert!(Filter::Completed.includes(Phase::Complete));
+    }
+
+    #[test]
+    fn transfer_status_does_not_confuse_file_size_and_playback_progress() {
+        let bytes = |n| format!("{n} B");
+        let mut t = Transfer {
+            phase: Phase::Downloading,
+            bytes: 40,
+            speed: Some(8),
+            ..Default::default()
+        };
+        assert_eq!(t.activity(bytes), "8 B/s");
+        assert_eq!(t.trailing(bytes), "40 B");
+        t.total = Some(100);
+        assert_eq!(t.trailing(bytes), "40%");
+        t.phase = Phase::Paused;
+        assert_eq!(t.activity(bytes), "已暂停");
+        t.phase = Phase::Complete;
+        t.playback = Some((3, 10));
+        assert!(!t.has_progress());
+        assert_eq!(t.trailing(bytes), "40 B");
     }
 
     #[test]

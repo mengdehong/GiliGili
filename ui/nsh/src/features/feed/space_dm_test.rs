@@ -2,6 +2,7 @@ use std::{num::NonZeroU64, rc::Rc, time::Duration};
 
 use super::*;
 use app_core::space::{
+    UserLevel,
     account::{
         BalanceRecord, LoginDevice, LoginRecord, PrivacyKey, PrivacySetting, ProfileFields, Sex,
     },
@@ -9,7 +10,7 @@ use app_core::space::{
         ContentKind, Live as SpaceLive, Profile as CreatorProfile, SpaceTab, Tab as SpaceSection,
     },
 };
-use mobile_client::creator::{Location, Query, Section as AccountSection, Shelf};
+use nsh_client::creator::{Location, Query, Section as AccountSection, Shelf};
 use nsh_core::platform::Os;
 use nsh_engine::EngineConfig;
 use nsh_testing::{Headless, windowed_root};
@@ -27,7 +28,7 @@ fn sample_creator(id: u64, medals_visible: bool, live: bool) -> CreatorProfile {
         avatar: Some("https://i0.hdslb.com/bfs/face/member/noface.jpg".into()),
         banner: None,
         description: "测试个性签名".into(),
-        level: Some(6),
+        level: Some(UserLevel::Senior),
         following: Some(42),
         followers: Some(12800),
         tabs: vec![
@@ -101,27 +102,27 @@ fn directory_card(id: u64, name: &str, subtitle: &str) -> Card {
     }
 }
 
-pub(super) fn start_harness<C: Component>(
+fn start_harness_observed<C: Component>(
     width: f32,
     height: f32,
     smallest_width_dp: u16,
-) -> Result<(tempfile::TempDir, Headless), String>
+    observer: impl FnMut(&str, &nsh_core::MountBatch) + Send + 'static,
+) -> Result<(mobile_client::IsolatedProcessGuard, Headless), String>
 where
     C::Props: Default,
 {
-    let private = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let dir = private.path();
+    let private = crate::fixture_root();
     let root = windowed_root::<C>()
         .app_id("io.github.giligili.space.test")
-        .capabilities_json(r#"{"clipboard":true,"picker":true,"host":["giligili.secure","giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.rotate","giligili.canRotate","giligili.finish","giligili.canBack","giligili.pip","giligili.pipMode"]}"#);
+        .capabilities_json(r#"{"clipboard":true,"picker":true,"host":["giligili.secure","giligili.environment","giligili.getEnvironment","giligili.key","giligili.keyUp","giligili.shortcut","giligili.codecs","giligili.fullscreen","giligili.rotate","giligili.canRotate","giligili.finish","giligili.canBack","giligili.pip","giligili.pipMode"],"network":{"hosts":["hdslb.com","*.hdslb.com"]}}"#);
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
     cfg.viewport = Size {
         width: px(width),
         height: px(height),
     };
-    cfg.support_dir = Some(dir.join("runtime"));
-    cfg.data_dir = Some(dir.join("state"));
+    cfg.support_dir = Some(private.runtime());
+    cfg.data_dir = Some(private.state());
     let launch = json!({
         "tv": false,
         "smallest_width_dp": smallest_width_dp,
@@ -138,8 +139,9 @@ where
         "offline": false,
         "incoming": false,
         "clipboard": true,
-        "files": crate::fixture_storage().join("files"),
-        "cache": crate::fixture_storage().join("cache")
+        "offline_replay": true,
+        "files": private.files(),
+        "cache": private.cache()
     });
     cfg.host
         .send("giligili.environment", launch)
@@ -154,8 +156,20 @@ where
     cfg.host
         .handle("giligili.rotate", |call| call.resolve(json!(false)));
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+    ui.observe(observer);
     ui.first_render().map_err(|e| e.to_string())?;
     Ok((private, ui))
+}
+
+pub(super) fn start_harness<C: Component>(
+    width: f32,
+    height: f32,
+    smallest_width_dp: u16,
+) -> Result<(mobile_client::IsolatedProcessGuard, Headless), String>
+where
+    C::Props: Default,
+{
+    start_harness_observed::<C>(width, height, smallest_width_dp, |_, _| {})
 }
 
 #[component]
@@ -169,7 +183,7 @@ fn OwnSpaceHarness() -> impl IntoElement {
             id: Some(uid),
             name: "测试主账号".into(),
             avatar: None,
-            level: Some(6),
+            level: crate::kit::user_level(UserLevel::Regular(6)),
             vip: true,
             coins: Some("128".into()),
             bcoins: Some("12".into()),
@@ -552,16 +566,14 @@ fn phone_own_space_fans_account_sections_ime_and_rotation() -> Result<(), String
 
     ui.send_host_event("test.cmd", json!("sign-out"))?;
     ui.wait_for("id:mine-page")?;
-    Ok(())
-}
+    drop(ui);
+    drop(_dir);
 
-#[test]
-fn tablet_own_space_keeps_web_submit_button() -> Result<(), String> {
-    let (_dir, mut ui) = start_harness::<OwnSpaceHarness>(1280., 800., 800)?;
-    ui.wait_for("id:mine-page")?;
-    ui.send_host_event("test.cmd", json!("open-uploads"))?;
-    ui.wait_for("id:space-submit")?;
-    assert!(ui.shows("网页投稿"));
+    let (_tablet_dir, mut tablet) = start_harness::<OwnSpaceHarness>(1280., 800., 800)?;
+    tablet.wait_for("id:mine-page")?;
+    tablet.send_host_event("test.cmd", json!("open-uploads"))?;
+    tablet.wait_for("id:space-submit")?;
+    assert!(tablet.shows("网页投稿"));
     Ok(())
 }
 
@@ -671,6 +683,11 @@ fn PublicSpaceDmHarness() -> impl IntoElement {
                         }
                         .into(),
                     ));
+                }
+                "set-banner" => {
+                    let mut profile = sample_creator(2002, true, true);
+                    profile.banner = Some("https://i0.hdslb.com/bfs/space/banner.jpg".into());
+                    b.creator.apply(&profile, false);
                 }
                 "login-other" => {
                     b.mine_state.user.set(User {
@@ -836,30 +853,76 @@ fn phone_creator_space_separates_tabs_filters_stats_and_medals_notices() -> Resu
         "portrait meta stays inside banner scrim"
     );
     assert!(
-        actions.bounds.origin.y.0 >= banner.bounds.origin.y.0 + banner.bounds.size.height.0 - 1.,
-        "portrait actions must sit below banner artwork"
+        actions.bounds.origin.y.0 >= banner.bounds.origin.y.0 - 1.
+            && actions.bounds.origin.y.0 + actions.bounds.size.height.0
+                <= banner.bounds.origin.y.0 + banner.bounds.size.height.0 + 1.,
+        "portrait secondary actions dock inside banner top-right"
     );
-    for id in ["id:follow-2002", "id:creator-whisper", "id:creator-actions"] {
+    assert!(
+        ui.screen()
+            .view_style("id:creator-banner-actions")?
+            .is_some_and(|style| {
+                style.background_color.is_none() && style.border_widths == [px(0.); 4]
+            })
+    );
+    for id in ["id:creator-whisper", "id:creator-actions"] {
         let cell = ui.screen().layout(id)?.ok_or(id)?;
+        assert!(cell.bounds.size.height.0 >= tokens::MIN_TOUCH_TARGET);
+        assert!(cell.bounds.size.width.0 >= tokens::MIN_TOUCH_TARGET);
         assert!(
-            cell.bounds.origin.y.0 >= banner.bounds.origin.y.0 + banner.bounds.size.height.0 - 1.,
-            "{id} must not overlap banner artwork in portrait"
+            cell.bounds.origin.y.0 >= banner.bounds.origin.y.0 - 1.
+                && cell.bounds.origin.y.0 + cell.bounds.size.height.0
+                    <= banner.bounds.origin.y.0 + banner.bounds.size.height.0 + 1.,
+            "{id} should sit inside banner top-right dock in portrait"
         );
     }
 
+    let card = ui
+        .screen()
+        .layout("id:creator-card")?
+        .ok_or("creator-card")?;
+    let summary = ui
+        .screen()
+        .layout("id:creator-summary")?
+        .ok_or("creator-summary")?;
+    assert!(
+        (summary.bounds.origin.y.0 - (banner.bounds.origin.y.0 + banner.bounds.size.height.0))
+            .abs()
+            <= 2.,
+        "portrait footer attaches directly beneath banner"
+    );
+    assert!(
+        summary.bounds.origin.y.0 + summary.bounds.size.height.0
+            <= card.bounds.origin.y.0 + card.bounds.size.height.0 + 1.,
+        "portrait footer stays inside integrated profile card"
+    );
     let follow = ui.screen().layout("id:follow-2002")?.ok_or("follow")?;
-    assert!((follow.bounds.size.width.0 - ui_nsh_widgets::UserCard::FOLLOW_WIDTH).abs() < 1.);
+    assert!(
+        follow.bounds.origin.y.0 >= banner.bounds.origin.y.0 + banner.bounds.size.height.0 - 1.,
+        "portrait follow sits in attached card footer below banner"
+    );
+    assert!(
+        (follow.bounds.size.width.0 - ui_nsh_widgets::UserCard::FOLLOW_WIDTH).abs() < 1.,
+        "portrait follow button keeps compact fixed width"
+    );
     let stats = ui.screen().layout("id:creator-stats")?.ok_or("stats")?;
     let bio = ui.screen().layout("id:creator-bio")?.ok_or("bio")?;
     assert!(
-        stats.bounds.origin.x.0 >= 15.5,
-        "portrait stats left padding"
+        stats.bounds.origin.x.0 >= card.bounds.origin.x.0 + 11.5,
+        "portrait stats sit inside card footer"
     );
     assert!(
-        stats.bounds.origin.y.0 >= actions.bounds.origin.y.0 + actions.bounds.size.height.0 - 1.,
-        "portrait stats sit below action row"
+        stats.bounds.origin.y.0 >= banner.bounds.origin.y.0 + banner.bounds.size.height.0 - 1.,
+        "portrait stats sit below banner artwork"
     );
-    assert!(bio.bounds.origin.x.0 >= 15.5, "portrait bio left padding");
+    assert!(
+        follow.bounds.origin.x.0 >= stats.bounds.origin.x.0 + stats.bounds.size.width.0 - 1.,
+        "portrait compact follow aligns to the right of stats on row 1"
+    );
+    assert!(
+        bio.bounds.origin.x.0 >= card.bounds.origin.x.0 + 11.5,
+        "portrait bio sits inside card footer"
+    );
     assert!(bio.bounds.origin.y.0 >= stats.bounds.origin.y.0 + stats.bounds.size.height.0 - 1.);
     assert!(ui.shows("1.3万 粉丝 · 42 关注"));
     assert!(ui.shows("测试个性签名"));
@@ -947,8 +1010,13 @@ fn phone_and_tablet_space_subfilters_switch_between_segmented_and_filter_strip()
         assert!(own.shows("图文"));
 
         let more = own.screen().layout("id:space-more")?.ok_or("space-more")?;
-        assert_eq!(more.bounds.size.width, px(34.));
-        assert_eq!(more.bounds.size.height, px(34.));
+        assert!(more.bounds.size.width.0 >= tokens::MIN_TOUCH_TARGET);
+        assert_eq!(more.bounds.size.width, more.bounds.size.height);
+        assert!(
+            own.screen()
+                .view_style("id:space-more")?
+                .is_some_and(|s| s.background_color.is_none())
+        );
 
         own.send_host_event("test.cmd", json!("open-rich-uploads"))?;
         own.wait_for("id:own-space-subfilters >> id:space-subfilters-strip")?;
@@ -963,6 +1031,8 @@ fn phone_and_tablet_space_subfilters_switch_between_segmented_and_filter_strip()
                 .accessibility_state("id:space-filter-9")?
                 .selected
         );
+        drop(own);
+        drop(_dir);
 
         let (_dir2, mut creator_ui) = start_harness::<PublicSpaceDmHarness>(width, height, sw)?;
         creator_ui.wait_for("id:creator-subfilters")?;
@@ -1014,142 +1084,16 @@ fn phone_and_tablet_space_subfilters_switch_between_segmented_and_filter_strip()
 }
 
 fn light_glacier_palette() -> tokens::UiPalette {
-    tokens::UiPalette {
-        is_dark: false,
-        background: rgb(0xf4f9fd),
-        chrome: rgb(0xeef6fc),
-        popover: rgb(0xffffff),
-        surface: rgb(0xffffff),
-        input: rgb(0xc4d5e3),
-        ink: rgb(0x142838),
-        muted: rgb(0x486176),
-        meta: rgb(0x6d8498),
-        border: rgb(0xd4e2ee),
-        hover: rgb(0xe4eff8),
-        pressed: rgb(0xd7e7f4),
-        accent: rgb(0x165d95),
-        player_accent: rgb(0x165d95),
-        accent_hover: rgb(0x124f7e),
-        accent_active: rgb(0x0f436b),
-        selection: rgb(0x165d95).opacity(0.14),
-        on_accent: rgb(0xffffff),
-        divider: rgb(0x000000),
-        danger: rgb(0xc43c44),
-        danger_tint: rgb(0xfceced),
-        warning: rgb(0x9a6700),
-        warning_tint: rgb(0xfff6e0),
-        success: rgb(0x1f7a4c),
-        info_tint: rgb(0xe7f3fb),
-        segment_trough: rgb(0x000000).opacity(0.05),
-        segment_thumb: rgb(0xffffff),
-        segment_thumb_border: rgb(0x000000).opacity(0.06),
-    }
-}
-
-#[component]
-fn SubfilterLightPhoneFixture() -> impl IntoElement {
-    let keyboard = signal(false);
-    let ctx =
-        crate::policy::reactive_context(crate::policy::DeviceKind::Handheld, keyboard, Some(360.));
-    tokens::provide_palette(computed(light_glacier_palette));
-    let dynamics = vec![
-        creator::SubfilterItem {
-            id: "dyn-0".into(),
-            label: "全部",
-            active: true,
-            focus_index: 0,
-        },
-        creator::SubfilterItem {
-            id: "dyn-1".into(),
-            label: "视频",
-            active: false,
-            focus_index: 1,
-        },
-        creator::SubfilterItem {
-            id: "dyn-2".into(),
-            label: "图文",
-            active: false,
-            focus_index: 2,
-        },
-    ];
-    let uploads = ["全部", "视频", "图文", "文集", "音频", "合集与列表"]
-        .into_iter()
-        .enumerate()
-        .map(|(i, label)| creator::SubfilterItem {
-            id: format!("up-{i}").into(),
-            label,
-            active: i == 0,
-            focus_index: i,
-        })
-        .collect();
-    view()
-        .size_full()
-        .child(
-            view()
-                .flex_row()
-                .w_full()
-                .test_id("dyn-row")
-                .child(creator::subfilter_bar(ctx, dynamics, |_| false, |_| {})),
-        )
-        .child(
-            view()
-                .flex_row()
-                .w_full()
-                .test_id("up-row")
-                .child(creator::subfilter_bar(ctx, uploads, |_| false, |_| {})),
-        )
-}
-
-#[component]
-fn SubfilterDarkTabletFixture() -> impl IntoElement {
-    let keyboard = signal(false);
-    let ctx =
-        crate::policy::reactive_context(crate::policy::DeviceKind::Handheld, keyboard, Some(800.));
-    tokens::provide_palette(computed(tokens::UiPalette::default));
-    let dynamics = vec![
-        creator::SubfilterItem {
-            id: "tab-dyn-0".into(),
-            label: "全部",
-            active: true,
-            focus_index: 0,
-        },
-        creator::SubfilterItem {
-            id: "tab-dyn-1".into(),
-            label: "视频",
-            active: false,
-            focus_index: 1,
-        },
-        creator::SubfilterItem {
-            id: "tab-dyn-2".into(),
-            label: "图文",
-            active: false,
-            focus_index: 2,
-        },
-    ];
-    let uploads = ["全部", "视频", "图文", "文集", "音频", "合集与列表"]
-        .into_iter()
-        .enumerate()
-        .map(|(i, label)| creator::SubfilterItem {
-            id: format!("tab-up-{i}").into(),
-            label,
-            active: i == 0,
-            focus_index: i,
-        })
-        .collect();
-    view()
-        .size_full()
-        .child(view().flex_row().w_full().child(creator::subfilter_bar(
-            ctx,
-            dynamics,
-            |_| false,
-            |_| {},
-        )))
-        .child(view().flex_row().w_full().child(creator::subfilter_bar(
-            ctx,
-            uploads,
-            |_| false,
-            |_| {},
-        )))
+    let appearance = nsh_client::preferences::appearance::Appearance::default();
+    crate::theme::widget_palette(
+        ui_model::design::theme::Palette::new(
+            appearance.light,
+            appearance.dark,
+            appearance.accent,
+            false,
+        ),
+        false,
+    )
 }
 
 fn find_id(batch: &nsh_core::MountBatch, test_id: &str) -> Result<u32, String> {
@@ -1179,18 +1123,6 @@ fn style_of(batch: &nsh_core::MountBatch, target: u32) -> Result<&nsh_core::View
         .ok_or_else(|| format!("missing style {target}"))
 }
 
-fn props_of(batch: &nsh_core::MountBatch, target: u32) -> Result<&nsh_core::ViewProps, String> {
-    batch
-        .items
-        .iter()
-        .rev()
-        .find_map(|item| match item {
-            nsh_core::MountItem::ViewProps { id, props } if *id == target => Some(props.as_ref()),
-            _ => None,
-        })
-        .ok_or_else(|| format!("missing props {target}"))
-}
-
 fn frame_of(batch: &nsh_core::MountBatch, target: u32) -> Result<Bounds<Points>, String> {
     batch
         .items
@@ -1203,145 +1135,6 @@ fn frame_of(batch: &nsh_core::MountBatch, target: u32) -> Result<Bounds<Points>,
         .ok_or_else(|| format!("missing frame {target}"))
 }
 
-fn children_of(batch: &nsh_core::MountBatch, parent: u32) -> Vec<u32> {
-    let mut ids = Vec::new();
-    for item in &batch.items {
-        if let nsh_core::MountItem::Insert {
-            parent: p, child, ..
-        } = item
-            && *p == parent
-        {
-            ids.push(*child);
-        }
-    }
-    ids
-}
-
-#[test]
-fn subfilter_bar_styles_match_light_phone_and_dark_tablet_tokens() -> Result<(), String> {
-    let mut phone = nsh_core::Core::new(
-        nsh_core::ApproxTextEngine,
-        Size {
-            width: px(360.),
-            height: px(240.),
-        },
-    );
-    phone.mount_root(&nsh_core::element::Root::of::<SubfilterLightPhoneFixture>());
-    let batch = phone.commit().ok_or("missing light phone batch")?;
-    let light = light_glacier_palette();
-
-    let trough = find_id(&batch, "space-subfilters-segmented")?;
-    assert_eq!(
-        style_of(&batch, trough)?.background_color,
-        light.segment_trough.to_packed()
-    );
-    assert_eq!(frame_of(&batch, trough)?.size.height, px(34.));
-    assert_eq!(
-        style_of(&batch, trough)?.border_radius,
-        px(tokens::radius::MD)
-    );
-
-    let dyn0 = find_id(&batch, "dyn-0")?;
-    let dyn0_props = props_of(&batch, dyn0)?;
-    assert_eq!(
-        style_of(&batch, dyn0)?.border_radius,
-        px(tokens::radius::SM)
-    );
-    assert_eq!(dyn0_props.hit_slop.top, px(8.));
-    assert_eq!(dyn0_props.hit_slop.bottom, px(8.));
-    assert!(
-        frame_of(&batch, dyn0)?.size.height.0
-            + dyn0_props.hit_slop.top.0
-            + dyn0_props.hit_slop.bottom.0
-            >= 44.
-    );
-    let has_light_thumb = batch.items.iter().any(|item| match item {
-        nsh_core::MountItem::ViewStyle { style, .. } => {
-            style.background_color == rgb(0xffffff).to_packed()
-                && style.border_radius == px(tokens::radius::SM)
-                && style.borders.colors[0] == light.segment_thumb_border.to_packed()
-                && style.effects.as_ref().is_some_and(|e| {
-                    e.box_shadows.iter().any(|s| {
-                        s.offset_y == px(1.)
-                            && s.blur == px(2.)
-                            && s.color == rgb(0x000000).opacity(0.08).to_packed()
-                    })
-                })
-        }
-        _ => false,
-    });
-    assert!(has_light_thumb);
-
-    let has_glacier_selected_text = batch.items.iter().any(|item| match item {
-        nsh_core::MountItem::Text { text, .. } if text.text == "全部" => text
-            .spans
-            .first()
-            .is_some_and(|s| s.style.color == light.accent.to_packed()),
-        _ => false,
-    });
-    assert!(has_glacier_selected_text);
-
-    let strip = find_id(&batch, "space-subfilters-strip")?;
-    assert!(frame_of(&batch, strip)?.size.height >= px(44.));
-    let up0 = find_id(&batch, "up-0")?;
-    assert_eq!(frame_of(&batch, up0)?.size.height, px(44.));
-    let up0_visual = *children_of(&batch, up0)
-        .first()
-        .ok_or("missing up-0 visual")?;
-    let up0_style = style_of(&batch, up0_visual)?;
-    assert_eq!(frame_of(&batch, up0_visual)?.size.height, px(30.));
-    assert_eq!(up0_style.border_radius, px(tokens::radius::SM));
-    assert_eq!(
-        up0_style.borders.colors[0],
-        tokens::transparent().to_packed()
-    );
-    let up1 = find_id(&batch, "up-1")?;
-    let up1_visual = *children_of(&batch, up1)
-        .first()
-        .ok_or("missing up-1 visual")?;
-    assert_eq!(
-        style_of(&batch, up1_visual)?.background_color,
-        tokens::transparent().to_packed()
-    );
-
-    let mut tablet = nsh_core::Core::new(
-        nsh_core::ApproxTextEngine,
-        Size {
-            width: px(800.),
-            height: px(240.),
-        },
-    );
-    tablet.mount_root(&nsh_core::element::Root::of::<SubfilterDarkTabletFixture>());
-    let tbatch = tablet.commit().ok_or("missing dark tablet batch")?;
-    let dark = tokens::UiPalette::default();
-    let t_trough = find_id(&tbatch, "space-subfilters-segmented")?;
-    assert_eq!(
-        style_of(&tbatch, t_trough)?.background_color,
-        dark.segment_trough.to_packed()
-    );
-    assert_eq!(frame_of(&tbatch, t_trough)?.size.height, px(32.));
-    let tab_dyn0 = find_id(&tbatch, "tab-dyn-0")?;
-    let hit = props_of(&tbatch, tab_dyn0)?.hit_slop;
-    assert_eq!(hit.top, hit.bottom);
-    assert!(
-        frame_of(&tbatch, t_trough)?.origin.y + frame_of(&tbatch, tab_dyn0)?.origin.y >= hit.top
-    );
-    assert_eq!(
-        frame_of(&tbatch, tab_dyn0)?.size.height + hit.top + hit.bottom,
-        px(tokens::MIN_TOUCH_TARGET)
-    );
-    let tab_up0 = find_id(&tbatch, "tab-up-0")?;
-    assert_eq!(
-        frame_of(&tbatch, tab_up0)?.size.height,
-        px(tokens::MIN_TOUCH_TARGET)
-    );
-    let visual = *children_of(&tbatch, tab_up0)
-        .first()
-        .ok_or("missing tablet chip")?;
-    assert_eq!(frame_of(&tbatch, visual)?.size.height, px(28.));
-    Ok(())
-}
-
 #[component]
 fn CreatorBannerLightLandscapeFixture() -> impl IntoElement {
     let keyboard = signal(false);
@@ -1351,7 +1144,7 @@ fn CreatorBannerLightLandscapeFixture() -> impl IntoElement {
     let identity = ui_nsh_widgets::space::Identity {
         name: "测试 UP".into(),
         avatar: None,
-        level: Some(6),
+        level: crate::kit::user_level(UserLevel::Regular(6)),
     }
     .view(
         text("UID 2002")
@@ -1360,7 +1153,7 @@ fn CreatorBannerLightLandscapeFixture() -> impl IntoElement {
             .test_id("banner-meta"),
     );
     let actions = ui_nsh_widgets::space::scrim_actions()
-        .test_id("banner-glass")
+        .test_id("banner-actions")
         .child(
             ui_nsh_widgets::space::scrim_button(
                 ctx,
@@ -1371,7 +1164,7 @@ fn CreatorBannerLightLandscapeFixture() -> impl IntoElement {
                 || true,
                 || {},
             )
-            .test_id("glass-follow"),
+            .test_id("banner-follow"),
         )
         .child(
             ui_nsh_widgets::space::scrim_button(
@@ -1383,11 +1176,11 @@ fn CreatorBannerLightLandscapeFixture() -> impl IntoElement {
                 || true,
                 || {},
             )
-            .test_id("glass-whisper"),
+            .test_id("banner-whisper"),
         )
         .child(
             ui_nsh_widgets::space::scrim_icon_button(ctx, MORE_HORIZ, "空间操作", || false, || {})
-                .test_id("glass-more"),
+                .test_id("banner-more"),
         );
     view().size_full().child(
         ui_nsh_widgets::space::banner(None, false, identity, Some(actions))
@@ -1406,7 +1199,7 @@ fn CreatorBannerLightPortraitFixture() -> impl IntoElement {
     let identity = ui_nsh_widgets::space::Identity {
         name: "测试 UP".into(),
         avatar: None,
-        level: Some(6),
+        level: crate::kit::user_level(UserLevel::Regular(6)),
     }
     .view(
         text("UID 2002")
@@ -1455,7 +1248,46 @@ fn CreatorBannerLightPortraitFixture() -> impl IntoElement {
 }
 
 #[test]
-fn creator_banner_actions_match_frosted_glass_in_landscape_and_native_below_banner_in_portrait()
+fn level_badges_keep_their_aspect_ratios_at_phone_and_tv_sizes() -> Result<(), String> {
+    #[component]
+    fn LevelBadges() -> impl IntoElement {
+        let levels = (0..=6).map(UserLevel::Regular).chain([UserLevel::Senior]);
+        view().items_start().children(levels.flat_map(|level| {
+            [11., 16.].into_iter().filter_map(move |size| {
+                let badge = crate::kit::user_level(level)?;
+                Some(badge.view(size).test_id(&format!("{}-{size}", badge.label)))
+            })
+        }))
+    }
+
+    let mut core = nsh_core::Core::new(nsh_core::ApproxTextEngine, Size::new(px(120.), px(360.)));
+    core.mount_root(&nsh_core::element::Root::of::<LevelBadges>());
+    let batch = core.commit().ok_or("missing badges")?;
+    for level in ui_model::space::levels::all() {
+        for size in [11., 16.] {
+            let badge = find_id(&batch, &format!("{}-{size}", level.label))?;
+            let glyph = batch
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    nsh_core::MountItem::Insert { parent, child, .. } if *parent == badge => {
+                        Some(*child)
+                    }
+                    _ => None,
+                })
+                .ok_or("missing level glyph")?;
+            let frame = frame_of(&batch, glyph)?.size;
+            let outer = frame_of(&batch, badge)?.size;
+            assert!(outer.width > frame.width && outer.height > frame.height);
+            assert!((frame.height.0 - size).abs() < 1.);
+            assert!((frame.width.0 - f32::from(level.width) * size / 11.).abs() < 1.);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn creator_banner_actions_use_the_image_for_contrast_and_keep_native_footer_buttons()
 -> Result<(), String> {
     let light = light_glacier_palette();
 
@@ -1470,34 +1302,17 @@ fn creator_banner_actions_match_frosted_glass_in_landscape_and_native_below_bann
         CreatorBannerLightLandscapeFixture,
     >());
     let lbatch = land.commit().ok_or("missing landscape batch")?;
-    let glass = find_id(&lbatch, "banner-glass")?;
-    let glass_style = style_of(&lbatch, glass)?;
-    assert_eq!(
-        glass_style.background_color,
-        rgb(tokens::player::SCRIM).opacity(0.56).to_packed()
-    );
-    assert_ne!(glass_style.background_color, light.chrome.to_packed());
-    assert_eq!(
-        glass_style.borders.colors[0],
-        rgb(0xffffff).opacity(0.14).to_packed()
-    );
-    assert_eq!(glass_style.borders.widths.top, px(1.));
-    let has_white_follow_ink = lbatch.items.iter().any(|item| match item {
-        nsh_core::MountItem::Text { text, .. } if text.text == "已关注" => text
-            .spans
-            .first()
-            .is_some_and(|s| s.style.color == rgb(tokens::player::INK).to_packed()),
-        _ => false,
-    });
-    assert!(has_white_follow_ink);
-    let has_white_whisper_ink = lbatch.items.iter().any(|item| match item {
-        nsh_core::MountItem::Text { text, .. } if text.text == "私信" => text
-            .spans
-            .first()
-            .is_some_and(|s| s.style.color == rgb(tokens::player::INK).to_packed()),
-        _ => false,
-    });
-    assert!(has_white_whisper_ink);
+    let actions = find_id(&lbatch, "banner-actions")?;
+    if let Ok(style) = style_of(&lbatch, actions) {
+        assert_eq!(style.background_color, tokens::transparent().to_packed());
+        assert_eq!(style.borders.widths.top, px(0.));
+    }
+    for label in ["已关注", "私信"] {
+        assert!(lbatch.items.iter().any(|item| matches!(item,
+            nsh_core::MountItem::Text { text, .. } if text.text == label
+                && text.spans.first().is_some_and(|s| s.style.color == rgb(tokens::player::INK).to_packed())
+        )), "{label}");
+    }
 
     let mut port = nsh_core::Core::new(
         nsh_core::ApproxTextEngine,
@@ -1522,15 +1337,717 @@ fn creator_banner_actions_match_frosted_glass_in_landscape_and_native_below_bann
             .map(|style| style.background_color != light.chrome.to_packed())
             .unwrap_or(true)
     );
-    let pfollow = find_id(&pbatch, "portrait-follow")?;
-    assert_eq!(
-        style_of(&pbatch, pfollow)?.background_color,
-        light.surface.to_packed()
+    for id in ["portrait-follow", "portrait-more"] {
+        assert_eq!(
+            style_of(&pbatch, find_id(&pbatch, id)?)?.background_color,
+            light.surface.to_packed()
+        );
+    }
+
+    #[component]
+    fn NeutralFollowFixture() -> impl IntoElement {
+        let keyboard = signal(false);
+        let ctx = crate::policy::reactive_context(
+            crate::policy::DeviceKind::Handheld,
+            keyboard,
+            Some(360.),
+        );
+        tokens::provide_palette(computed(light_glacier_palette));
+        view()
+            .size_full()
+            .child(
+                ui_nsh_widgets::space::follow_button(
+                    ctx,
+                    "+ 关注",
+                    || false,
+                    || false,
+                    || true,
+                    || {},
+                )
+                .test_id("neutral-follow-off"),
+            )
+            .child(
+                ui_nsh_widgets::space::follow_button(
+                    ctx,
+                    "已关注",
+                    || true,
+                    || false,
+                    || true,
+                    || {},
+                )
+                .test_id("neutral-follow-on"),
+            )
+    }
+    let mut neutral = nsh_core::Core::new(
+        nsh_core::ApproxTextEngine,
+        Size {
+            width: px(360.),
+            height: px(160.),
+        },
     );
-    let pmore = find_id(&pbatch, "portrait-more")?;
+    neutral.mount_root(&nsh_core::element::Root::of::<NeutralFollowFixture>());
+    let nbatch = neutral.commit().ok_or("missing neutral follow batch")?;
+    let off = find_id(&nbatch, "neutral-follow-off")?;
+    let on = find_id(&nbatch, "neutral-follow-on")?;
+    let off_style = style_of(&nbatch, off)?;
+    let on_style = style_of(&nbatch, on)?;
+    assert_eq!(off_style.background_color, light.hover.to_packed());
+    assert_ne!(off_style.background_color, light.accent.to_packed());
+    assert_eq!(on_style.background_color, light.surface.to_packed());
+    assert_ne!(on_style.background_color, light.accent.to_packed());
+    Ok(())
+}
+
+#[test]
+fn creator_and_own_space_keep_avatar_image_stable_across_route_and_profile_updates()
+-> Result<(), String> {
+    use std::sync::{Arc, Mutex};
+
+    let pub_avatar_events = Arc::new(Mutex::new(
+        Vec::<(nsh_core::NodeId, String, Option<f32>)>::new(),
+    ));
+    let pub_removals = Arc::new(Mutex::new(Vec::<nsh_core::NodeId>::new()));
+    let ev_log = pub_avatar_events.clone();
+    let rm_log = pub_removals.clone();
+    let (_dir, mut pub_ui) =
+        start_harness_observed::<PublicSpaceDmHarness>(360., 800., 360, move |_, batch| {
+            for item in &batch.items {
+                match item {
+                    nsh_core::MountItem::Image {
+                        id,
+                        source: Some(source),
+                        options,
+                        ..
+                    } if source.uri.contains("noface.jpg") => {
+                        if let Ok(mut log) = ev_log.lock() {
+                            log.push((*id, source.uri.to_string(), options.fade_ms));
+                        }
+                    }
+                    nsh_core::MountItem::Remove { id } | nsh_core::MountItem::Delete { id } => {
+                        if let Ok(mut log) = rm_log.lock() {
+                            log.push(*id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        })?;
+    pub_ui.wait_for("id:creator-banner")?;
+    let banner_id = pub_ui.screen().id("id:creator-banner")?;
+    let pub_avatar_id = {
+        let events = pub_avatar_events.lock().map_err(|_| "lock")?;
+        let &(id, _, fade_ms) = events
+            .last()
+            .ok_or("expected creator avatar image mount on initial render")?;
+        assert_eq!(fade_ms, Some(0.0));
+        id
+    };
+    let pub_initial_mounts = pub_avatar_events.lock().map_err(|_| "lock")?.len();
+    pub_removals.lock().map_err(|_| "lock")?.clear();
+
+    for cmd in [
+        "set-banner",
+        "open-home",
+        "open-dynamics",
+        "open-uploads",
+        "hide-medals",
+        "open-rich-uploads",
+    ] {
+        pub_ui.send_host_event("test.cmd", json!(cmd))?;
+    }
+    pub_ui.wait_for("id:space-tab-3")?;
+    assert_eq!(pub_ui.screen().id("id:creator-banner")?, banner_id);
     assert_eq!(
-        style_of(&pbatch, pmore)?.background_color,
-        light.surface.to_packed()
+        pub_avatar_events.lock().map_err(|_| "lock")?.len(),
+        pub_initial_mounts,
+        "creator avatar image should not be remounted or re-sent across banner/route/profile updates"
     );
+    assert!(
+        !pub_removals
+            .lock()
+            .map_err(|_| "lock")?
+            .contains(&pub_avatar_id),
+        "creator avatar node should not be unmounted across banner/route/profile updates"
+    );
+    drop(pub_ui);
+    drop(_dir);
+
+    let (_dir2, mut own_ui) = start_harness::<OwnSpaceHarness>(360., 800., 360)?;
+    own_ui.wait_for("id:mine-page")?;
+    let own_avatar_events = Arc::new(Mutex::new(
+        Vec::<(nsh_core::NodeId, String, Option<f32>)>::new(),
+    ));
+    let own_removals = Arc::new(Mutex::new(Vec::<nsh_core::NodeId>::new()));
+    let ev_log = own_avatar_events.clone();
+    let rm_log = own_removals.clone();
+    own_ui.observe(move |_, batch: &nsh_core::MountBatch| {
+        for item in &batch.items {
+            match item {
+                nsh_core::MountItem::Image {
+                    id,
+                    source: Some(source),
+                    options,
+                    ..
+                } if source.uri.contains("noface.jpg") => {
+                    if let Ok(mut log) = ev_log.lock() {
+                        log.push((*id, source.uri.to_string(), options.fade_ms));
+                    }
+                }
+                nsh_core::MountItem::Remove { id } | nsh_core::MountItem::Delete { id } => {
+                    if let Ok(mut log) = rm_log.lock() {
+                        log.push(*id);
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+    own_ui.send_host_event("test.cmd", json!("open-own"))?;
+    own_ui.wait_for("id:space-hero")?;
+    let hero_id = own_ui.screen().id("id:space-hero")?;
+    let own_avatar_ids: Vec<_> = {
+        let events = own_avatar_events.lock().map_err(|_| "lock")?;
+        if events.is_empty() {
+            return Err("expected own-space avatar image mount".into());
+        }
+        for &(_, _, fade_ms) in events.iter() {
+            assert_eq!(fade_ms, Some(0.0));
+        }
+        events.iter().map(|&(id, _, _)| id).collect()
+    };
+    let initial_mounts = own_avatar_events.lock().map_err(|_| "lock")?.len();
+    own_removals.lock().map_err(|_| "lock")?.clear();
+
+    for cmd in [
+        "open-uploads",
+        "hide-medals",
+        "open-rich-uploads",
+        "seed-fans",
+        "open-own-medals-empty",
+        "open-own",
+    ] {
+        own_ui.send_host_event("test.cmd", json!(cmd))?;
+    }
+    own_ui.wait_for("id:space-hero")?;
+    assert_eq!(own_ui.screen().id("id:space-hero")?, hero_id);
+    assert_eq!(
+        own_avatar_events.lock().map_err(|_| "lock")?.len(),
+        initial_mounts,
+        "own-space avatar should not re-emit image loads on tab/profile/list updates"
+    );
+    let removed = own_removals.lock().map_err(|_| "lock")?;
+    for id in own_avatar_ids {
+        assert!(
+            !removed.contains(&id),
+            "own-space avatar node {id:?} should not be unmounted across tab/profile/list updates"
+        );
+    }
+    Ok(())
+}
+
+#[component]
+fn ReactiveAvatarHarness() -> impl IntoElement {
+    let url: Signal<Option<String>> = signal(None);
+    let tick = signal(0u32);
+    on_host_event("avatar.cmd", move |event| {
+        let Some(cmd) = event.as_str() else { return };
+        match cmd {
+            "set-a" => url.set(Some("https://i0.hdslb.com/bfs/face/a.jpg".into())),
+            "set-b" => url.set(Some("https://i0.hdslb.com/bfs/face/b.jpg".into())),
+            "clear" => url.set(None),
+            "tick" => tick.update(|n| *n += 1),
+            _ => {}
+        }
+    });
+    view()
+        .test_id("avatar-root")
+        .child(ui_nsh_widgets::UserCard::reactive_avatar(
+            move || url.get(),
+            || 56.,
+        ))
+        .child(text(move || format!("tick {}", tick.get())))
+}
+
+#[test]
+fn reactive_avatar_hides_placeholder_after_load_and_resets_only_on_url_change() -> Result<(), String>
+{
+    use std::sync::{Arc, Mutex};
+
+    let mut cfg = EngineConfig::new(windowed_root::<ReactiveAvatarHarness>());
+    cfg.environment.os = Os::Android;
+    cfg.viewport = Size {
+        width: px(360.),
+        height: px(200.),
+    };
+    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+    let images = Arc::new(Mutex::new(
+        Vec::<(nsh_core::NodeId, String, Option<f32>)>::new(),
+    ));
+    let icons = Arc::new(Mutex::new(Vec::<nsh_core::NodeId>::new()));
+    let removals = Arc::new(Mutex::new(Vec::<nsh_core::NodeId>::new()));
+    let img_log = images.clone();
+    let icon_log = icons.clone();
+    let rm_log = removals.clone();
+    ui.observe(move |_, batch: &nsh_core::MountBatch| {
+        for item in &batch.items {
+            match item {
+                nsh_core::MountItem::Image {
+                    id,
+                    source: Some(source),
+                    options,
+                    ..
+                } => {
+                    if let Ok(mut log) = img_log.lock() {
+                        log.push((*id, source.uri.to_string(), options.fade_ms));
+                    }
+                }
+                nsh_core::MountItem::Create {
+                    id,
+                    kind: nsh_core::ViewKind::Canvas,
+                } => {
+                    if let Ok(mut log) = icon_log.lock() {
+                        log.push(*id);
+                    }
+                }
+                nsh_core::MountItem::Remove { id } | nsh_core::MountItem::Delete { id } => {
+                    if let Ok(mut log) = rm_log.lock() {
+                        log.push(*id);
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+    ui.first_render().map_err(|e| e.to_string())?;
+    assert!(images.lock().map_err(|_| "lock")?.is_empty());
+    let first_icon = *icons
+        .lock()
+        .map_err(|_| "lock")?
+        .last()
+        .ok_or("expected initial fallback icon")?;
+
+    ui.send_host_event("avatar.cmd", json!("set-a"))?;
+    let (img_id, uri, fade_ms) = images
+        .lock()
+        .map_err(|_| "lock")?
+        .last()
+        .cloned()
+        .ok_or("expected avatar image after set-a")?;
+    assert_eq!(uri, "https://i0.hdslb.com/bfs/face/a.jpg");
+    assert_eq!(fade_ms, Some(0.0));
+    assert!(!removals.lock().map_err(|_| "lock")?.contains(&first_icon));
+
+    ui.engine().control().dispatch_event(
+        img_id,
+        nsh_core::EventKind::Load,
+        nsh_core::EventPayload::Image(Size::new(DevicePixels(160), DevicePixels(160))),
+    );
+    ui.send_host_event("avatar.cmd", json!("tick"))?;
+    ui.wait_for("text:tick 1")?;
+    assert!(removals.lock().map_err(|_| "lock")?.contains(&first_icon));
+
+    let img_count = images.lock().map_err(|_| "lock")?.len();
+    let icon_count = icons.lock().map_err(|_| "lock")?.len();
+    ui.send_host_event("avatar.cmd", json!("set-a"))?;
+    ui.send_host_event("avatar.cmd", json!("tick"))?;
+    ui.wait_for("text:tick 2")?;
+    assert_eq!(images.lock().map_err(|_| "lock")?.len(), img_count);
+    assert_eq!(icons.lock().map_err(|_| "lock")?.len(), icon_count);
+
+    ui.send_host_event("avatar.cmd", json!("set-b"))?;
+    ui.send_host_event("avatar.cmd", json!("tick"))?;
+    ui.wait_for("text:tick 3")?;
+    let (next_id, next_uri, _) = images
+        .lock()
+        .map_err(|_| "lock")?
+        .last()
+        .cloned()
+        .ok_or("expected avatar image after set-b")?;
+    assert_eq!(next_id, img_id);
+    assert_eq!(next_uri, "https://i0.hdslb.com/bfs/face/b.jpg");
+    let second_icon = *icons
+        .lock()
+        .map_err(|_| "lock")?
+        .last()
+        .ok_or("expected fallback icon while loading new url")?;
+    assert_ne!(second_icon, first_icon);
+
+    ui.engine().control().dispatch_event(
+        img_id,
+        nsh_core::EventKind::Load,
+        nsh_core::EventPayload::Image(Size::new(DevicePixels(160), DevicePixels(160))),
+    );
+    ui.send_host_event("avatar.cmd", json!("tick"))?;
+    ui.wait_for("text:tick 4")?;
+    assert!(removals.lock().map_err(|_| "lock")?.contains(&second_icon));
+
+    let icons_before_clear = icons.lock().map_err(|_| "lock")?.len();
+    ui.send_host_event("avatar.cmd", json!("clear"))?;
+    ui.send_host_event("avatar.cmd", json!("set-b"))?;
+    ui.send_host_event("avatar.cmd", json!("tick"))?;
+    ui.wait_for("text:tick 5")?;
+    assert!(icons.lock().map_err(|_| "lock")?.len() > icons_before_clear);
+    Ok(())
+}
+
+#[component]
+fn CreatorFollowStabilityHarness() -> impl IntoElement {
+    crate::with_shell(|shell| {
+        let b = browser(shell);
+        b.follows.observe(b);
+        let peer_uid = uid(2002);
+        let other_peer = uid(3003);
+        let viewer_uid = uid(1001);
+        b.mine_state.user.set(User {
+            id: Some(viewer_uid),
+            name: "测试账号".into(),
+            ..Default::default()
+        });
+        b.route.set(Browse::Creator(
+            Location {
+                uid: peer_uid,
+                shelf: Shelf::Uploads,
+            }
+            .into(),
+        ));
+        b.creator.apply(&sample_creator_rich_uploads(2002), false);
+        b.creator.owner.replace(Some(peer_uid));
+        on_host_event("test.cmd", move |event| {
+            let Some(cmd) = event.as_str() else { return };
+            match cmd {
+                "seed-following" => b.follows.seed_following(peer_uid, true),
+                "open-home" => b.route.set(Browse::Creator(
+                    Location {
+                        uid: peer_uid,
+                        shelf: Shelf::Overview,
+                    }
+                    .into(),
+                )),
+                "open-dynamics" => b.route.set(Browse::Creator(
+                    Location {
+                        uid: peer_uid,
+                        shelf: Shelf::Posts,
+                    }
+                    .into(),
+                )),
+                "open-uploads" => b.route.set(Browse::Creator(
+                    Location {
+                        uid: peer_uid,
+                        shelf: Shelf::Uploads,
+                    }
+                    .into(),
+                )),
+                "open-videos" => b.route.set(Browse::Creator(
+                    Location {
+                        uid: peer_uid,
+                        shelf: Shelf::Videos,
+                    }
+                    .into(),
+                )),
+                "open-collections" => b.route.set(Browse::Creator(
+                    Location {
+                        uid: peer_uid,
+                        shelf: Shelf::Collections,
+                    }
+                    .into(),
+                )),
+                "open-medals" => b.route.set(Browse::Creator(
+                    Location {
+                        uid: peer_uid,
+                        shelf: Shelf::Medals,
+                    }
+                    .into(),
+                )),
+                "bump-revision" => b.revision.update(|n| *n += 1),
+                "switch-creator" => {
+                    b.creator.apply(&sample_creator_rich_uploads(3003), false);
+                    b.creator.owner.replace(Some(other_peer));
+                    b.route.set(Browse::Creator(
+                        Location {
+                            uid: other_peer,
+                            shelf: Shelf::Uploads,
+                        }
+                        .into(),
+                    ));
+                }
+                _ => {}
+            }
+        });
+        view()
+            .size_full()
+            .bg(tokens::BG)
+            .child(if shell.family == UiFamily::Phone {
+                b.phone_workspace()
+            } else {
+                b.large_workspace()
+            })
+    })
+}
+
+#[test]
+fn creator_follow_button_stays_stable_across_space_tab_and_subfilter_switches() -> Result<(), String>
+{
+    for (width, height, dp) in [(360., 800., 360), (800., 600., 800)] {
+        let (_dir, mut ui) = start_harness::<CreatorFollowStabilityHarness>(width, height, dp)?;
+        ui.wait_for("id:follow-2002")?;
+        ui.send_host_event("test.cmd", json!("seed-following"))?;
+        ui.wait_for("text:已关注")?;
+        let follow_id = ui.screen().id("id:follow-2002")?;
+
+        for cmd in [
+            "open-home",
+            "bump-revision",
+            "open-dynamics",
+            "bump-revision",
+            "open-uploads",
+            "open-videos",
+            "bump-revision",
+            "open-collections",
+            "bump-revision",
+            "open-medals",
+        ] {
+            ui.send_host_event("test.cmd", json!(cmd))?;
+            assert!(
+                ui.shows("已关注"),
+                "follow state reset after {cmd} at {width}x{height}"
+            );
+            assert!(
+                !ui.shows("+ 关注"),
+                "follow button flashed unfollowed after {cmd} at {width}x{height}"
+            );
+            assert_eq!(
+                ui.screen().id("id:follow-2002")?,
+                follow_id,
+                "follow button remounted after {cmd} at {width}x{height}"
+            );
+        }
+
+        ui.send_host_event("test.cmd", json!("switch-creator"))?;
+        ui.wait_for("id:follow-3003")?;
+        assert!(
+            ui.shows("+ 关注") && !ui.shows("已关注"),
+            "switching to another creator should reset follow state at {width}x{height}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn space_subfilters_inline_when_row_fits_and_wrap_on_narrow_or_large_font() -> Result<(), String> {
+    let assert_inline = |ui: &mut Headless,
+                         primary_id: &str,
+                         last_tab_id: &str,
+                         subfilters_id: &str,
+                         width: f32,
+                         label: &str|
+     -> Result<(), String> {
+        let primary = ui.screen().layout(primary_id)?.ok_or(primary_id)?;
+        let last_tab = ui.screen().layout(last_tab_id)?.ok_or(last_tab_id)?;
+        let subfilters = ui.screen().layout(subfilters_id)?.ok_or(subfilters_id)?;
+        assert!(
+            !subfilters.clipped && !subfilters.hidden,
+            "{label}: subfilters visible"
+        );
+        assert!(
+            subfilters.bounds.origin.y.0 >= primary.bounds.origin.y.0 - 1.
+                && subfilters.bounds.origin.y.0 + subfilters.bounds.size.height.0
+                    <= primary.bounds.origin.y.0 + primary.bounds.size.height.0 + 1.,
+            "{label}: subfilters should sit inline inside primary row"
+        );
+        assert!(
+            subfilters.bounds.origin.x.0
+                >= last_tab.bounds.origin.x.0 + last_tab.bounds.size.width.0 + 8.,
+            "{label}: subfilters should keep clear gap right of last tab"
+        );
+        assert!(
+            subfilters.bounds.origin.x.0 + subfilters.bounds.size.width.0 <= width + 0.5,
+            "{label}: subfilters should stay inside viewport"
+        );
+        Ok(())
+    };
+    let assert_wrapped = |ui: &mut Headless,
+                          primary_id: &str,
+                          subfilters_id: &str,
+                          label: &str|
+     -> Result<(), String> {
+        let primary = ui.screen().layout(primary_id)?.ok_or(primary_id)?;
+        let subfilters = ui.screen().layout(subfilters_id)?.ok_or(subfilters_id)?;
+        assert!(
+            !subfilters.clipped && !subfilters.hidden,
+            "{label}: subfilters visible"
+        );
+        assert!(
+            subfilters.bounds.origin.y.0
+                >= primary.bounds.origin.y.0 + primary.bounds.size.height.0 - 1.,
+            "{label}: subfilters should wrap below primary row"
+        );
+        Ok(())
+    };
+
+    {
+        let (_dir, mut ui) = start_harness::<OwnSpaceHarness>(360., 800., 360)?;
+        ui.wait_for("id:mine-page")?;
+        ui.send_host_event("test.cmd", json!("open-own"))?;
+        ui.wait_for("id:own-space-subfilters")?;
+        assert_wrapped(
+            &mut ui,
+            "id:own-space-primary-tabs",
+            "id:own-space-subfilters",
+            "own 360dp",
+        )?;
+
+        for w in [393., 411., 421.] {
+            ui.set_viewport(Size {
+                width: px(w),
+                height: px(800.),
+            })?;
+            assert_inline(
+                &mut ui,
+                "id:own-space-primary-tabs",
+                "id:space-profile",
+                "id:own-space-subfilters",
+                w,
+                &format!("own {w}dp"),
+            )?;
+        }
+
+        ui.set_viewport(Size {
+            width: px(411.),
+            height: px(800.),
+        })?;
+        ui.set_environment("large font", |env| env.font_scale = 1.3)?;
+        assert_wrapped(
+            &mut ui,
+            "id:own-space-primary-tabs",
+            "id:own-space-subfilters",
+            "own 411dp font 1.3",
+        )?;
+        ui.set_environment("normal font", |env| env.font_scale = 1.0)?;
+        assert_inline(
+            &mut ui,
+            "id:own-space-primary-tabs",
+            "id:space-profile",
+            "id:own-space-subfilters",
+            411.,
+            "own 411dp font restored",
+        )?;
+
+        ui.send_host_event("test.cmd", json!("open-rich-uploads"))?;
+        ui.wait_for("id:own-space-subfilters >> id:space-subfilters-strip")?;
+        assert_wrapped(
+            &mut ui,
+            "id:own-space-primary-tabs",
+            "id:own-space-subfilters",
+            "own 411dp rich uploads",
+        )?;
+
+        ui.set_viewport(Size {
+            width: px(760.),
+            height: px(360.),
+        })?;
+        ui.send_host_event("test.cmd", json!("open-own"))?;
+        ui.wait_for("id:own-space-subfilters >> id:space-subfilters-segmented")?;
+        assert_inline(
+            &mut ui,
+            "id:own-space-primary-tabs",
+            "id:space-profile",
+            "id:own-space-subfilters",
+            760.,
+            "own landscape 760dp",
+        )?;
+    }
+
+    {
+        let (_dir, mut ui) = start_harness::<PublicSpaceDmHarness>(411., 800., 411)?;
+        ui.wait_for("id:creator-subfilters")?;
+        assert_wrapped(
+            &mut ui,
+            "id:creator-primary-tabs",
+            "id:creator-subfilters",
+            "creator 411dp portrait",
+        )?;
+
+        ui.set_viewport(Size {
+            width: px(760.),
+            height: px(360.),
+        })?;
+        ui.set_environment("landscape right cutout", |env| {
+            env.safe_area.right = px(48.);
+        })?;
+        assert_inline(
+            &mut ui,
+            "id:creator-primary-tabs",
+            "id:space-tab-3",
+            "id:creator-subfilters",
+            760.,
+            "creator 760dp landscape",
+        )?;
+        let banner = ui
+            .screen()
+            .layout("id:creator-banner")?
+            .ok_or("creator-banner")?;
+        let subfilters = ui
+            .screen()
+            .layout("id:creator-subfilters")?
+            .ok_or("creator-subfilters")?;
+        assert!(
+            ((subfilters.bounds.origin.x.0 + subfilters.bounds.size.width.0)
+                - (banner.bounds.origin.x.0 + banner.bounds.size.width.0))
+                .abs()
+                <= 2.,
+            "landscape inline subfilters should align flush with banner right edge"
+        );
+        ui.set_environment("clear right cutout", |env| {
+            env.safe_area.right = px(0.);
+        })?;
+    }
+
+    {
+        let (_dir, mut own) = start_harness::<OwnSpaceHarness>(1280., 800., 800)?;
+        own.wait_for("id:mine-page")?;
+        own.send_host_event("test.cmd", json!("open-own"))?;
+        own.wait_for("id:own-space-subfilters")?;
+        assert_inline(
+            &mut own,
+            "id:own-space-primary-tabs",
+            "id:space-profile",
+            "id:own-space-subfilters",
+            1280.,
+            "own tablet dynamics",
+        )?;
+        own.send_host_event("test.cmd", json!("open-rich-uploads"))?;
+        own.wait_for("id:own-space-subfilters >> id:space-subfilters-strip")?;
+        assert_inline(
+            &mut own,
+            "id:own-space-primary-tabs",
+            "id:space-profile",
+            "id:own-space-subfilters",
+            1280.,
+            "own tablet rich uploads",
+        )?;
+    }
+
+    {
+        let (_dir, mut creator) = start_harness::<PublicSpaceDmHarness>(1280., 800., 800)?;
+        creator.wait_for("id:creator-subfilters")?;
+        assert_inline(
+            &mut creator,
+            "id:creator-primary-tabs",
+            "id:space-tab-3",
+            "id:creator-subfilters",
+            1280.,
+            "creator tablet uploads",
+        )?;
+        creator.send_host_event("test.cmd", json!("open-rich-uploads"))?;
+        creator.wait_for("id:creator-subfilters >> id:space-subfilters-strip")?;
+        assert_inline(
+            &mut creator,
+            "id:creator-primary-tabs",
+            "id:space-tab-3",
+            "id:creator-subfilters",
+            1280.,
+            "creator tablet rich uploads",
+        )?;
+    }
     Ok(())
 }

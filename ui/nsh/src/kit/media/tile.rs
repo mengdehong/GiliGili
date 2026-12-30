@@ -1,5 +1,10 @@
 use super::*;
 
+pub(crate) trait CardPreview {
+    fn cover(&self, cover: View) -> View;
+    fn bind(&self, card: View) -> View;
+}
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub struct TileState {
     pub focused: bool,
@@ -24,6 +29,20 @@ impl VideoTile {
         options: impl Fn() + Copy + 'static,
         creator: impl Fn() + Copy + 'static,
     ) -> View {
+        self.grid_revealed(index, state, open, options, creator, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn grid_revealed(
+        self,
+        index: impl Fn() -> usize + Copy + 'static,
+        state: impl Fn() -> TileState + 'static,
+        open: impl Fn() + 'static,
+        options: impl Fn() + Copy + 'static,
+        creator: impl Fn() + Copy + 'static,
+        reveal: Option<RevealSlot>,
+        preview: Option<&dyn CardPreview>,
+    ) -> View {
         let state = computed(state);
         let focused = move || state.get().focused;
         let ranked = move || state.get().ranked;
@@ -31,7 +50,7 @@ impl VideoTile {
         let hovered = signal(false);
         let ctx = self.cover.ctx;
         let policy = ctx.get_untracked();
-        let overflow = policy.card_shows_overflow_button();
+        let overflow = policy.card_shows_overflow_button() || preview.is_some();
         let has_menu = move || {
             state.get().has_menu && (overflow || policy.is_tv() && (focused() || hovered.get()))
         };
@@ -48,7 +67,7 @@ impl VideoTile {
         };
         let art = self
             .cover
-            .render(Format::Grid(geo))
+            .render_revealed(Format::Grid(geo), reveal)
             .w_full()
             .child(dynamic(move || {
                 if ranked() || geo.get().portrait {
@@ -97,61 +116,16 @@ impl VideoTile {
                 }
                 let label = read().badge.clone()?;
                 Some(PosterCard::badge(label, geo.get().scale))
-            }))
-            .child(when(ranked, move || {
-                view()
-                    .absolute()
-                    .top(px(6.))
-                    .left(px(6.))
-                    .rounded(px(tokens::radius::XS))
-                    .px(px(7.))
-                    .py(px(3.))
-                    .bg(move || {
-                        if index() < 3 {
-                            tokens::ACCENT_ACTIVE.rgba()
-                        } else {
-                            rgb(tokens::player::COVER_BADGE)
-                                .opacity(tokens::player::COVER_BADGE_ALPHA)
-                        }
-                    })
-                    .child(
-                        text(move || (index() + 1).to_string())
-                            .text_size(
-                                move || px(TypeScale::for_distance(ctx.get().distance).label),
-                            )
-                            .text_color(rgb(tokens::player::INK))
-                            .font_weight(FontWeight::BOLD)
-                            .number_of_lines(1),
-                    )
             }));
-        let caption = if large {
-            self.large_caption(state, hovered, index, creator, options)
+        let art = match preview {
+            Some(preview) => preview.cover(art),
+            None => art,
+        };
+        let caption = self.caption(state, hovered, index, creator, options, overflow);
+        let caption = if let Some(slot) = reveal {
+            caption.bind_opacity(&slot.text)
         } else {
-            view()
-                .child(
-                    ui_nsh_widgets::tile_title(
-                        text(move || read().title.clone()),
-                        move || ui_nsh_widgets::TitleMetrics {
-                            size: geo.get().title,
-                            line_height: geo.get().title_line(),
-                            single_line: state.get().single_line,
-                        },
-                        FontWeight(design::CARD_WEIGHT),
-                        tokens::INK,
-                    )
-                    .mt(px(design::TITLE_GAP)),
-                )
-                .child(
-                    self.metadata(
-                        state,
-                        text(move || read().owner.clone())
-                            .number_of_lines(1)
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(tokens::MUTED)
-                            .text_size(move || px(geo.get().metadata)),
-                    ),
-                )
+            caption
         };
         let base = VideoCard::content(summary, art, caption)
             .p(move || {
@@ -179,7 +153,7 @@ impl VideoTile {
                     .items_center()
                     .justify_center()
                     .bg(move || tokens::status::DANGER_TINT.rgba().opacity(0.92))
-                    .child(icon(ERASE, 20., || tokens::status::DANGER.rgba()))
+                    .child(icon_bold(ERASE, 20., || tokens::status::DANGER.rgba()))
             }));
 
         let primary = if large {
@@ -191,7 +165,11 @@ impl VideoTile {
                 options,
             )
         } else {
-            let base = with_card_menu(base.on_press(open), options);
+            let base = base.on_press(open);
+            let base = match preview {
+                Some(preview) => preview.bind(base),
+                None => with_card_menu(base, options),
+            };
             focus_card_chrome(base, ctx, focused, tokens::radius::LG).bg(move || {
                 if shows_focus(ctx.get(), focused()) {
                     tokens::FOCUS_SURFACE.rgba()
@@ -213,9 +191,7 @@ impl VideoTile {
                         .items_center()
                         .justify_center()
                         .w(move || px(geo.get().menu_width() + TileMetrics::INSET))
-                        .h(move || {
-                            px(design::METADATA_HEIGHT * geo.get().scale + 2. * TileMetrics::INSET)
-                        })
+                        .h(move || px(geo.get().metadata_height + 2. * TileMetrics::INSET))
                         .pr(px(TileMetrics::INSET))
                         .child(icon(MORE_HORIZ, 18., || tokens::MUTED.rgba()))
                 }));
@@ -236,42 +212,52 @@ impl VideoTile {
                 .pr(px(2.))
                 .pb(move || {
                     px(
-                        ((geo.get().metadata * 2. - 16.) / 2. + tokens::focus::POINTER_BORDER)
+                        ((geo.get().metadata_height - 16.) / 2. + tokens::focus::POINTER_BORDER)
                             .max(4.),
                     )
                 })
                 .child(icon(MORE_VERT, 16., || tokens::MUTED.rgba()))
         }))
     }
-    fn large_caption(
+    fn caption(
         self,
         state: Memo<TileState>,
         hovered: Signal<bool>,
         index: impl Fn() -> usize + Copy + 'static,
         creator: impl Fn() + Copy + 'static,
         options: impl Fn() + Copy + 'static,
+        overflow: bool,
     ) -> View {
-        let policy = self.cover.ctx.get_untracked();
-        let reserve_menu = policy.is_tv() || policy.card_shows_overflow_button();
         let geo = self.metrics;
         let data = self.cover.data;
-        let meta_height = move || design::METADATA_HEIGHT * geo.get().scale;
+        let policy = self.cover.ctx.get_untracked();
+        let phone = policy.is_phone();
+        let meta_height = move || geo.get().metadata_height;
         let owner = move || {
             dynamic(move || {
                 let portrait = geo.get().portrait;
                 ui_nsh_widgets::tile_owner(
                     move || data.get().owner.clone(),
-                    move || geo.get().scale,
+                    move || geo.get().owner_scale(phone),
                     portrait,
-                    (if portrait { tokens::MUTED } else { tokens::INK }).rgba(),
+                    move || {
+                        if portrait {
+                            tokens::MUTED.rgba()
+                        } else if policy.is_tv() {
+                            tokens::INK.rgba()
+                        } else {
+                            tokens::INK.rgba().blend(tokens::MUTED.rgba().opacity(0.4))
+                        }
+                    },
                 )
             })
+            .into_element()
         };
         ui_nsh_widgets::tile_caption(
             move || data.get().title.clone(),
             move || ui_nsh_widgets::TitleMetrics {
                 size: geo.get().title,
-                line_height: geo.get().title_line(),
+                line_height: geo.get().title_line,
                 single_line: state.get().single_line,
             },
             FontWeight(design::CARD_WEIGHT),
@@ -285,34 +271,59 @@ impl VideoTile {
             },
             self.metadata(
                 state,
-                when(
-                    move || state.get().creator,
-                    move || {
-                        view()
-                            .flex_1()
-                            .min_w_0()
-                            .h(move || px(meta_height()))
-                            .justify_center()
-                            .role(AccessibilityRole::Button)
-                            .bind_test_id(move || format!("card-owner-{}", index()))
-                            .label(move || format!("打开 {} 的主页", data.get().owner))
-                            .tooltip(super::super::controls::icon_hint("打开 UP 主空间"))
-                            .on_press(creator)
-                            .when(!reserve_menu, |v| with_card_menu(v, options))
-                            .hover(|v| v.bg(tokens::SELECTION))
-                            .child(owner())
-                    },
-                )
-                .otherwise(move || view().flex_1().min_w_0().child(owner())),
+                overflow,
+                self.creator_slot(state, index, creator, options, meta_height, owner),
             ),
         )
         .mt(move || px(design::TITLE_GAP * geo.get().scale))
     }
-    fn metadata(self, state: Memo<TileState>, owner: impl IntoElement) -> View {
+    fn creator_slot(
+        self,
+        state: Memo<TileState>,
+        index: impl Fn() -> usize + Copy + 'static,
+        creator: impl Fn() + Copy + 'static,
+        options: impl Fn() + Copy + 'static,
+        height: impl Fn() -> f32 + Copy + 'static,
+        owner: impl Fn() -> AnyElement + Copy + 'static,
+    ) -> impl IntoElement {
+        let policy = self.cover.ctx.get_untracked();
+        let large = policy.family() == UiFamily::LargeScreen;
+        let data = self.cover.data;
+        when(
+            move || state.get().creator,
+            move || {
+                view()
+                    .flex_1()
+                    .min_w_0()
+                    .h(move || px(height()))
+                    .justify_center()
+                    .rounded(px(tokens::radius::XS))
+                    .when(!large, |v| {
+                        v.hit_slop(EdgeInsets {
+                            top: px(4.),
+                            bottom: px(8.),
+                            left: px(4.),
+                            right: px(0.),
+                        })
+                    })
+                    .role(AccessibilityRole::Button)
+                    .bind_test_id(move || format!("card-owner-{}", index()))
+                    .label(move || format!("打开 {} 的主页", data.get().owner))
+                    .tooltip(super::super::controls::icon_hint("打开 UP 主空间"))
+                    .on_press(creator)
+                    .when(!policy.is_tv(), |v| with_card_menu(v, options))
+                    .hover(|v| v.bg(tokens::SELECTION))
+                    .active(|v| v.opacity(0.65))
+                    .child(owner())
+            },
+        )
+        .otherwise(move || view().flex_1().min_w_0().child(owner()))
+    }
+    fn metadata(self, state: Memo<TileState>, overflow: bool, owner: impl IntoElement) -> View {
         let geo = self.metrics;
         let policy = self.cover.ctx.get_untracked();
         let phone = policy.is_phone();
-        let reserve_menu = policy.is_tv() || policy.card_shows_overflow_button();
+        let reserve_menu = policy.is_tv() || overflow;
         let menu = move || {
             if !reserve_menu || !state.get().has_menu {
                 0.
@@ -343,8 +354,18 @@ impl VideoTile {
             let g = geo.get();
             let scale = font_scale();
             let font = format!("{}px sans-serif", g.metadata * scale);
-            let owner_size = if phone { g.metadata } else { 12. * g.scale };
-            let owner_width = video.owner.chars().take(5).count() as f32 * owner_size * scale;
+            let owner_size = 12. * g.owner_scale(phone) * scale;
+            let end = video.owner.char_indices().nth(5);
+            let owner = end.map_or(video.owner.as_str(), |(end, _)| &video.owner[..end]);
+            let minimum = if phone && end.is_some() {
+                5. * owner_size
+            } else {
+                0.
+            };
+            let owner_width = measure_text(&format!("500 {owner_size}px sans-serif"), owner)
+                .0
+                .max(minimum)
+                .ceil();
             let mut remaining = g.inner_width - menu() - owner_width;
             let mut fits = |count: &u64| {
                 let needed =
@@ -375,13 +396,7 @@ impl VideoTile {
         });
         ui_nsh_widgets::tile_metadata(
             move || px(gap()),
-            move || {
-                px(if phone {
-                    geo.get().metadata * 2.
-                } else {
-                    design::METADATA_HEIGHT * geo.get().scale
-                })
-            },
+            move || px(geo.get().metadata_height),
             move || px(menu()),
         )
         .child(owner)
@@ -402,6 +417,16 @@ impl VideoTile {
                     .text_size(move || px(geo.get().metadata))
             },
         ))
+    }
+}
+
+impl TileMetrics {
+    fn owner_scale(self, phone: bool) -> f32 {
+        if phone {
+            self.metadata / 12.
+        } else {
+            self.scale
+        }
     }
 }
 

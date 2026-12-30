@@ -13,12 +13,18 @@ use crate::{
     },
     tokens::{self, ControlContext, ControlScale, TypeScale},
 };
-use mobile_client::{
+use navigation::{Item, Tab, step};
+use nsh_client::{
     catalog,
     search::{Destination, Query},
 };
-use navigation::{Item, Tab, step};
 use words::Words;
+
+#[derive(Default)]
+pub(crate) struct Cache {
+    default: Option<Recent<Option<app_core::search::SearchDefault>>>,
+    directory: [Option<Recent<Vec<String>>>; 2],
+}
 
 #[derive(Clone, Copy)]
 struct Search {
@@ -56,6 +62,7 @@ pub(super) enum Area {
 }
 
 pub(super) enum Selection {
+    Link(nsh_client::incoming::Incoming),
     Content(Destination),
     Topics(String),
 }
@@ -165,28 +172,39 @@ fn page(
     };
     if panel.is_global() && options.is_some_and(|o| o.default_word) {
         let owner = shell.identity_epoch.get_untracked();
-        shell.load(
-            panel.default_request,
-            Priority::Background,
-            mobile_client::search::hints::default_word,
-            move |result| {
-                if shell.identity_epoch.get_untracked() == owner
-                    && lifecycle() != Lifecycle::Background
-                    && let Ok(Some(item)) = result
-                {
-                    panel.default_word.set(Some(item));
-                }
-            },
-        );
+        let epoch = nsh_client::snapshots::epoch();
+        let cached = shell
+            .search_cache
+            .with(|cache| cache.default.as_ref()?.get(owner).cloned());
+        if let Some(item) = cached {
+            panel.default_word.set(item);
+        } else {
+            shell.load(
+                panel.default_request,
+                Priority::Background,
+                nsh_client::search::hints::default_word,
+                move |result| {
+                    if shell.identity_epoch.get_untracked() == owner
+                        && lifecycle() != Lifecycle::Background
+                        && let Ok(item) = result
+                    {
+                        shell.search_cache.with(|cache| {
+                            cache.default = Some(Recent::new(owner, epoch, item.clone()))
+                        });
+                        panel.default_word.set(item);
+                    }
+                },
+            );
+        }
     }
     if panel.is_global() && shell.preferences.with_untracked(|p| p.remember()) {
         panel.read_history();
     }
     if panel.is_global() {
-        panel.refresh_directory();
+        panel.refresh_directory(false);
         if !shell.tv
             && panel.visible(Tab::Suggestions)
-            && mobile_client::search::hints::suggestible(&panel.term.get_untracked())
+            && nsh_client::search::hints::suggestible(&panel.term.get_untracked())
         {
             panel.request_words(Tab::Suggestions);
         }
@@ -279,11 +297,11 @@ impl Search {
     fn auto_focus(self) -> bool {
         self.shell
             .policy_untracked()
-            .search_auto_focus(self.shell.fullscreen_input)
+            .search_auto_focus(self.shell.caps.fullscreen_input)
     }
 
     pub(super) fn can_voice_search(self) -> bool {
-        self.shell.voice_search && self.shell.policy_untracked().is_tv()
+        self.shell.caps.voice_search && self.shell.policy_untracked().is_tv()
     }
 
     fn voice_prompt(self) -> &'static str {
@@ -311,11 +329,9 @@ impl Search {
         self.listening.set(true);
         let prompt = self.voice_prompt();
         self.voice_request.start(async move {
-            let result = nsh_core::element::host_call_with(
-                "giligili.voiceSearch",
+            let result = crate::host::call_unbounded(
+                crate::host::VOICE_SEARCH,
                 serde_json::json!({ "prompt": prompt }),
-                nsh_core::host_channel::HostCallOptions::default()
-                    .timeout(std::time::Duration::ZERO),
             )
             .await;
             self.listening.set(false);
@@ -358,9 +374,8 @@ impl Search {
     }
 
     fn read_history(self) {
-        self.shell.load(
+        self.shell.load_local(
             self.read,
-            Priority::Interactive,
             catalog::search_history,
             move |result| match result {
                 Ok(terms) => {
@@ -482,7 +497,7 @@ impl Search {
             _ => term,
         };
         let (mut request, finish) = match self.scope {
-            Scope::Within(Area::Live, _) if mobile_client::live::room_input(term).is_none() => {
+            Scope::Within(Area::Live, _) if nsh_client::live::room_input(term).is_none() => {
                 self.error.set("请输入有效的直播间号或直播链接".into());
                 return;
             }
@@ -502,13 +517,13 @@ impl Search {
         self.input.blur();
         dismiss_keyboard();
         let recording =
-            mobile_client::history::recording(self.shell.preferences.with_untracked(|p| {
+            nsh_client::history::recording(self.shell.preferences.with_untracked(|p| {
                 p.remember() && p.search.is_some_and(|options| options.recording)
             }));
         self.shell.load(
             self.request,
             Priority::Interactive,
-            move |app| mobile_client::search::submit(app, request),
+            move |app| nsh_client::search::submit(app, request),
             move |result| {
                 self.pending.set(false);
                 match result {
@@ -554,7 +569,7 @@ impl Search {
                     && self.default_word.get_untracked().is_none()
                     && self.term.with_untracked(|v| v.trim().is_empty()) =>
             {
-                self.refresh_directory()
+                self.refresh_directory(true)
             }
             Item::Complete(i) => {
                 if !self.pending.get_untracked()
@@ -570,7 +585,7 @@ impl Search {
             }
             Item::Query | Item::Submit => self.submit(&self.term.get_untracked()),
             Item::Paste => self.paste_query(),
-            Item::Refresh => self.refresh_directory(),
+            Item::Refresh => self.refresh_directory(true),
             Item::Recording => {
                 self.input.blur();
                 dismiss_keyboard();
@@ -682,7 +697,7 @@ impl Search {
         let (limit, placeholder) = match self.scope {
             Scope::Within(Area::Live, _) => (2048, "直播间号或直播链接"),
             Scope::Within(Area::Topics, _) => (64u32, "搜索话题"),
-            Scope::Within(Area::Creator, _) => (80, "搜索当前栏目"),
+            Scope::Within(Area::Creator, _) => (80, "搜索空间内容"),
             Scope::Within(Area::Library, _) => (128, "搜索此列表"),
             Scope::Global(..) => (2048, "搜索关键词、BV 号或链接"),
         };
@@ -693,10 +708,6 @@ impl Search {
         let global = self.is_global();
         let field = if global {
             crate::kit::search::search_input(ctx, placeholder, limit)
-                .h_full()
-                .px(px(0.))
-                .rounded(px(0.))
-                .bg(tokens::transparent())
         } else {
             search_field(ctx, placeholder, limit, move || self.active(Item::Field))
         }
@@ -781,7 +792,7 @@ impl Search {
                                     },
                                 )
                                 .otherwise(move || {
-                                    self.shell.clipboard.then(|| {
+                                    self.shell.caps.clipboard.then(|| {
                                         field_action(
                                             ctx,
                                             COPY,

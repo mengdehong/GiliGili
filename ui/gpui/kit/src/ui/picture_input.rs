@@ -1,11 +1,13 @@
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{io::Write, sync::Arc};
+use std::path::{Path, PathBuf};
 
-use gpui_kit::{ClipboardEntry, ClipboardItem, Image, ImageFormat};
+#[cfg(not(target_arch = "wasm32"))]
+use gpui_kit::ImageFormat;
+use gpui_kit::{ClipboardEntry, ClipboardItem, Image};
+#[cfg(not(target_arch = "wasm32"))]
 use tempfile::NamedTempFile;
+#[cfg(not(target_arch = "wasm32"))]
 use url::Url;
 
 pub enum PictureInput {
@@ -42,20 +44,34 @@ impl PictureInput {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+type TempClipboardFile = Arc<NamedTempFile>;
+#[cfg(target_arch = "wasm32")]
+type TempClipboardFile = PathBuf;
+
 #[derive(Clone)]
 pub enum PictureSource {
     File(PathBuf),
-    Clipboard(Arc<NamedTempFile>),
+    Clipboard(TempClipboardFile),
 }
 
 impl PictureSource {
     pub fn path(&self) -> &Path {
         match self {
             Self::File(path) => path,
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Clipboard(file) => file.path(),
+            #[cfg(target_arch = "wasm32")]
+            Self::Clipboard(path) => path.as_path(),
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn from_clipboard(_image: Image) -> Result<Self, String> {
+        Err("Web 端暂不支持剪贴板临时图片文件。".into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn from_clipboard(image: Image) -> Result<Self, String> {
         let format = image::guess_format(&image.bytes).map_err(|_| "无法读取剪贴板图片。".to_owned())?;
         let (format, bytes) = match format {
@@ -88,6 +104,12 @@ impl PartialEq for PictureSource {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn clipboard_image_paths(_text: &str) -> Option<Vec<PathBuf>> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn clipboard_image_paths(text: &str) -> Option<Vec<PathBuf>> {
     let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty()).peekable();
     if matches!(lines.peek(), Some(&"copy" | &"cut")) {

@@ -1,4 +1,7 @@
 import UIKit
+#if os(iOS)
+import WebKit
+#endif
 
 @main
 final class GiliGiliApplication: UIResponder, UIApplicationDelegate {
@@ -53,6 +56,11 @@ final class GiliGiliScene: UIResponder, UIWindowSceneDelegate {
     }
 
     #if os(iOS)
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        DownloadActivityPresenter.shared.resume()
+        (window?.rootViewController as? GiliGiliController)?.consumeSharedLink()
+    }
+
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
         guard let controller = window?.rootViewController as? GiliGiliController else { return }
         for context in URLContexts {
@@ -195,6 +203,8 @@ final class GiliGiliController: UIViewController {
     private var lastCanRotate: Bool?
     private var inPiP = false
     private var pendingURLs: [URL] = []
+    private var lastDirectLink = Date.distantPast
+    private let clipboard = ClipboardSuggestions()
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var backgroundGraceTimer: Task<Void, Never>?
     #endif
@@ -350,6 +360,7 @@ final class GiliGiliController: UIViewController {
             accountOpen = open
             #if os(iOS)
             if open {
+                clipboard.cancel()
                 GiliGiliVideoSurface.stopAllPiP(in: view)
             }
             #endif
@@ -385,6 +396,7 @@ final class GiliGiliController: UIViewController {
     func setPiPActive(_ active: Bool) {
         guard inPiP != active else { return }
         inPiP = active
+        if active { clipboard.cancel() }
         if let host {
             giligili_pip_mode(host, active)
         }
@@ -408,6 +420,39 @@ final class GiliGiliController: UIViewController {
     }
 
     func receiveIncomingURL(_ url: URL) {
+        clipboard.skip()
+        lastDirectLink = Date()
+        enqueueIncomingURL(url)
+    }
+
+    func consumeSharedLink() {
+        let cutoff = lastDirectLink
+        Task { [weak self] in
+            let stored = await Task.detached { ShareInbox.shared()?.take(after: cutoff) }.value
+            guard let self, self.lastDirectLink == cutoff else { return }
+            if let stored {
+                self.clipboard.skip()
+                self.enqueueIncomingURL(stored)
+            } else if self.view.window?.windowScene?.activationState == .foregroundActive {
+                self.checkClipboard()
+            }
+        }
+    }
+
+    func enableClipboard(_ enabled: Bool) {
+        clipboard.enabled = enabled
+    }
+
+    private func checkClipboard() {
+        guard !accountOpen, !inPiP else { return }
+        clipboard.check { [weak self] link in
+            guard let self, let host = self.host, !self.accountOpen, !self.inPiP,
+                  self.view.window?.windowScene?.activationState == .foregroundActive else { return }
+            link.withCString { giligili_clipboard_suggestion(host, $0) }
+        }
+    }
+
+    private func enqueueIncomingURL(_ url: URL) {
         if host != nil {
             deliverIncomingURL(url)
         } else if pendingURLs.count < 8 {
@@ -430,6 +475,7 @@ final class GiliGiliController: UIViewController {
     }
 
     func beginBackgroundGrace() {
+        clipboard.background()
         endBackgroundGrace()
         if BackgroundDownloads.shared.enterBackground() {
             return
@@ -503,6 +549,9 @@ final class GiliGiliController: UIViewController {
             releaseOrientation()
             return true
         }
+        if mode == "return_portrait" {
+            return returnToPortrait()
+        }
         guard fullscreen && canRotateNow(),
               let scene = view.window?.windowScene else {
             return false
@@ -549,6 +598,23 @@ final class GiliGiliController: UIViewController {
         }
         overriddenOrientation = true
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { _ in }
+    }
+
+    private func returnToPortrait() -> Bool {
+        let hadLock = lockedOrientations != nil
+        lockedOrientations = nil
+        overriddenOrientation = false
+        if hadLock {
+            setNeedsUpdateOfSupportedInterfaceOrientations()
+        }
+        guard canRotateNow(),
+              let scene = view.window?.windowScene else {
+            return false
+        }
+        if scene.effectiveGeometry.interfaceOrientation.isLandscape {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+        }
+        return true
     }
 
     private func releaseOrientation() {
@@ -661,6 +727,82 @@ func requestAppPiP(_ id: UInt64, _ parent: UInt, _ active: Bool) {
     #endif
 }
 
+@_cdecl("giligili_web_session")
+func handleWebSession(_ id: UInt64, _ bytes: UnsafePointer<UInt8>, _ length: Int) {
+    #if os(iOS)
+    let data = Data(bytes: bytes, count: length)
+    DispatchQueue.main.async {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let action = object["action"] as? String else {
+            giligili_web_session_result(id, false)
+            return
+        }
+        let store = WKWebsiteDataStore.default()
+        let allTypes = WKWebsiteDataStore.allWebsiteDataTypes()
+        if action == "clear" {
+            store.removeData(ofTypes: allTypes, modifiedSince: .distantPast) {
+                giligili_web_session_result(id, true)
+            }
+            return
+        }
+        guard action == "sync",
+              let origin = object["origin"] as? String,
+              let url = URL(string: origin),
+              url.scheme == "https",
+              let host = url.host?.lowercased(),
+              host == "bilibili.com" || host.hasSuffix(".bilibili.com"),
+              let rawCookies = object["cookies"] as? [[String: Any]] else {
+            giligili_web_session_result(id, false)
+            return
+        }
+        var parsed: [HTTPCookie] = []
+        for entry in rawCookies {
+            guard let name = entry["name"] as? String, !name.isEmpty,
+                  let value = entry["value"] as? String, !value.isEmpty else {
+                continue
+            }
+            let domain = (entry["domain"] as? String) ?? ".bilibili.com"
+            guard domain == ".bilibili.com" || domain == "bilibili.com" else { continue }
+            let path = (entry["path"] as? String) ?? "/"
+            var props: [HTTPCookiePropertyKey: Any] = [
+                .name: name,
+                .value: value,
+                .domain: domain,
+                .path: path,
+            ]
+            if (entry["secure"] as? Bool) ?? true {
+                props[.secure] = "TRUE"
+            }
+            if (entry["httpOnly"] as? Bool) ?? false {
+                props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE"
+            }
+            if let cookie = HTTPCookie(properties: props) {
+                parsed.append(cookie)
+            }
+        }
+        store.removeData(ofTypes: allTypes, modifiedSince: .distantPast) {
+            if parsed.isEmpty {
+                giligili_web_session_result(id, true)
+                return
+            }
+            let group = DispatchGroup()
+            for cookie in parsed {
+                group.enter()
+                store.httpCookieStore.setCookie(cookie) {
+                    group.leave()
+                }
+            }
+            group.notify(queue: .main) {
+                giligili_web_session_result(id, true)
+            }
+        }
+    }
+    #else
+    _ = (bytes, length)
+    giligili_web_session_result(id, false)
+    #endif
+}
+
 @_cdecl("giligili_clear_app_data")
 func clearAppData(_ id: UInt64, _ files: UnsafePointer<CChar>, _ cache: UnsafePointer<CChar>) {
     let filesPath = String(cString: files)
@@ -688,6 +830,17 @@ func clearAppData(_ id: UInt64, _ files: UnsafePointer<CChar>, _ cache: UnsafePo
                 try? manager.removeItem(at: item)
             }
         }
+        #if os(iOS)
+        DispatchQueue.main.async {
+            WKWebsiteDataStore.default().removeData(
+                ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+                modifiedSince: .distantPast
+            ) {
+                giligili_clear_app_data_result(id, credentialsCleared)
+            }
+        }
+        #else
         giligili_clear_app_data_result(id, credentialsCleared)
+        #endif
     }
 }

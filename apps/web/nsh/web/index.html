@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>GiliGili Web Client</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0d0f13;
+      color: #f3f4f6;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    #app {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module">
+    import { mountNshApp } from "./giligili-nsh-host.js";
+
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get("mode") === "live" ? "live" : "demo";
+    const deviceKind = params.get("device") || params.get("deviceKind") || undefined;
+    const theme = params.get("theme") || undefined;
+    const mediaBaseUrl = params.get("mediaBaseUrl") || undefined;
+    const apiBaseUrl = params.get("apiBaseUrl") || undefined;
+    const storageScope = params.get("scope") || undefined;
+
+    const container = document.getElementById("app");
+    mountNshApp(container, {
+      mode,
+      deviceKind,
+      theme,
+      mediaBaseUrl,
+      apiBaseUrl,
+      storageScope,
+      embedded: window.top !== window,
+    }).then((handle) => {
+      window.__giligiliNsh = handle;
+    });
+  </script>
+</body>
+</html>

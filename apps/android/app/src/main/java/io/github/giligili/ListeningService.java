@@ -16,7 +16,7 @@ import androidx.media3.common.C;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
-import com.longbridge.nsh.MainActivity;
+import io.github.giligili.island.NotificationSlot;
 
 /**
  * One explicitly selected audio track, scoped to its player and task. All
@@ -94,6 +94,8 @@ public final class ListeningService extends Service {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable expire = () -> end(false);
+    private final NotificationSlot slot = new NotificationSlot(this, NOTIFICATION,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK, CHANNEL);
     private Session current;
     private int lastStart;
 
@@ -143,6 +145,10 @@ public final class ListeningService extends Service {
             if (service != null && state.isForeground()) service.refresh();
         }
 
+        void metadataChanged() {
+            if (service != null && state.isForeground()) service.publish();
+        }
+
         void close() {
             if (service != null) service.detach(true);
             else transition(Event.STOP);
@@ -180,7 +186,7 @@ public final class ListeningService extends Service {
                     NotificationManager.IMPORTANCE_LOW));
             boolean playing = VideoSurface.playRequested(next.player);
             next.transition(playing ? Event.PROMOTED_PLAYING : Event.PROMOTED_PAUSED);
-            startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            showNotification();
             next.service = this;
             if (next.player instanceof MpvPlayer mpv) mpv.background(true);
             else ((ExoPlayer) next.player).setWakeMode(next.local ? C.WAKE_MODE_LOCAL : C.WAKE_MODE_NETWORK);
@@ -199,34 +205,35 @@ public final class ListeningService extends Service {
                 PendingIntent.FLAG_IMMUTABLE);
     }
 
-    private Notification notification() {
+    private void showNotification() {
         boolean playing = current.state() == State.FOREGROUND_PLAYING;
-        PendingIntent open = PendingIntent.getActivity(this, 0,
-                new Intent(this, MainActivity.class).setAction(Intent.ACTION_MAIN)
-                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP),
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        current.system.setActivity(open);
+        SystemPlayback session = current.system;
+        var media = new NotificationSlot.Playback(session.title(), session.artist(), current.owner.publicShareUrl(),
+                playing, session.artwork(), session.token());
+        slot.playback(media, this::notification);
+    }
+
+    private Notification.Builder notification(NotificationSlot.Playback media) {
+        boolean playing = media.playing();
         return new Notification.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.listening)
-                .setContentTitle(current.system.title())
-                .setContentText("GiliGili · 本集后台播放")
-                .setContentIntent(open)
+                .setSmallIcon(R.drawable.mark)
+                .setLargeIcon(media.artwork())
+                .setContentTitle(media.title())
+                .setContentText(media.artist())
+                .setContentIntent(current.system.open)
                 .setCategory(Notification.CATEGORY_TRANSPORT)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setOnlyAlertOnce(true)
                 .setOngoing(playing)
                 .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
                 .setDeleteIntent(control("stop"))
-                .setStyle(new Notification.MediaStyle().setMediaSession(current.system.token())
-                        .setShowActionsInCompactView(0, 1))
                 .addAction(new Notification.Action.Builder(
                         android.graphics.drawable.Icon.createWithResource(this, playing
                                 ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play),
                         playing ? "暂停" : "播放", control(playing ? "pause" : "play")).build())
                 .addAction(new Notification.Action.Builder(
                         android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_delete),
-                        "停止", control("stop")).build())
-                .build();
+                        "停止", control("stop")).build());
     }
 
     private void refresh() {
@@ -241,8 +248,12 @@ public final class ListeningService extends Service {
             case FOREGROUND_PAUSED_GRACE -> handler.postDelayed(expire, PAUSE_GRACE_MS);
             case FOREGROUND_PLAYING, IDLE, STARTING, STOPPED -> {}
         }
+        publish();
+    }
+
+    private void publish() {
         try {
-            getSystemService(NotificationManager.class).notify(NOTIFICATION, notification());
+            showNotification();
         } catch (RuntimeException denied) {
             end(true);
         }
@@ -256,8 +267,7 @@ public final class ListeningService extends Service {
         previous.transition(Event.STOP);
         if (previous.player instanceof MpvPlayer mpv) mpv.background(false);
         else ((ExoPlayer) previous.player).setWakeMode(C.WAKE_MODE_NONE);
-        previous.system.setActivity(null);
-        stopForeground(STOP_FOREGROUND_REMOVE);
+        slot.remove();
         if (stop) stopSelfResult(lastStart);
     }
 

@@ -1,3 +1,4 @@
+use crate::kit::back::on_back_press;
 use app_core::feed::WeeklyIssue;
 use nsh_core::prelude::*;
 use ui_model::weekly::{issue_label, issue_matches, year_options};
@@ -296,7 +297,18 @@ pub(super) fn options(
     }
     .view(
         ctx,
-        view().flex_1().child(filter.controls(input)).child(rows),
+        view().flex_1().child(filter.controls(input)).child(
+            crate::kit::tabs::phone_swipe_tabs(input, move |swipe| {
+                let count = filter.years.with(|years| years.len());
+                if let Some(index) = swipe.adjacent(filter.year.get_untracked(), count) {
+                    filter.year_focus.set(None);
+                    filter.choose_year(index);
+                }
+            })
+            .flex_1()
+            .min_h_0()
+            .child(rows),
+        ),
         |_| {},
         dismiss,
     )
@@ -315,7 +327,7 @@ mod tests {
     fn Weeks() -> impl IntoElement {
         let keys = signal(false);
         let input = InputContext {
-            ui_ctx: reactive_context(DeviceKind::Handheld, keys, Some(800.)),
+            ui_ctx: reactive_context(DeviceKind::Handheld, keys, None),
             keys,
             fullscreen_input: false,
         };
@@ -361,13 +373,14 @@ mod tests {
     }
 
     fn open() -> Result<Headless, String> {
+        open_at(1280., 800.)
+    }
+
+    fn open_at(width: f32, height: f32) -> Result<Headless, String> {
         let root = windowed_root::<Weeks>().capabilities_json(r#"{"host":["giligili.key"]}"#);
         let mut cfg = EngineConfig::new(root);
         cfg.environment.os = Os::Android;
-        cfg.viewport = Size {
-            width: px(1280.),
-            height: px(800.),
-        };
+        cfg.viewport = Size::new(px(width), px(height));
         let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
         ui.first_render()?;
         ui.wait_for("id:weekly-option-46")?;
@@ -376,6 +389,24 @@ mod tests {
 
     fn key(ui: &mut Headless, key: &str) -> Result<(), String> {
         ui.send_host_event("giligili.key", json!(key))
+    }
+
+    #[test]
+    fn phone_swipes_weekly_years_without_losing_search() -> Result<(), String> {
+        let mut ui = open_at(390., 800.)?;
+        ui.type_text("id:weekly-search", "test")?;
+        for (issue, dx, year) in [(53, -120., 2026), (53, -120., 2025), (13, 120., 2026)] {
+            ui.drag(
+                &format!("id:weekly-option-{issue}"),
+                point(px(dx), px(2.)),
+                nsh_testing::DragOptions::default(),
+            )?;
+            assert!(ui.screen().selected(&format!("id:weekly-year-{year}"))?);
+            assert_eq!(ui.screen().input_text("id:weekly-search")?, Some("test"));
+        }
+        ui.press("id:weekly-option-53")?;
+        ui.wait_for("text:期号 53")?;
+        Ok(())
     }
 
     #[test]

@@ -107,8 +107,8 @@ fn package_key(platform: Platform, name: &str) -> Option<&'static str> {
             _ => None,
         },
         Platform::Android => match name {
-            "giligili-android-arm64-v8a.apk" => Some("android-arm64-v8a-apk"),
-            "giligili-android-tv-arm64-v8a.apk" => Some("android-tv-arm64-v8a-apk"),
+            "giligili-android.apk" => Some("android-arm64-v8a-apk"),
+            "giligili-android-tv.apk" => Some("android-tv-arm64-v8a-apk"),
             _ => None,
         },
         Platform::Ios => match name {
@@ -435,8 +435,8 @@ pub fn render_release_notes(
 
     if platforms.contains(&Platform::Android) {
         for (file, device) in [
-            ("giligili-android-arm64-v8a.apk", "Android 手机 / 平板"),
-            ("giligili-android-tv-arm64-v8a.apk", "Android TV"),
+            ("giligili-android.apk", "Android 手机 / 平板"),
+            ("giligili-android-tv.apk", "Android TV"),
         ] {
             if present.contains(file) {
                 rows.push(format!("| **{device}** | ARM64 | [安装包 (.apk)]({base}/{file}) |"));
@@ -785,8 +785,8 @@ mod tests {
     #[test]
     fn manifest_verifies_required_assets_and_blocks_downgrades() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        fs::write(dir.path().join("giligili-android-arm64-v8a.apk"), b"apk-bytes")?;
-        fs::write(dir.path().join("giligili-android-tv-arm64-v8a.apk"), b"tv-apk")?;
+        fs::write(dir.path().join("giligili-android.apk"), b"apk-bytes")?;
+        fs::write(dir.path().join("giligili-android-tv.apk"), b"tv-apk")?;
 
         let first = build_manifest(&ManifestArgs {
             platform: Platform::Android,
@@ -839,8 +839,8 @@ mod tests {
     #[test]
     fn release_notes_categorize_commits_and_only_list_included_platforms() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        fs::write(dir.path().join("giligili-android-arm64-v8a.apk"), b"apk")?;
-        fs::write(dir.path().join("giligili-android-tv-arm64-v8a.apk"), b"apk")?;
+        fs::write(dir.path().join("giligili-android.apk"), b"apk")?;
+        fs::write(dir.path().join("giligili-android-tv.apk"), b"apk")?;
         fs::write(dir.path().join("giligili-macos-arm64.dmg"), b"dmg")?;
 
         let commits = vec![
@@ -861,8 +861,8 @@ mod tests {
         assert!(!notes.contains("fix desktop tray"));
         assert!(notes.contains("| **Android 手机 / 平板** | ARM64 |"));
         assert!(notes.contains("| **Android TV** | ARM64 |"));
-        assert!(notes.contains("giligili-android-arm64-v8a.apk"));
-        assert!(notes.contains("giligili-android-tv-arm64-v8a.apk"));
+        assert!(notes.contains("giligili-android.apk"));
+        assert!(notes.contains("giligili-android-tv.apk"));
         assert!(!notes.contains("Universal"));
         assert!(!notes.contains("giligili-macos-arm64.dmg"));
         Ok(())

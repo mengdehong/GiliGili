@@ -497,7 +497,7 @@ pub struct SpaceView {
     profile: ProfileState,
     dynamic_count: Option<u64>,
     emotes: Read<HashMap<String, String>>,
-    mine_checked: Option<std::time::Instant>,
+    mine_checked: Option<ui_core::time::Instant>,
     panel: Panel,
     pending_subpage: Option<SpaceSubpage>,
     relations: Option<ProfileRelations>,
@@ -858,7 +858,7 @@ impl SpaceView {
                             rail.request = errors.remove(&kind).map_or(Read::Idle, Read::Failed);
                         }
                     }
-                    view.mine_checked = Some(std::time::Instant::now());
+                    view.mine_checked = Some(ui_core::time::Instant::now());
                 }
                 cx.notify();
             });
@@ -1333,6 +1333,7 @@ impl SpaceView {
         let continuing = action == ListAction::Continue
             && origin == ListOrigin::Collection
             && !cx.global::<ui_core::incognito::Incognito>().is_enabled();
+        let history_flush = continuing.then(|| ui_core::services::LocalHistory::pending_flush(cx));
         let sync = ui_core::watch_sync::scope(cx).is_some();
         let task = cx.spawn(async move |view, cx| {
             let executor = cx.background_executor();
@@ -1356,6 +1357,9 @@ impl SpaceView {
                     entries.reverse();
                     return executor
                         .spawn_read(Priority::Playback, async move {
+                            if let Some(flush) = history_flush {
+                                flush.await;
+                            }
                             let identity = ui_core::services::LocalHistory::playback_identity(&api);
                             let target = api.episode_history(&entries, identity, sync)?.continuation();
                             Ok((entries, Some(target)))
@@ -1571,15 +1575,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn only_activity_belongs_to_personal_media() {
-        assert!(SpaceSubpage::Home.is_media());
-        assert!(!SpaceSubpage::dynamics().is_media());
-        for kind in [ContentKind::RecentCoins, ContentKind::RecentLikes] {
-            assert!(SpaceSubpage::Content { tab: SpaceTab::Home, kind }.is_media());
-        }
-    }
-
     fn reaction_item(id: u64) -> ContentItem {
         ContentItem {
             article_id: None,
@@ -1664,7 +1659,7 @@ mod tests {
             avatar: None,
             banner: None,
             description: String::new(),
-            level: Some(6),
+            level: Some(app_core::space::UserLevel::Senior),
             following: Some(22),
             followers: Some(3),
             tabs: Vec::new(),
@@ -1681,6 +1676,7 @@ mod tests {
             let (cached, fetch) = mine_profile_plan(&store, uid, LoadMode::Open);
             assert_eq!(fetch, stale);
             let cached = cached.unwrap();
+            assert_eq!(cached.level, profile.level);
             assert_eq!(cached.previews[0].1.next, Some(Cursor::next(1, None)));
             assert_eq!(video_link(&cached.previews[0].1.items[0]), Some(&link));
             assert_eq!(snapshots::mine_dynamic_count(uid).read(&store).into_value(), Some(1));

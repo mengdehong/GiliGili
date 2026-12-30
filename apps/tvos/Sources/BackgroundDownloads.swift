@@ -86,6 +86,7 @@ final class BackgroundDownloads {
         }
         if taskID == .invalid {
             giligili_suspend_background_downloads()
+            DownloadActivityPresenter.shared.update(remaining: 0, percent: -1)
             scheduleProcessingTask()
             return
         }
@@ -93,6 +94,7 @@ final class BackgroundDownloads {
     }
 
     private func handleBackgroundExpiration() {
+        DownloadActivityPresenter.shared.update(remaining: 0, percent: -1)
         if active {
             scheduleProcessingTask()
         }
@@ -136,8 +138,11 @@ final class BackgroundDownloads {
 }
 
 @_cdecl("giligili_background_download_state")
-func setBackgroundDownloadState(_ active: Bool, _ waitingForWifi: Bool) {
-    Task { @MainActor in
-        BackgroundDownloads.shared.update(active: active, waitingForWifi: waitingForWifi)
+func setBackgroundDownloadState(_ remaining: UInt32, _ waitingForWifi: Bool, _ percent: Int32) {
+    DispatchQueue.main.async {
+        BackgroundDownloads.shared.update(active: remaining > 0, waitingForWifi: waitingForWifi)
+        #if os(iOS)
+        DownloadActivityPresenter.shared.update(remaining: Int(remaining), percent: Int(percent))
+        #endif
     }
 }

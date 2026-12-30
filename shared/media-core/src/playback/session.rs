@@ -5,8 +5,10 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::Thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+use crate::time::Instant;
 
 use async_io::Timer;
 use futures_util::future::{Either, select};

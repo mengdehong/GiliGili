@@ -292,6 +292,7 @@ pub struct StatusColors {
     pub warning: StatusColor,
     pub success: StatusColor,
     pub info: StatusColor,
+    pub author_badge: StatusColor,
 }
 
 impl StatusColors {
@@ -300,6 +301,7 @@ impl StatusColors {
         warning: StatusColor::new(0x7c5117, 0xf5eddc, 0xfffaf1),
         success: StatusColor::new(0x2d634a, 0xe7efe8, 0xf7fbf7),
         info: StatusColor::new(0x2a5e83, 0xe6eff5, 0xf7fbff),
+        author_badge: StatusColor::new(0x0071bf, 0xe3f3ff, 0xffffff),
     };
     pub const DARK: Self = Self {
         danger: StatusColor::new(
@@ -322,6 +324,7 @@ impl StatusColors {
             design::status::INFO_TINT,
             design::status::INFO_ON_FILL,
         ),
+        author_badge: StatusColor::new(design::ACCENT, 0x223b50, 0x0c1b29),
     };
 }
 
@@ -409,6 +412,7 @@ pub struct Palette {
     pub base: Base,
     pub status: StatusColors,
     pub accent: AccentColors,
+    pub accent_ink: u32,
     pub on_accent: u32,
     pub divider: u32,
     pub player_accent: u32,
@@ -417,6 +421,7 @@ pub struct Palette {
 impl Palette {
     pub fn new(light: LightTheme, night: DarkTheme, accent: AccentChoice, dark: bool) -> Palette {
         let (base, family) = if dark { night.palette() } else { light.palette() };
+        let colors = accent.colors(dark, base, family);
         Palette {
             base,
             status: if dark {
@@ -424,7 +429,8 @@ impl Palette {
             } else {
                 StatusColors::LIGHT
             },
-            accent: accent.colors(dark, base, family),
+            accent: colors,
+            accent_ink: colors.fill,
             on_accent: if dark { 0x0c1b29 } else { 0xffffff },
             player_accent: accent.colors(true, night.palette().0, night.palette().1).fill,
             divider: if dark { 0xffffff } else { 0x0 },

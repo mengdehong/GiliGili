@@ -58,12 +58,13 @@ pub fn actions(
             div().absolute().top(inset).right(inset).child(
                 RowActions::in_group(GROUP)
                     .on_card(palette)
-                    .child(button("picture-download", IconName::Download, "下载原图").on_click(
-                        move |_, window, cx| {
-                            cx.stop_propagation();
-                            Save::download(url.clone(), window, cx);
-                        },
-                    ))
+                    .child(
+                        button("picture-download", IconName::Download, "下载原图 · 按住 Shift 另存为")
+                            .on_click(move |event, window, cx| {
+                                cx.stop_propagation();
+                                Save::download(url.clone(), event.modifiers().shift, window, cx);
+                            }),
+                    )
                     .child(button("picture-window", IconName::ExternalLink, "在独立窗口打开").on_click(
                         move |_, window, cx| {
                             cx.stop_propagation();
@@ -109,7 +110,7 @@ impl ThumbnailTarget {
                 let single = matches!(self, Self::Single { .. });
                 let (w, h, crop) = thumbnail_layout(single, Some(dimensions));
                 let size = cover_size(px(w), px(h), 1.);
-                let image = GIF_LIMITS.decode(decoder, |image| raster::resize(image, size, crop))?;
+                let image = GIF_LIMITS.decode(decoder, size, crop)?;
                 return Some(Preview { image, dimensions, gif: true, has_alpha: true });
             }
         }

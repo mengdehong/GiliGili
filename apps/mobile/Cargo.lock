@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "adapter"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "async-channel",
@@ -128,7 +128,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "app-core"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "async-channel",
  "chrono",
@@ -792,9 +792,11 @@ dependencies = [
 
 [[package]]
 name = "danmaku-core"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "app-core",
+ "media-core",
  "regex",
  "serde",
 ]
@@ -1320,6 +1322,7 @@ name = "giligili-tvos"
 version = "0.2.0-dev"
 dependencies = [
  "log",
+ "mobile-client",
  "native-overlay",
  "nsh-core",
  "nsh-engine",
@@ -2313,7 +2316,7 @@ dependencies = [
 
 [[package]]
 name = "media-core"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "fastrand",
  "regex",
@@ -2404,7 +2407,7 @@ dependencies = [
  "image",
  "log",
  "media-core",
- "native-overlay",
+ "nsh-client",
  "rustls",
  "serde",
  "serde_json",
@@ -2486,7 +2489,7 @@ dependencies = [
 
 [[package]]
 name = "native-overlay"
-version = "0.2.0-dev"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "danmaku-core",
@@ -2576,6 +2579,27 @@ dependencies = [
  "serde_json",
  "unicode-segmentation",
  "unicode-width",
+]
+
+[[package]]
+name = "nsh-client"
+version = "0.2.0-dev"
+dependencies = [
+ "app-core",
+ "async-channel",
+ "base64 0.22.1",
+ "chrono",
+ "danmaku-core",
+ "futures-channel",
+ "futures-executor",
+ "getrandom 0.4.4",
+ "image",
+ "log",
+ "media-core",
+ "serde",
+ "serde_json",
+ "ui-model",
+ "url",
 ]
 
 [[package]]
@@ -4253,7 +4277,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "storage"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "chrono",
@@ -4889,7 +4913,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ui-model"
-version = "0.1.25"
+version = "0.1.0"
 dependencies = [
  "app-core",
  "chrono",
@@ -4909,11 +4933,13 @@ version = "0.2.0-dev"
 dependencies = [
  "app-core",
  "chrono",
+ "futures-util",
  "image",
  "log",
  "media-core",
  "mobile-client",
  "nsh-base",
+ "nsh-client",
  "nsh-core",
  "nsh-engine",
  "nsh-testing",

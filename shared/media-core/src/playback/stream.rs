@@ -1,9 +1,6 @@
-use std::{
-    fmt,
-    time::{Duration, Instant},
-};
+use std::{fmt, time::Duration};
 
-use crate::danmaku::Clock;
+use crate::{danmaku::Clock, time::Instant};
 
 use super::{Phase, Status};
 

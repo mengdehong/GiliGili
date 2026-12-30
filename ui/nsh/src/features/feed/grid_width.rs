@@ -1,6 +1,6 @@
 use super::*;
 use crate::sidebar::{Resize, width_handle};
-use mobile_client::preferences::{CardList, GridKind};
+use nsh_client::preferences::{CardList, GridKind};
 use ui_model::design;
 
 const MIN_DYNAMICS_WIDTH: f32 = 440.;
@@ -188,21 +188,11 @@ impl GridResize {
             .child(when(
                 move || self.preview.get().is_some(),
                 move || {
-                    view()
-                        .test_id("grid-width-preview")
-                        .mt(px(16.))
-                        .rounded(px(tokens::radius::MD))
-                        .px(px(14.))
-                        .py(px(8.))
-                        .bg(rgb(tokens::player::SCRIM).opacity(0.92))
-                        .pointer_events(PointerEvents::None)
-                        .child(
-                            text(move || {
-                                format!("{} 列 · {:.0} dp", geometry.get().columns, width())
-                            })
-                            .text_color(tokens::INK)
-                            .text_size(px(14.)),
-                        )
+                    ui_nsh_widgets::status::toast(shell.ui_ctx, move || {
+                        format!("{} 列 · {:.0} dp", geometry.get().columns, width())
+                    })
+                    .test_id("grid-width-preview")
+                    .mt(px(tokens::space::LG))
                 },
             ))
     }

@@ -6,11 +6,9 @@ pub use authorize::QrSource;
 pub use switcher::{AccountMenuAction, switcher};
 pub mod privacy;
 
-use std::{
-    collections::BTreeMap,
-    num::NonZeroU64,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
+
+use ui_core::time::Instant;
 
 use app_core::{
     Application, RequestError,
@@ -186,28 +184,49 @@ impl SearchableListItem for AccountOption {
     }
 }
 
+fn membership_status_at(
+    summary: Option<&ProfileSummary>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Membership {
+    summary.map_or(Membership::Unknown, |profile| profile.membership.at(now))
+}
+
 pub fn membership_status(summary: Option<&ProfileSummary>) -> Membership {
-    summary.map_or(Membership::Unknown, |profile| profile.membership.at(chrono::Utc::now()))
+    membership_status_at(summary, chrono::Utc::now())
+}
+
+fn membership_label_at(
+    summary: Option<&ProfileSummary>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<&'static str> {
+    matches!(membership_status_at(summary, now), Membership::Active { .. }).then_some("大会员")
 }
 
 pub fn membership_label(summary: Option<&ProfileSummary>) -> Option<&'static str> {
-    matches!(membership_status(summary), Membership::Active { .. }).then_some("大会员")
+    membership_label_at(summary, chrono::Utc::now())
 }
 
-fn account_status(summary: Option<&ProfileSummary>) -> String {
-    let mut parts = Vec::with_capacity(2);
-    if let Some(level) = summary.and_then(|profile| profile.level) {
-        parts.push(format!("Lv.{level}"));
-    }
-    if let Membership::Active { expires_at, .. } = membership_status(summary) {
-        parts.push(match expires_at {
-            Some(date) => {
-                format!("大会员（{} 到期）", date.with_timezone(&chrono::Local).format("%Y-%m-%d"))
-            }
-            None => "大会员".to_owned(),
-        });
-    }
-    parts.join(" · ")
+fn account_status_at<Tz: chrono::TimeZone>(
+    summary: Option<&ProfileSummary>,
+    now: chrono::DateTime<chrono::Utc>,
+    tz: &Tz,
+) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let Membership::Active { expires_at, .. } = membership_status_at(summary, now) else {
+        return None;
+    };
+    Some(match expires_at {
+        Some(date) => {
+            format!("大会员（{} 到期）", date.with_timezone(tz).format("%Y-%m-%d"))
+        }
+        None => "大会员".to_owned(),
+    })
+}
+
+fn account_status(summary: Option<&ProfileSummary>) -> Option<String> {
+    account_status_at(summary, chrono::Utc::now(), &chrono::Local)
 }
 
 fn account_identity(
@@ -246,7 +265,12 @@ fn account_identity(
         .items_center()
         .min_w_0()
         .gap_1()
-        .when(!status.is_empty(), |line| {
+        .children(
+            summary
+                .and_then(|profile| profile.level)
+                .and_then(|level| ui::level_badge(palette, level)),
+        )
+        .when_some(status, |line, status| {
             line.child(hint(status, cx).min_w_0().truncate())
                 .child(hint("·", cx).flex_none())
         })
@@ -271,7 +295,7 @@ fn account_identity(
                 .child(name.to_owned()),
         )
         .children(main.then(|| {
-            ui::badge(palette, "主账号", Some(palette.info), true)
+            ui::badge(palette, "主账号", Some(palette.author_badge), true)
                 .debug_selector(|| "main-account-badge".into())
         }));
     div()
@@ -1102,7 +1126,7 @@ impl Render for AccountView {
                 let authorize_device = Button::new("open-device-authorize")
                     .ghost()
                     .small()
-                    .icon(IconName::ScanLine)
+                    .map(|button| ui::icons::motion::button(button, IconName::ScanLine))
                     .h(rems(26. / 14.))
                     .accessibility_label(ui_core::device_login::TITLE)
                     .child(div().text_size(rems(12. / 14.)).child(ui_core::device_login::TITLE))
@@ -1222,24 +1246,26 @@ mod tests {
 
     #[test]
     fn secondary_line_only_includes_active_membership() {
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let tz = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
         let mut profile = summary();
-        assert_eq!(account_status(None), "");
-        assert_eq!(membership_label(None), None);
+        assert_eq!(account_status_at(None, now, &tz), None);
+        assert_eq!(membership_label_at(None, now), None);
         for tier in [MembershipTier::Monthly, MembershipTier::Annual, MembershipTier::Other] {
             profile.membership = Membership::Active {
                 tier,
-                expires_at: Some(chrono::Utc::now() + chrono::Duration::days(1)),
+                expires_at: Some(now + chrono::Duration::days(1)),
             };
-            assert_eq!(membership_label(Some(&profile)), Some("大会员"));
-            assert!(account_status(Some(&profile)).contains("到期"));
+            assert_eq!(membership_label_at(Some(&profile), now), Some("大会员"));
+            assert!(account_status_at(Some(&profile), now, &tz).is_some_and(|s| s.contains("到期")));
         }
         for membership in [Membership::Expired, Membership::Inactive, Membership::Unknown] {
             profile.membership = membership;
-            assert_eq!(account_status(Some(&profile)), "Lv.5");
-            assert_eq!(membership_label(Some(&profile)), None);
+            assert_eq!(account_status_at(Some(&profile), now, &tz), None);
+            assert_eq!(membership_label_at(Some(&profile), now), None);
         }
         profile.membership = Membership::Active { tier: MembershipTier::Annual, expires_at: None };
-        assert_eq!(account_status(Some(&profile)), "Lv.5 · 大会员");
+        assert_eq!(account_status_at(Some(&profile), now, &tz).as_deref(), Some("大会员"));
     }
 
     #[test]
@@ -1266,7 +1292,7 @@ mod tests {
                 expires_at: chrono::DateTime::from_timestamp(1_900_000_000, 0),
             },
             avatar: Some("https://i0.hdslb.com/avatar.jpg".into()),
-            level: Some(5),
+            level: Some(app_core::space::UserLevel::Regular(5)),
             coin_balance: CoinBalance::new(4.5),
             bcoin_balance: None,
         }

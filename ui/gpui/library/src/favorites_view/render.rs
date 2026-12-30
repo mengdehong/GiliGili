@@ -467,7 +467,9 @@ impl FavoritesView {
                 .on_click(cx.listener(move |view, _: &bool, _, cx| view.toggle_note(id, cx)));
             return row
                 .selection(Some(RowSelection::checkbox_only(checkbox, checked)))
-                .actions(remove.map(|remove| RowActions::default().child(remove.button())))
+                .actions(
+                    remove.map(|remove| RowActions::default().child(remove.button(MediaLayout::List))),
+                )
                 .render(card);
         }
         let actions = remove.map(|remove| {
@@ -501,7 +503,7 @@ impl FavoritesView {
             } else {
                 actions
             };
-            actions.child(remove.button())
+            actions.child(remove.button(MediaLayout::List))
         });
         row.actions(actions).render(card)
     }
@@ -750,7 +752,7 @@ impl FavoritesView {
         }
         let owner = cx.weak_entity();
         match data.next() {
-            Append::Ready(_) if self.work.is_some() => body,
+            Append::Ready(_) if self.work.is_some() || self.data.is_refreshing() => body,
             Append::Ready(number) => {
                 let number = *number;
                 ui::page::on_list_near_bottom(
@@ -787,6 +789,7 @@ impl FavoritesView {
 
 impl Render for FavoritesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.apply_pending_folder();
         if std::mem::take(&mut self.reset_input) {
             self.input.update(cx, |input, cx| {
                 input.set_value("", window, cx);

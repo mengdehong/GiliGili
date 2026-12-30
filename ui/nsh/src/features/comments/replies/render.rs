@@ -293,9 +293,9 @@ impl Panel {
     fn controls(self) -> View {
         view()
             .test_id("comment-replies")
-            .bg(tokens::SURFACE)
-            .rounded_t(px(tokens::radius::SM))
-            .when(self.overlay, |v| v.pt(px(8.)))
+            .when(!self.overlay, |v| {
+                v.bg(tokens::SURFACE).rounded_t(px(tokens::radius::SM))
+            })
             .child(self.header())
             .child(when(
                 move || {
@@ -431,19 +431,24 @@ impl Panel {
     fn footer(self) -> View {
         let ctx = self.shell.ui_ctx;
         view()
+            .test_id("reply-footer")
             .flex_row()
             .items_center()
             .justify_between()
             .gap(px(4.))
             .px(px(6.))
-            .bg(tokens::SURFACE)
-            .rounded_b(px(tokens::radius::SM))
+            .when(!self.overlay, |v| {
+                v.bg(tokens::SURFACE).rounded_b(px(tokens::radius::SM))
+            })
             .child(dynamic(move || {
                 if self.context.get().is_some() {
                     return None;
                 }
                 match self.phase.get() {
-                    PanelPhase::Loading(_) => {
+                    PanelPhase::Loading { pull: true, .. } => {
+                        return None;
+                    }
+                    PanelPhase::Loading { pull: false, .. } => {
                         return Some(Notice::Loading.inline(ctx, "正在加载回复…"));
                     }
                     PanelPhase::Failed { message, .. } => {
@@ -489,23 +494,26 @@ impl Panel {
                     .with(Vec::is_empty)
                     .then(|| Notice::Empty.inline(ctx, "暂无回复"))
             }))
-            .child(
-                pill_button(
-                    ctx,
-                    Some(CHEVRON_UP),
-                    move || {
-                        if self.context.get().is_some() {
-                            "全部回复"
-                        } else {
-                            "收起回复"
-                        }
-                    },
-                    move || self.focused(Focus::End),
-                    || false,
-                    move || self.press(Focus::End),
-                )
-                .test_id("reply-collapse"),
-            )
+            .child(when(
+                move || self.shows_collapse(),
+                move || {
+                    pill_button(
+                        ctx,
+                        Some(CHEVRON_UP),
+                        move || {
+                            if self.context.get().is_some() {
+                                "全部回复"
+                            } else {
+                                "收起回复"
+                            }
+                        },
+                        move || self.focused(Focus::End),
+                        || false,
+                        move || self.press(Focus::End),
+                    )
+                    .test_id("reply-collapse")
+                },
+            ))
     }
 
     pub(in crate::features::comments) fn reading(self) -> bool {
@@ -521,6 +529,10 @@ impl Panel {
         if !self.overlay {
             return reader.into_element();
         }
+        let pull = animated_value(0.0);
+        let dismiss = signal(false);
+        let dismiss_task = Task::new();
+        let refreshing = move || self.is_refreshing() || dismiss.get();
         ui_nsh_widgets::comments::drawer(
             view()
                 .flex_none()
@@ -545,13 +557,44 @@ impl Panel {
                     )
                     .test_id("comment-thread-close"),
                 ),
-            self.discussion
-                .discussion_list(self.list, |_, _, _| view())
-                .element_ref(&self.list)
-                .estimated_item_size(px(158.)),
+            view()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    self.discussion
+                        .discussion_list(self.list, |_, _, _| view())
+                        .element_ref(&self.list)
+                        .refreshing(refreshing)
+                        .pull_value(&pull)
+                        .refresh_indicator(Some(px(ui_nsh_widgets::status::pull_refresh_height())))
+                        .on_refresh(move || {
+                            if !self.pull_refresh() && !self.is_refreshing_untracked() {
+                                dismiss.set(true);
+                                dismiss_task.start(async move {
+                                    next_frame().await;
+                                    dismiss.set(false);
+                                });
+                            }
+                        })
+                        .estimated_item_size(px(158.)),
+                )
+                .child(ui_nsh_widgets::status::pull_refresh_indicator(
+                    pull, refreshing,
+                )),
             self.discussion.reply_editor(self.list),
             reader,
         )
+        .map(|v| {
+            crate::kit::back::layer(
+                v,
+                if self.shell.policy_untracked().is_phone() {
+                    crate::kit::back::Layer::Bottom
+                } else {
+                    crate::kit::back::Layer::Drawer
+                },
+            )
+        })
         .into_element()
     }
 
@@ -600,23 +643,25 @@ impl Discussion {
         })
     }
 
-    fn cell(self, list: ElementRef, index: usize) -> Cell {
+    fn cell(self, list: ElementRef, index: usize) -> Option<Cell> {
         let Some(panel) = self.inline(list) else {
-            return Cell::Comment(index);
+            return Some(Cell::Comment(index));
         };
         let Some(offset) = index.checked_sub(panel.start.get()) else {
-            return Cell::Comment(index);
+            return Some(Cell::Comment(index));
         };
         match offset {
-            0 => Cell::Root(panel),
-            1 => Cell::Controls(panel),
+            0 => Some(Cell::Root(panel)),
+            1 => Some(Cell::Controls(panel)),
             _ => panel.rows.with(|rows| {
                 if let Some(item) = rows.get(offset - 2) {
-                    Cell::Reply(panel, offset - 2, *item)
-                } else if offset == rows.len() + 2 {
-                    Cell::Footer(panel)
+                    Some(Cell::Reply(panel, offset - 2, *item))
+                } else if offset == rows.len() + 2 && panel.has_footer() {
+                    Some(Cell::Footer(panel))
+                } else if panel.overlay {
+                    None
                 } else {
-                    Cell::Comment(index - rows.len() - 2)
+                    Some(Cell::Comment(index - rows.len() - 2))
                 }
             }),
         }
@@ -648,7 +693,9 @@ impl Discussion {
             move || {
                 start()
                     + match self.inline(target) {
-                        Some(p) if p.overlay => p.rows.with(Vec::len) + 3,
+                        Some(p) if p.overlay => {
+                            p.rows.with(Vec::len) + 2 + usize::from(p.has_footer())
+                        }
                         Some(p) => self.rows.with(Vec::len) + p.rows.with(Vec::len) + 2,
                         None => self.rows.with(Vec::len),
                     }
@@ -657,7 +704,7 @@ impl Discussion {
                 let Some(index) = index.checked_sub(start()) else {
                     return Some((4, NonZeroU64::new(index as u64 + 1)?));
                 };
-                match self.cell(target, index) {
+                match self.cell(target, index)? {
                     Cell::Comment(i) => self.rows.with(|rows| rows.get(i).map(|r| (0, r.id))),
                     Cell::Root(p) => Some((0, p.root_id)),
                     Cell::Controls(p) => Some((1, p.root_id)),
@@ -669,7 +716,7 @@ impl Discussion {
                 let Some(index) = index.checked_sub(start()) else {
                     return Some(untracked(|| prefix(index)));
                 };
-                match self.cell(target, index) {
+                match self.cell(target, index)? {
                     Cell::Comment(i) => {
                         let row = self.rows.with(|rows| rows.get(i).cloned())?;
                         let pinned = i == 0 && self.located.get() == Some(true);

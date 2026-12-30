@@ -3,7 +3,7 @@ use crate::kit::{
     navigation::{RailItem, RailPlacement, Reselect, destinations},
     tabs::{ScrollableTabs, TabItem},
 };
-use mobile_client::preferences::navigation::Navigation;
+use nsh_client::preferences::navigation::Navigation;
 use ui_model::navigation::NavigationLayout;
 
 #[derive(Clone, Copy)]
@@ -63,9 +63,9 @@ impl PageRail {
     pub(in crate::features) fn open_space(
         self,
         uid: std::num::NonZeroU64,
-        section: mobile_client::creator::Section,
+        section: nsh_client::creator::Section,
     ) {
-        use mobile_client::creator::{Query, Shelf};
+        use nsh_client::creator::{Query, Shelf};
         let Some(browser) = self.browser else { return };
         let browser = browser.get();
         browser.sheet.set(None);
@@ -354,7 +354,7 @@ pub(super) fn destination(route: &Browse, family: UiFamily) -> Primary {
         Browse::Search(_) | Browse::Creator(_) => Primary::Search,
         Browse::History(_) => Primary::History,
         Browse::Library(q, _) if q.favorites() => Primary::Favorites,
-        Browse::Library(mobile_client::library::Query::WatchLater { .. }, _) => Primary::WatchLater,
+        Browse::Library(nsh_client::library::Query::WatchLater { .. }, _) => Primary::WatchLater,
         Browse::Library(..) => Primary::History,
         Browse::Live(..) => Primary::Live,
         Browse::Social(_) => Primary::Social,
@@ -400,10 +400,11 @@ pub(super) fn rail_icon(item: Primary) -> (&'static str, &'static str) {
 }
 
 fn double_tap<T: Copy + Eq + 'static>() -> impl Fn(T) -> bool + Copy {
-    use std::time::{Duration, Instant};
+    use nsh_core::time::{Instant, now};
+    use std::time::Duration;
     let last = stored(None::<(T, Instant)>);
     move |item| {
-        let now = Instant::now();
+        let now = now();
         if last.get().is_some_and(|(previous, at)| {
             previous == item && now.duration_since(at) <= Duration::from_millis(350)
         }) {
@@ -666,17 +667,16 @@ impl Browser {
                     self.go(channels::live_route(self, tab));
                 }
             }
-            Primary::Live => self.go(Browse::Live(
-                mobile_client::live::Browse::Hot,
-                "热门".into(),
-            )),
+            Primary::Live => self.go(Browse::Live(nsh_client::live::Browse::Hot, "热门".into())),
             Primary::Social => self.social_page(),
-            Primary::Downloads if self.shell.offline && self.shell.family == UiFamily::Phone => {
+            Primary::Downloads
+                if self.shell.caps.offline && self.shell.family == UiFamily::Phone =>
+            {
                 self.search.set(false);
                 dismiss_keyboard();
                 self.phone_downloads.set(true);
             }
-            Primary::Downloads if self.shell.offline => self.sheet.set(Some(Sheet::Downloads)),
+            Primary::Downloads if self.shell.caps.offline => self.sheet.set(Some(Sheet::Downloads)),
             Primary::Downloads => {}
             Primary::Account => self.sheet.set(Some(Sheet::Account)),
             Primary::Notifications if !self.shell.tv => self.sheet.set(Some(Sheet::Notifications)),

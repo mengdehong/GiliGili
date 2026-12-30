@@ -4,7 +4,7 @@ use crate::kit::{
     sheet::{SheetConfig, adaptive_sheet_with_height, bottom_sheet_chrome},
 };
 use media_core::playback::{NORMAL_RATE, parse_rate};
-use mobile_client::preferences::{RATE_PRESETS, default_rates, rate_number};
+use nsh_client::preferences::{RATE_PRESETS, default_rates, rate_number};
 
 impl Editor {
     fn rate_options(self) -> Vec<u16> {

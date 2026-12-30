@@ -10,11 +10,16 @@ struct Hit {
     setting: Setting,
 }
 
-fn hit_title(hit: Hit, tablet: bool) -> &'static str {
-    if tablet {
+fn hit_title(hit: Hit, ctx: crate::policy::UiContext) -> &'static str {
+    if !ctx.is_tv()
+        && let Some(label) = hit.setting.danmaku_visibility()
+    {
+        return label;
+    }
+    if ctx.is_tablet() {
         match hit.setting {
             Setting::Remember if hit.page == Category::Accounts => return "启动时开启无痕模式",
-            Setting::Space(mobile_client::creator::Section::Privacy) => return "个人空间隐私",
+            Setting::Space(nsh_client::creator::Section::Privacy) => return "个人空间隐私",
             _ => {}
         }
     }
@@ -33,6 +38,8 @@ impl Hit {
 
     fn matches(self, query: &str, input: InputMode, keyboard_navigation: bool, tv: bool) -> bool {
         let aliases = match self.setting {
+            Setting::More(Detail::Player) => "播放引擎 画质 硬解 缓冲 音量 音画同步 系统媒体控制",
+            Setting::More(Detail::Skipping) => "片头 片尾 空降助手 SponsorBlock",
             Setting::More(Detail::Interaction) => "音量 音画同步",
             Setting::More(Detail::Motion) => "滚动速度 时长 轨道",
             Setting::More(Detail::WebDav) => "云备份 备份与恢复",
@@ -43,6 +50,10 @@ impl Hit {
             | Setting::SponsorCopyUserId
             | Setting::SponsorRegenerateUserId => "空降助手 SponsorBlock 私人用户 ID 提交 投票",
             Setting::Rules => "正则 关键词 UID 用户 黑名单",
+            Setting::Comment(Control::Weight) => "智能云屏蔽 按权重屏蔽 弹幕过滤",
+            Setting::Reset => "重置偏好 重置设置",
+            Setting::FoldLines => "评论折叠 长评论 不折叠",
+            Setting::FoldDepth => "评论折叠 回复折叠 不折叠",
             Setting::More(Detail::Blacklist) => "本机 仅在搜索中屏蔽 平台 黑名单 UID UP 主",
             Setting::AddBlock(_) => "添加 UID 用户",
             Setting::More(Detail::Cloud) => "哔哩哔哩 B站 弹幕屏蔽 同步 云端",
@@ -73,8 +84,8 @@ impl Hit {
             }
             Setting::ManageAccounts => "登录 家庭成员 切换 游客",
             Setting::More(Detail::Video) => "视频过滤规则 屏蔽 用户名 UP主 作者 正则",
-            Setting::Filter(mobile_client::preferences::feed::TextField::Owners)
-            | Setting::Filter(mobile_client::preferences::feed::TextField::Rule(
+            Setting::Filter(nsh_client::preferences::feed::TextField::Owners)
+            | Setting::Filter(nsh_client::preferences::feed::TextField::Rule(
                 app_core::feed::preferences::FilterField::OwnerPattern,
             )) => "用户名 作者 UP主 UP 主 正则 关键词 屏蔽 过滤",
             Setting::More(Detail::Engine) => "播放缓冲 网络缓冲 播放引擎 解码设置",
@@ -103,6 +114,7 @@ impl Hit {
             Setting::PauseDisconnect => "耳机 拔出 蓝牙 音频输出",
             Setting::SystemControls => "锁屏标题 通知 控制中心 耳机 媒体键",
             Setting::PrivateTitle => "隐藏播放信息 标题 隐私",
+            Setting::ClipboardLinks => "剪贴板 复制 粘贴 分享 短链接",
             Setting::TrackButtons => "耳机 上一首 下一首 快进 快退 切换选集",
             Setting::Visual(Visual::Wallpaper) => {
                 "图片 背景模糊 遮罩浓度 界面不透明度 面板不透明度 导航栏不透明度"
@@ -120,6 +132,7 @@ impl Hit {
             Setting::FontSize => "字号 缩放 字体 标准 大 超大",
             Setting::CardWidth(_) => "自定义 密度 列数 布局 网格",
             Setting::Shortcuts => "快捷键 速查 键盘 键位 帮助",
+            item if !tv => item.danmaku_visibility().unwrap_or_default(),
             _ => "",
         };
         let keys = format!(
@@ -181,11 +194,15 @@ impl Editor {
         while i < pages.len() {
             let page = pages[i];
             i += 1;
-            if page == Category::Accounts && !self.shell.secure_storage {
+            if page == Category::Accounts && !self.shell.caps.secure_storage {
                 continue;
             }
             for &(group, settings) in page.groups(ctx.experience) {
-                for &setting in settings {
+                for setting in settings.iter().copied().flat_map(|setting| {
+                    let rates =
+                        (ctx.is_phone() && setting == Setting::Rate).then_some(Setting::Rates);
+                    std::iter::once(setting).chain(rates)
+                }) {
                     if !matches!(setting, Setting::Message(_)) && !self.available(page, setting) {
                         continue;
                     }
@@ -193,8 +210,8 @@ impl Editor {
                         && matches!(
                             setting,
                             Setting::Space(
-                                mobile_client::creator::Section::Profile
-                                    | mobile_client::creator::Section::Security
+                                nsh_client::creator::Section::Profile
+                                    | nsh_client::creator::Section::Security
                             )
                         )
                     {
@@ -225,8 +242,7 @@ impl Editor {
             }
         }
         if !q.is_empty() {
-            let tablet = ctx.is_tablet();
-            hits.sort_by_key(|h| !hit_title(*h, tablet).to_lowercase().contains(&q));
+            hits.sort_by_key(|h| !hit_title(*h, ctx).to_lowercase().contains(&q));
         }
         self.search.query.set(term.to_owned());
         self.search.results.set(hits);
@@ -267,6 +283,11 @@ impl Editor {
             self.typography.set(true);
         }
         self.select(hit.page);
+        if hit.setting == Setting::Rates && self.shell.family == UiFamily::Phone {
+            self.focus_item(Setting::Rate);
+            self.edit_text(Setting::Rates);
+            return;
+        }
         self.focus_item(hit.setting);
         self.search.reveal.start(async move {
             next_frame().await;
@@ -297,7 +318,7 @@ impl Editor {
         let count = search.results.with_untracked(Vec::len);
         let next = match key {
             "back" => return self.close_search(),
-            "ok" if current.is_none() && self.shell.fullscreen_input => {
+            "ok" if current.is_none() && self.shell.caps.fullscreen_input => {
                 return search.field.focus();
             }
             "ok" => return self.locate(current.unwrap_or(0)),
@@ -330,7 +351,7 @@ impl Editor {
         })
         .test_id("settings-query")
         .element_ref(&search.field)
-        .auto_focus(!self.shell.fullscreen_input)
+        .auto_focus(!self.shell.caps.fullscreen_input)
         .value(move || search.query.get())
         .on_focus(move || search.selected.set(None))
         .on_change(move |s: &str| self.find(s))
@@ -343,7 +364,7 @@ impl Editor {
             option_row(
                 ctx,
                 None,
-                move || item().map_or("", |v| hit_title(v, ctx.get().is_tablet())),
+                move || item().map_or("", |v| hit_title(v, ctx.get())),
                 move || item().map_or_else(String::new, Hit::location),
                 move || search.selected.get() == Some(at.index()),
                 || false,

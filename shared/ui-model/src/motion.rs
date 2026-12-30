@@ -1,3 +1,7 @@
+pub mod brand;
+pub mod glyph;
+pub mod triple;
+
 pub const CHEVRON_TURN_MS: u64 = 150;
 pub const CONFIRM_POP_UP_MS: u64 = 65;
 pub const CONFIRM_POP_SETTLE_MS: u64 = 85;
@@ -11,6 +15,14 @@ pub const TOGGLE_PULSE_PEAK_SCALE: f32 = 1.05;
 
 pub const REJECT_SHAKE_MS: u64 = 180;
 pub const REJECT_SHAKE_PX: f32 = 2.5;
+
+pub const COVER_REVEAL_MAX_WAIT_MS: u64 = 32;
+pub const COVER_REVEAL_ROW_DELAY_MS: u64 = 12;
+pub const COVER_REVEAL_COLUMN_DELAY_MS: u64 = 6;
+pub const COVER_REVEAL_ENTRANCE_MS: u64 = 140;
+pub const COVER_REVEAL_QUICK_FADE_MS: u64 = 80;
+pub const COVER_REVEAL_INITIAL_SCALE: f32 = 0.985;
+pub const COVER_REVEAL_INITIAL_TEXT: f32 = 0.45;
 
 pub fn ease_out_cubic(t: f32) -> f32 {
     let inv = 1. - t.clamp(0., 1.);
@@ -71,16 +83,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chevron_turns_between_zero_and_half_turn() {
+    fn edge_starts_under_the_mark_and_settles_at_the_launcher_position() {
+        use brand::{PHASES, edge_offset};
+
+        assert_eq!(edge_offset(0., 128.), -9.5);
+        assert_eq!(edge_offset(1., 128.), 0.);
+        for phase in PHASES {
+            assert!((-9.5..1.).contains(&edge_offset(phase, 128.)));
+        }
+    }
+
+    #[test]
+    fn glyphs_animate_without_losing_layers_or_scale_at_rest() {
+        for glyph in glyph::ALL {
+            let mut moved = false;
+            for layer in glyph.layers {
+                let start = layer.pose(0.);
+                for i in 1..=100 {
+                    let pose = layer.pose(i as f32 / 100.);
+                    moved |= pose != start;
+                    assert!((0. ..=1.).contains(&pose.alpha));
+                    assert!(
+                        [pose.x, pose.y, pose.sx, pose.sy, pose.degrees]
+                            .into_iter()
+                            .all(f32::is_finite)
+                    );
+                }
+                let end = layer.pose(1.);
+                assert_eq!(end.alpha, start.alpha);
+                assert_eq!((end.sx, end.sy), (1., 1.));
+                if end.degrees == 0. {
+                    assert!((end.x - start.x).abs() < 0.001 && (end.y - start.y).abs() < 0.001);
+                }
+            }
+            assert!(moved);
+        }
+    }
+
+    #[test]
+    fn easing_curves_match_their_rest_and_peak_bounds() {
         assert_eq!(chevron_degrees(false, true, 0.), 0.);
         assert_eq!(chevron_degrees(false, true, 1.), 180.);
         assert!(chevron_degrees(false, true, 0.5) > 90.);
         assert_eq!(chevron_degrees(true, false, 0.), 180.);
         assert_eq!(chevron_degrees(true, false, 1.), 0.);
-    }
 
-    #[test]
-    fn pop_and_pulse_settle_at_unit_scale() {
         assert!((confirm_pop_scale(0.) - CONFIRM_POP_START_SCALE).abs() < 1e-5);
         assert!(confirm_pop_scale(0.45) > 1.1);
         assert!((confirm_pop_scale(1.) - 1.).abs() < 1e-5);
@@ -88,10 +135,7 @@ mod tests {
         assert!((toggle_pulse_scale(0.) - TOGGLE_PULSE_START_SCALE).abs() < 1e-5);
         assert!(toggle_pulse_scale(0.55) >= 1.04);
         assert!((toggle_pulse_scale(1.) - 1.).abs() < 1e-5);
-    }
 
-    #[test]
-    fn reject_shake_starts_and_ends_at_rest() {
         assert_eq!(reject_shake_px(0.), 0.);
         assert!(reject_shake_px(0.22) < 0.);
         assert!(reject_shake_px(0.50) > 0.);

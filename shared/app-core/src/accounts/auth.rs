@@ -1,7 +1,9 @@
 pub mod authorize;
 pub mod native;
 
-use std::{fmt, time::Instant};
+use std::fmt;
+
+use media_core::time::Instant;
 
 use url::Url;
 

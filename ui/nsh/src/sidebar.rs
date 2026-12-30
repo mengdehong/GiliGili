@@ -1,5 +1,5 @@
 use super::*;
-use mobile_client::preferences::{
+use nsh_client::preferences::{
     GridKind, GridWidth, LayoutPrefs, PlaybackLayouts, PlaybackSurface, PlayerSidebarTab,
     Preferences, SidebarWidths,
 };

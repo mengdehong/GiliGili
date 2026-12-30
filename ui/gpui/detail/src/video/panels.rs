@@ -40,10 +40,9 @@ use ui_core::{notes::Page as NotesPage, qr};
 use ui_kit::ui::player::vod;
 use ui_core::snapshot::{Load, Read};
 use ui_core::accounts::AccountChanges;
-use ui_core::services::LocalHistory;
 use ui_core::actions::OpenContentLink;
 use ui_core::actions::ShareMessage;
-use ui_kit::gallery::{VideoCardMenu, VideoCreator};
+use ui_kit::gallery::{CardOverlay, VideoCardMenu, VideoCreator};
 use ui_kit::ui::{self, theme::Palette};
 use ui_core::detail::CoinChoice;
 
@@ -93,18 +92,11 @@ pub(super) struct CoinPicker {
 
 impl CoinPicker {
     fn choice(&self, submitted: Option<u8>, amount: CoinAmount) -> CoinChoice {
-        let Some(submitted) = submitted else {
-            return CoinChoice::Waiting;
+        let balance = match self.balance {
+            ActiveLoad::Ready(balance) => balance,
+            _ => None,
         };
-        if !amount.fits(submitted) {
-            return CoinChoice::Limit {
-                remaining: CoinAmount::LIMIT.saturating_sub(submitted),
-            };
-        }
-        if matches!(self.balance, ActiveLoad::Ready(Some(balance)) if !balance.covers(amount)) {
-            return CoinChoice::Insufficient;
-        }
-        CoinChoice::Available
+        CoinChoice::evaluate(submitted, balance, amount)
     }
 }
 
@@ -154,6 +146,24 @@ impl RelatedCardSite {
         }
     }
 
+    fn video_cover(self, url: Option<&String>, window: &Window) -> Div {
+        let width = if matches!(self, Self::PageSidebar) {
+            108.
+        } else {
+            96.
+        };
+        let width = ui::rem(width).to_pixels(window.rem_size());
+        ui::sidebar_cover(url, width, width * 9. / 16., window)
+    }
+
+    fn row(self, row: Div) -> Div {
+        let row = row.items_center();
+        match self {
+            Self::PageSidebar => row.gap_2p5().p_0p5().pr_1(),
+            Self::PageContent(_) | Self::PlayerSidebar => row.gap_3().p_1(),
+        }
+    }
+
     fn columns(self) -> usize {
         match self {
             Self::PageContent(width) if width >= ui_core::design::RELATED_GRID_MIN_WIDTH => 2,
@@ -168,20 +178,13 @@ fn related_list() -> Div {
 
 fn related_loading(site: RelatedCardSite, cover: impl Fn() -> Div, cx: &Context<DetailView>) -> Div {
     related_grid(related_list(), &[0.88, 0.72, 0.8, 0.65], site.columns(), |_, width| {
-        ui::player::shell::loading_row(cover(), [*width, 0.4], cx)
-            .items_center()
-            .p_1()
+        site.row(ui::player::shell::loading_row(cover(), [*width, 0.4], cx))
     })
 }
 
-fn related_tile(id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
-    div()
+fn related_tile(site: RelatedCardSite, id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
+    site.row(div().flex().min_w_0())
         .id(id)
-        .flex()
-        .items_center()
-        .gap_3()
-        .min_w_0()
-        .p_1()
         .rounded_md()
         .border_1()
         .border_color(rgb(palette.accent).opacity(0.))
@@ -191,7 +194,7 @@ fn related_tile(id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
         .hover(move |row| row.bg(palette.hover_fill()))
 }
 
-fn related_copy(title: &str, subtitle: Option<&str>, palette: Palette) -> Div {
+fn related_copy(title: &str, subtitle: Option<Div>, palette: Palette) -> Div {
     div()
         .flex()
         .flex_col()
@@ -210,14 +213,16 @@ fn related_copy(title: &str, subtitle: Option<&str>, palette: Palette) -> Div {
                 .line_height(ui::rem(22.))
                 .child(title.to_owned()),
         )
-        .children(subtitle.map(|subtitle| {
-            ui::caption(palette)
-                .text_sm()
-                .font_features(ui::tabular_numbers())
-                .text_color(rgb(palette.meta))
-                .truncate()
-                .child(subtitle.to_owned())
-        }))
+        .children(subtitle)
+}
+
+fn related_subtitle(text: &str, palette: Palette) -> Div {
+    ui::caption(palette)
+        .text_sm()
+        .font_features(ui::tabular_numbers())
+        .text_color(rgb(palette.meta))
+        .truncate()
+        .child(text.to_owned())
 }
 
 fn related_grid<T, E: IntoElement>(
@@ -630,17 +635,20 @@ impl DetailView {
                 }
                 if video.cover.is_some() {
                     let saving = view.tools.cover_request.is_some();
+                    let owner = owner.clone();
                     menu = menu.item(
-                        item(
-                            if saving {
-                                "正在保存封面…"
-                            } else {
-                                "保存封面"
-                            },
-                            IconName::ImageDown,
-                            |view, window, cx| view.save_video_cover(window, cx),
-                        )
-                        .disabled(saving),
+                        PopupMenuItem::new(if saving {
+                            "正在保存封面…"
+                        } else {
+                            "保存封面"
+                        })
+                        .icon(IconName::ImageDown)
+                        .disabled(saving)
+                        .on_click(move |event, window, cx| {
+                            let _ = owner.update(cx, |view, cx| {
+                                view.save_video_cover(event.modifiers().shift, window, cx)
+                            });
+                        }),
                     );
                 }
                 menu
@@ -658,10 +666,7 @@ impl DetailView {
                 let name = video.owner.clone();
                 ui::button("report-video-local-block", "本地屏蔽 UP 主", false).on_click(cx.listener(
                     move |view, _, window, cx| {
-                        let result = cx.global::<LocalHistory>().store().and_then(|store| {
-                            store.block_author(uid, &name).map_err(|error| error.to_string())
-                        });
-                        match result {
+                        match ui_core::feed::LocalBlocks::block(uid, &name, cx) {
                             Ok(()) => {
                                 view.dismiss_video_panel(window, cx);
                                 window.push_notification("已在本地屏蔽该 UP 主。", cx);
@@ -693,12 +698,13 @@ impl DetailView {
         let api = self.api.clone();
         let identity = ui_core::feed::BrowseIdentity::recommendations(cx);
         let filters = self.related_filters.clone();
-        let local = ui_core::feed::local_blocks(cx);
+        let local = ui_core::feed::LocalBlocks::current(cx).result();
         let task = cx.spawn(async move |view, cx| {
             let data = cx
                 .background_executor()
                 .spawn_read(Priority::Interactive, async move {
-                    super::related_videos(&api, &bvid, identity, &filters, &local?)
+                    let local = local?;
+                    super::related_videos(&api, &bvid, identity, &filters, local.as_ref())
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -850,7 +856,7 @@ impl DetailView {
             let site = RelatedCardSite::PlayerSidebar;
             let related = self.related_content(site, window, cx).unwrap_or_else(|| {
                 if matches!(self.detail, Load::Loading) {
-                    related_loading(site, || ui::related_cover(None, window), cx)
+                    related_loading(site, || site.video_cover(None, window), cx)
                 } else {
                     ui::notice(palette, "暂无相关推荐", None)
                 }
@@ -1108,7 +1114,7 @@ impl DetailView {
         }
         Some(match &self.tools.related {
             Read::Idle => return None,
-            Read::Loading { .. } => related_loading(site, || ui::related_cover(None, window), cx),
+            Read::Loading { .. } => related_loading(site, || site.video_cover(None, window), cx),
             Read::Ready(cards) => self.related_video_cards(cards, site, window, cx),
             Read::Failed(error) => ui::request_notice(
                 site.palette(self),
@@ -1154,6 +1160,7 @@ impl DetailView {
                         }
                     });
                     let meta = join_metadata([rating, stat]);
+                    let subtitle = card.subtitle.as_deref().map(|text| related_subtitle(text, palette));
                     let cover = div()
                         .relative()
                         .w(cover_width)
@@ -1162,10 +1169,10 @@ impl DetailView {
                         .rounded_md()
                         .overflow_hidden()
                         .child(ui::sized_cover_with_radius(card.cover.as_ref(), cover_size, px(6.)));
-                    related_tile(format!("related-season-{id}"), palette)
+                    related_tile(site, format!("related-season-{id}"), palette)
                         .focus_visible(move |row| row.border_color(rgb(palette.accent)))
                         .child(cover)
-                        .child(related_copy(&card.title, card.subtitle.as_deref(), palette).children(
+                        .child(related_copy(&card.title, subtitle, palette).children(
                             (meta.is_some() || card.badge.is_some()).then(|| {
                                 div()
                                     .flex()
@@ -1217,7 +1224,9 @@ impl DetailView {
         };
         let columns = site.columns();
         let render_card = |index: usize, card: &VideoCard| {
-            let data = card.clone();
+            let is_selected = selected == Some(index);
+            let open = card.clone();
+            let play = card.clone();
             let target = VideoLink {
                 id: VideoId::Bv(card.bvid.clone()),
                 part: None,
@@ -1228,18 +1237,26 @@ impl DetailView {
                 &card.title,
                 card.cover.as_deref(),
                 VideoCreator::known(card.owner_id, &card.owner),
-            );
+            )
+            .on_play(cx.listener(move |_, _, _, cx| {
+                cx.emit(OpenRelated {
+                    card: play.clone(),
+                    action: site.action(RelatedAction::Play),
+                })
+            }));
             let opener = video.window_opener();
-            let element = related_tile(format!("related-{}", card.bvid), palette)
+            let later = video.later(cx).overlay(ui::scale(window)).selected(is_selected);
+            let menu = video.menu();
+            let owner = menu.metadata_row(related_subtitle(&card.owner, palette));
+            let element = related_tile(site, format!("related-{}", card.bvid), palette)
+                .group(CardOverlay::GROUP)
                 .when(matches!(site, RelatedCardSite::PageContent(_)), |row| {
                     row.focus_visible(move |row| row.border_color(accent))
                 })
-                .when(selected == Some(index), |row| {
-                    row.border_color(accent).bg(accent.opacity(0.12))
-                })
-                .child(ui::related_cover(card.cover.as_ref(), window))
-                .child(related_copy(&card.title, Some(&card.owner), palette))
-                .when(selected == Some(index), |row| {
+                .when(is_selected, |row| row.border_color(accent).bg(accent.opacity(0.12)))
+                .child(site.video_cover(card.cover.as_ref(), window).relative().child(later))
+                .child(related_copy(&card.title, Some(owner), palette))
+                .when(is_selected, |row| {
                     row.relative().children(
                         self.list_hints
                             .cap(FixedAction::Sidebar(SidebarCommand::Open), cx)
@@ -1251,22 +1268,11 @@ impl DetailView {
                         return;
                     }
                     cx.emit(OpenRelated {
-                        card: data.clone(),
+                        card: open.clone(),
                         action: site.action(RelatedAction::Open),
                     })
                 }));
-            let data = card.clone();
-            let video = video.on_play(cx.listener(move |_, _, _, cx| {
-                cx.emit(OpenRelated {
-                    card: data.clone(),
-                    action: site.action(RelatedAction::Play),
-                })
-            }));
-            video.attach(
-                element.pr(ui::rem(38.)),
-                cx.global::<ui_core::services::CurrentSettings>().0.scale(),
-                cx,
-            )
+            menu.bind(element)
         };
         let list = related_list().when_some(selected, |list, index| {
             let pending = self.reveal_related_row.clone();
@@ -2420,7 +2426,7 @@ mod tests {
     }
 
     #[test]
-    fn coin_cards_distinguish_quota_from_fractional_balance() {
+    fn coin_cards_distinguish_quota_from_fractional_or_unavailable_balance() {
         let picker = CoinPicker {
             also_like: true,
             balance: ActiveLoad::Ready(CoinBalance::new(1.9)),
@@ -2430,12 +2436,12 @@ mod tests {
         assert_eq!(picker.choice(Some(0), CoinAmount::Two), CoinChoice::Insufficient);
         assert_eq!(picker.choice(Some(1), CoinAmount::Two), CoinChoice::Limit { remaining: 1 });
         assert_eq!(picker.choice(Some(2), CoinAmount::One), CoinChoice::Limit { remaining: 0 });
-    }
 
-    #[test]
-    fn an_unavailable_balance_does_not_override_the_video_quota() {
-        let picker = CoinPicker { also_like: false, balance: ActiveLoad::Ready(None) };
-        assert_eq!(picker.choice(Some(0), CoinAmount::Two), CoinChoice::Available);
-        assert_eq!(picker.choice(Some(1), CoinAmount::Two), CoinChoice::Limit { remaining: 1 });
+        let unavailable = CoinPicker { also_like: false, balance: ActiveLoad::Ready(None) };
+        assert_eq!(unavailable.choice(Some(0), CoinAmount::Two), CoinChoice::Available);
+        assert_eq!(
+            unavailable.choice(Some(1), CoinAmount::Two),
+            CoinChoice::Limit { remaining: 1 }
+        );
     }
 }

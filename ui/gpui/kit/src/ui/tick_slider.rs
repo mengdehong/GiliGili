@@ -1,17 +1,15 @@
 use gpui_kit::{
-    App, Context, ElementId, Entity, FocusHandle, IntoElement, MouseButton, RenderOnce, SharedString,
-    Subscription, Window,
+    App, Context, ElementId, Entity, IntoElement, RenderOnce, SharedString, Subscription, Window,
     base::{
-        ElementExt, LogicalStyledExt, Slider, SliderThumb, SliderTrack,
+        Button, LogicalStyledExt,
         slider::{SliderEvent, SliderState, SliderValue},
     },
-    component::ActiveTheme,
     div,
     prelude::*,
     px, relative, rgb,
 };
 
-use super::Palette;
+use super::{Palette, numeric, rem};
 
 pub enum TickSliderEvent {
     Change(u16),
@@ -24,10 +22,10 @@ pub struct TickSlider {
     pub id: ElementId,
     pub stops: Vec<u16>,
     pub selected: u16,
-    pub normal: u16,
     pub palette: Palette,
     pub accessibility_label: SharedString,
-    pub tick_caption: Option<fn(u16, bool) -> Option<String>>,
+    pub tick_caption: fn(u16, bool) -> Option<String>,
+    pub stop_label: fn(u16) -> String,
     pub on_event: Box<OnEvent>,
 }
 
@@ -35,7 +33,6 @@ struct TickSliderState {
     configured: Vec<u16>,
     stops: Vec<u16>,
     slider: Entity<SliderState>,
-    focus: FocusHandle,
     adjusting: bool,
     on_event: Box<OnEvent>,
     slider_events: Subscription,
@@ -99,7 +96,6 @@ impl RenderOnce for TickSlider {
                     configured: self.stops.clone(),
                     stops,
                     slider,
-                    focus: cx.focus_handle(),
                     adjusting: false,
                     on_event: self.on_event,
                     slider_events,
@@ -126,138 +122,68 @@ impl RenderOnce for TickSlider {
             slider.update(cx, |slider, cx| slider.set_value(index as f32, window, cx));
         }
 
-        let captions = self.tick_caption.is_some();
-        let mark_height = if captions {
-            px(8.)
-        } else {
-            window.rem_size() * 0.375
-        };
-        let last = ticks.read(cx).stops.len() - 1;
+        let stops = &ticks.read(cx).stops;
+        let last = stops.len() - 1;
         let disabled = last == 0;
-        let fill = relative(slider.read(cx).percentage().end);
-        let focus = ticks.read(cx).focus.clone().tab_stop(!disabled);
-        let focused = focus.is_focused(window);
-        let bar = cx.theme().tokens.slider_bar;
-        let thumb = cx.theme().tokens.slider_thumb;
-        let ring = cx.theme().ring;
-        let thumb_size = window.rem_size();
-        let bar_height = thumb_size * 0.375;
-        let half_label = window.rem_size() * 1.5;
-        let marks = ticks.read(cx).stops.iter().copied().enumerate().map(|(index, stop)| {
-            let normal = stop == self.normal;
-            let color = rgb(if normal {
+        let marks = stops.iter().copied().enumerate().map(|(index, stop)| {
+            let endpoint = index == 0 || index == last;
+            let chosen = stop == self.selected;
+            let color = rgb(if chosen {
                 self.palette.ink
             } else {
                 self.palette.muted
             });
-            div()
+            let ticks = ticks.clone();
+            let count = last.max(1) as f32;
+            Button::new(("tick", index))
                 .absolute()
-                .top_0()
-                .inset_s(relative(index as f32 / last.max(1) as f32), cx)
-                .w(half_label * 2.)
-                .ms(-half_label, cx)
+                .when_else(
+                    last < 4,
+                    |mark| {
+                        mark.inset_s(relative(index as f32 / count), cx)
+                            .ms(rem(-20.), cx)
+                            .w(rem(40.))
+                    },
+                    |mark| {
+                        mark.inset_s(relative((index as f32 - 0.5) / count), cx)
+                            .w(relative(1. / count))
+                    },
+                )
+                .h_full()
+                .tab_stop(false)
+                .disabled(disabled)
+                .selected(chosen)
+                .accessibility_label((self.stop_label)(stop))
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap_0p5()
-                .text_xs()
-                .line_height(window.rem_size())
+                .justify_start()
+                .gap(rem(3.))
+                .text_size(rem(11.))
+                .line_height(rem(14.))
+                .whitespace_nowrap()
                 .text_color(color)
-                .child(
-                    div().h(mark_height).flex().items_end().child(
-                        div()
-                            .w(px(if normal { 2. } else { 1. }))
-                            .h(if normal { mark_height } else { mark_height / 2. })
-                            .rounded_full()
-                            .bg(color),
-                    ),
-                )
-                .children(
-                    self.tick_caption
-                        .and_then(|caption| caption(stop, index == 0 || index == last)),
-                )
+                .hover(|mark| mark.text_color(rgb(self.palette.accent)))
+                .child(div().w(px(if chosen { 2. } else { 1. })).h(rem(4.)).rounded_full().bg(
+                    if chosen {
+                        rgb(self.palette.accent)
+                    } else {
+                        color.opacity(0.65)
+                    },
+                ))
+                .when_some((self.tick_caption)(stop, endpoint), |mark, caption| {
+                    mark.child(div().w(rem(40.)).text_center().child(caption))
+                })
+                .on_click(move |_, window, cx| {
+                    ticks.update(cx, |state, cx| {
+                        (state.on_event)(TickSliderEvent::Change(stop), window, cx);
+                    });
+                })
         });
         div()
             .id(self.id)
-            .px(if captions { half_label } else { px(12.) })
-            .child(
-                Slider::new(&slider)
-                    .horizontal()
-                    .disabled(disabled)
-                    .when(!disabled || focused, |slider| slider.track_focus(&focus))
-                    .accessibility_label(self.accessibility_label)
-                    .w_full()
-                    .child(
-                        SliderTrack::new(&slider)
-                            .disabled(disabled)
-                            .flex()
-                            .items_center()
-                            .h_6()
-                            .w_full()
-                            .child(
-                                div()
-                                    .id("slider-bar")
-                                    .relative()
-                                    .h(bar_height)
-                                    .w_full()
-                                    .rounded_full()
-                                    .bg(bar.opacity(0.2))
-                                    .on_prepaint({
-                                        let ticks = ticks.clone();
-                                        let slider = slider.clone();
-                                        move |bounds, _, cx| {
-                                            if !ticks.read(cx).adjusting
-                                                && slider.read(cx).bounds() != bounds
-                                            {
-                                                slider.update(cx, |state, _| state.set_bounds(bounds));
-                                            }
-                                        }
-                                    })
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .inset_s(px(0.), cx)
-                                            .w(fill)
-                                            .h_full()
-                                            .rounded_full()
-                                            .bg(bar),
-                                    )
-                                    .when(!disabled, |track| {
-                                        track.child(
-                                            SliderThumb::new(&slider)
-                                                .absolute()
-                                                .inset_s(fill, cx)
-                                                .ms(-thumb_size / 2., cx)
-                                                .top((bar_height - thumb_size) / 2.)
-                                                .size(thumb_size)
-                                                .rounded_full()
-                                                .border_1()
-                                                .border_color(if focused {
-                                                    ring
-                                                } else {
-                                                    bar.opacity(0.5)
-                                                })
-                                                .hover(|thumb| thumb.border_color(ring))
-                                                .bg(thumb)
-                                                .capture_any_mouse_down(move |event, window, cx| {
-                                                    if event.button == MouseButton::Left {
-                                                        focus.focus(window, cx);
-                                                    }
-                                                }),
-                                        )
-                                    }),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .relative()
-                    .when_else(
-                        captions,
-                        |row| row.h(mark_height + window.rem_size() * 1.125),
-                        |row| row.h_2(),
-                    )
-                    .children(marks),
-            )
+            .px(rem(20.))
+            .child(numeric::slider(&slider, self.accessibility_label, self.palette).disabled(disabled))
+            .child(div().relative().h(rem(21.)).children(marks))
     }
 }

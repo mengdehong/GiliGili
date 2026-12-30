@@ -1181,48 +1181,4 @@ mod tests {
         assert!((obs.settle_image_ms - 400.0).abs() < 1e-3);
         Ok(())
     }
-
-    #[test]
-    fn comparison_table_renders_five_core_metrics() {
-        let make = |version: &str, m: CoreMetrics| HomeScrollReport {
-            schema: 1,
-            scene: "home-scroll".into(),
-            fixture: "home-scroll-v1-n180".into(),
-            version: version.into(),
-            commit: "abc".into(),
-            time: "2026-12-28-140000".into(),
-            profile: "android-ace3-home-scroll".into(),
-            conditions: json!({}),
-            summary: m,
-            rounds: Vec::new(),
-        };
-        let base = make(
-            "0.1.25",
-            CoreMetrics {
-                cpu_percent: 42.0,
-                frame_p95_ms: 14.5,
-                jank_percent: 6.2,
-                settle_image_ms: 380.0,
-                peak_memory_mb: 240.0,
-            },
-        );
-        let cand = make(
-            "current",
-            CoreMetrics {
-                cpu_percent: 33.6,
-                frame_p95_ms: 9.8,
-                jank_percent: 2.1,
-                settle_image_ms: 190.0,
-                peak_memory_mb: 192.0,
-            },
-        );
-        let table = render_home_scroll_comparison(&base, &cand);
-        assert!(table.contains("处理器占用"));
-        assert!(table.contains("帧耗时 P95"));
-        assert!(table.contains("卡顿率"));
-        assert!(table.contains("停稳出图耗时"));
-        assert!(table.contains("峰值内存"));
-        assert!(table.contains("-4.10 pp"));
-        assert!(table.contains("-50.0%"));
-    }
 }

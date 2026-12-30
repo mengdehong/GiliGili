@@ -1,7 +1,6 @@
-use std::{
-    io,
-    time::{Duration, Instant},
-};
+use std::{io, time::Duration};
+
+use ui_core::time::Instant;
 use gpui_kit::{Context, Window};
 use media_core::playback::Phase;
 use media_output::Update;

@@ -617,11 +617,15 @@ impl Lightbox {
                                             .items_center()
                                             .gap(px(5.))
                                             .h(px(34.))
-                                            .px(px(12.))
+                                            .hit_slop(crate::controls::touch_insets_for_height(
+                                                34.,
+                                                Some(0.),
+                                            ))
+                                            .px(px(tokens::space::MD))
                                             .rounded_full()
-                                            .border_1()
-                                            .border_color(rgb(0xffffff).opacity(0.22))
-                                            .bg(rgb(0x22252a).opacity(0.86))
+                                            .bg(rgb(tokens::player::SCRIM)
+                                                .opacity(tokens::player::COVER_ICON_BG_ALPHA))
+                                            .active(|v| v.opacity(0.7))
                                             .disabled(move || self.save_busy.get())
                                             .opacity(move || {
                                                 if self.save_busy.get() { 0.55_f32 } else { 1. }
@@ -673,7 +677,8 @@ impl Lightbox {
                                     .flex_row()
                                     .items_center()
                                     .justify_between()
-                                    .bg(rgb(0x000000).opacity(0.56))
+                                    .when(tv, |v| v.bg(rgb(0x000000).opacity(0.56)))
+                                    .when(!tv, |v| v.child(crate::player::top_scrim(76.)))
                                     .px(px(8.))
                                     .child(control(Action::Close))
                                     .child(
@@ -782,6 +787,9 @@ impl Lightbox {
                                     .items_center()
                                     .gap(px(6.))
                                     .mb(px(14.))
+                                    .when(!tv, |v| {
+                                        v.child(crate::player::bottom_scrim(142.).bottom(px(-14.)))
+                                    })
                                     .child(dynamic(move || {
                                         let message = self.save_status.get()?;
                                         Some(
@@ -790,7 +798,8 @@ impl Lightbox {
                                                 .px(px(12.))
                                                 .py(px(6.))
                                                 .rounded_full()
-                                                .bg(rgb(0x14161a).opacity(0.9))
+                                                .bg(rgb(tokens::player::SCRIM)
+                                                    .opacity(tokens::player::BACKDROP_ALPHA))
                                                 .on_press(move || self.save_status.set(None))
                                                 .child(label(message, 13., 0xffffff)),
                                         )
@@ -804,10 +813,12 @@ impl Lightbox {
                                             .justify_center()
                                             .self_center()
                                             .px(px(6.))
-                                            .rounded(px(tokens::radius::MD))
-                                            .border_1()
-                                            .border_color(rgb(0xffffff).opacity(0.22))
-                                            .bg(rgb(0x22252a).opacity(0.86))
+                                            .when(tv, |v| {
+                                                v.rounded(px(tokens::radius::MD))
+                                                    .border_1()
+                                                    .border_color(rgb(0xffffff).opacity(0.22))
+                                                    .bg(rgb(0x22252a).opacity(0.86))
+                                            })
                                             .child(
                                                 control(Action::Previous).opacity(if index == 0 {
                                                     0.46_f32

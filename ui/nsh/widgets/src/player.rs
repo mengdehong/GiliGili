@@ -5,7 +5,7 @@ pub mod timeline;
 use crate::{
     controls::{icon_hint, inset_divider, selection, switch_row},
     focus::{focus_border_width, focus_ring_only, reveal_focused, shows_focus},
-    icons::{self, BACK, icon},
+    icons::{self, BACK},
     sheet::{SheetPresentation, styled_row},
     tokens::{self, ControlContext, ControlLayout as DeviceLayout},
 };
@@ -16,12 +16,27 @@ pub const INK: u32 = 0xf7f7f8;
 pub const TRACK: u32 = 0x484f59;
 const BUFFERED: u32 = 0x677180;
 const HOVER: u32 = 0x424852;
-const PRESSED: u32 = 0x515963;
-const HUD_BAR_ALPHA: f32 = 0.83;
-const HUD_SCRIM_MID_ALPHA: f32 = 0.43;
+const HUD_HOVER_ALPHA: f32 = 0.10;
+const HUD_ACTIVE_ALPHA: f32 = 0.18;
+const HUD_FOCUS_ALPHA: f32 = 0.16;
+const HUD_TOGGLED_ALPHA: f32 = 0.14;
+const TOP_SCRIM_ALPHA: f32 = 0.52;
+const TOP_SCRIM_MID_ALPHA: f32 = 0.22;
+const BOTTOM_SCRIM_ALPHA: f32 = 0.62;
+const BOTTOM_SCRIM_MID_ALPHA: f32 = 0.24;
+const SCRIM_MID_STOP: f32 = 0.52;
 pub fn floating_btn_bg() -> Rgba {
     rgb(0x0f1216).opacity(0.76)
 }
+pub fn hud_notice(message: String, ctx: Memo<impl ControlContext>) -> Text {
+    text(message)
+        .max_w(relative(0.9))
+        .text_size(move || px(ctx.get().controls().typography.body))
+        .text_color(rgb(INK))
+        .number_of_lines(2)
+        .map(tokens::overlay_text)
+}
+
 pub fn top_scrim(height: f32) -> View {
     view()
         .absolute()
@@ -30,10 +45,10 @@ pub fn top_scrim(height: f32) -> View {
         .right_0()
         .h(px(height))
         .bg_linear_to_b()
-        .gradient_from(rgb(tokens::player::SCRIM).opacity(HUD_BAR_ALPHA))
-        .gradient_via(rgb(tokens::player::SCRIM).opacity(HUD_SCRIM_MID_ALPHA))
-        .gradient_via_position(Percentage(0.48))
-        .gradient_to(tokens::transparent())
+        .gradient_from(rgb(tokens::player::SCRIM).opacity(TOP_SCRIM_ALPHA))
+        .gradient_via(rgb(tokens::player::SCRIM).opacity(TOP_SCRIM_MID_ALPHA))
+        .gradient_via_position(Percentage(SCRIM_MID_STOP))
+        .gradient_to(rgb(tokens::player::SCRIM).opacity(0.))
         .pointer_events(PointerEvents::None)
 }
 
@@ -45,10 +60,10 @@ pub fn bottom_scrim(height: f32) -> View {
         .right_0()
         .h(px(height))
         .bg_linear_to_t()
-        .gradient_from(rgb(tokens::player::SCRIM).opacity(HUD_BAR_ALPHA))
-        .gradient_via(rgb(tokens::player::SCRIM).opacity(HUD_SCRIM_MID_ALPHA))
-        .gradient_via_position(Percentage(0.48))
-        .gradient_to(tokens::transparent())
+        .gradient_from(rgb(tokens::player::SCRIM).opacity(BOTTOM_SCRIM_ALPHA))
+        .gradient_via(rgb(tokens::player::SCRIM).opacity(BOTTOM_SCRIM_MID_ALPHA))
+        .gradient_via_position(Percentage(SCRIM_MID_STOP))
+        .gradient_to(rgb(tokens::player::SCRIM).opacity(0.))
         .pointer_events(PointerEvents::None)
 }
 
@@ -59,29 +74,36 @@ fn hud_target(
     on_press: impl Fn() + 'static,
 ) -> View {
     let size = move || px(tokens::MIN_TOUCH_TARGET.max(ctx.get().controls().scale.button));
-    focus_ring_only(
-        view()
-            .min_w(size)
-            .h(size)
-            .flex_none()
-            .items_center()
-            .justify_center(),
-        ctx,
-        focused,
-        tokens::radius::SM,
-    )
-    .bg(move || {
-        if shows_focus(ctx.get(), focused()) {
-            rgb(HOVER)
-        } else {
-            tokens::transparent()
-        }
-    })
-    .hover(|s| s.bg(rgb(HOVER)))
-    .active(|s| s.bg(rgb(PRESSED)))
-    .role(AccessibilityRole::Button)
-    .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
-    .on_press(on_press)
+    view()
+        .group()
+        .min_w(size)
+        .h(size)
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .role(AccessibilityRole::Button)
+        .accessibility_state(move || selection(shows_focus(ctx.get(), focused()) || active()))
+        .on_press(on_press)
+}
+
+fn hud_surface(
+    ctx: Memo<impl ControlContext>,
+    inner: View,
+    focused: impl Fn() -> bool + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+) -> View {
+    focus_ring_only(inner, ctx, focused, tokens::radius::SM)
+        .bg(move || {
+            if shows_focus(ctx.get(), focused()) {
+                rgb(0xffffff).opacity(HUD_FOCUS_ALPHA)
+            } else if active() {
+                tokens::PLAYER_ACCENT.rgba().opacity(HUD_TOGGLED_ALPHA)
+            } else {
+                tokens::transparent()
+            }
+        })
+        .group_hover(|s| s.bg(rgb(0xffffff).opacity(HUD_HOVER_ALPHA)))
+        .group_active(|s| s.bg(rgb(0xffffff).opacity(HUD_ACTIVE_ALPHA)))
 }
 
 pub fn floating_icon_button(
@@ -93,20 +115,32 @@ pub fn floating_icon_button(
     on_press: impl Fn() + 'static,
 ) -> View {
     let size = move || px(tokens::MIN_TOUCH_TARGET.max(ctx.get().controls().scale.button));
-    view()
+    let motion = icons::IconMotion::new();
+    motion
+        .attach_icon(view(), glyph, move || {
+            ctx.get().controls().layout != DeviceLayout::Tv
+        })
         .size(size)
         .flex_none()
         .items_center()
         .justify_center()
         .rounded_full()
-        .bg(floating_btn_bg())
-        .hover(|s| s.bg(rgb(0x292e34).opacity(0.86)))
-        .active(|s| s.bg(rgb(PRESSED)))
+        .bg(move || {
+            if ctx.get().controls().layout == DeviceLayout::Tv {
+                floating_btn_bg()
+            } else {
+                rgb(tokens::player::SCRIM).opacity(tokens::player::COVER_ICON_BG_ALPHA)
+            }
+        })
+        .hover(|s| s.bg(rgb(tokens::player::SCRIM).opacity(0.52)))
+        .active(|s| s.bg(rgb(tokens::player::SCRIM).opacity(0.64)))
         .border(move || {
             px(if shows_focus(ctx.get(), focused()) {
                 focus_border_width(ctx.get())
-            } else {
+            } else if active() || ctx.get().controls().layout == DeviceLayout::Tv {
                 1.
+            } else {
+                0.
             })
         })
         .border_color(move || {
@@ -124,7 +158,7 @@ pub fn floating_icon_button(
         .tooltip(icon_hint(name))
         .on_press(on_press)
         .child(dynamic(move || {
-            icon(glyph, ctx.get().controls().scale.icon, move || {
+            motion.icon(glyph, ctx.get().controls().scale.icon, false, move || {
                 if active() {
                     tokens::PLAYER_ACCENT.rgba()
                 } else {
@@ -214,6 +248,28 @@ impl HudAction {
     }
 }
 
+pub fn hud_reaction(
+    ctx: Memo<impl ControlContext>,
+    triple: crate::detail::TripleMotion,
+    button: crate::detail::Action,
+    active: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> View {
+    let name = button.info().1;
+    hud_target(ctx, || false, active, on_press)
+        .label(name)
+        .tooltip(icon_hint(name))
+        .child(dynamic(move || {
+            triple.icon(
+                button,
+                ctx.get().controls().scale.icon,
+                active,
+                || rgb(INK),
+                || tokens::PLAYER_ACCENT.rgba(),
+            )
+        }))
+}
+
 pub fn hud_action(
     ctx: Memo<impl ControlContext>,
     action: impl Fn() -> HudAction + Copy + 'static,
@@ -221,24 +277,38 @@ pub fn hud_action(
     active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> View {
-    hud_target(ctx, focused, active, on_press)
+    let motion = icons::IconMotion::new();
+    motion
+        .attach(hud_target(ctx, focused, active, on_press), move || {
+            ctx.get().controls().layout != DeviceLayout::Tv
+                && action().motion == icons::ToggleMotion::None
+                && icons::glyph::lookup(action().glyph).is_some()
+        })
         .label(move || action().name)
         .tooltip(icon_hint(move || action().name))
-        .child(dynamic(move || {
-            let size = ctx.get().controls().scale.icon;
-            view()
-                .size(px(size + 10.))
-                .items_center()
-                .justify_center()
-                .rounded(px(tokens::radius::SM))
-                .bg(move || {
-                    if active() {
-                        tokens::PLAYER_ACCENT.rgba().opacity(0.16)
-                    } else {
-                        tokens::transparent()
-                    }
-                })
-                .child(icons::toggle_icon(
+        .child(
+            hud_surface(
+                ctx,
+                view()
+                    .size(move || {
+                        let style = ctx.get().controls();
+                        px(style.scale.icon
+                            + if style.layout == DeviceLayout::Tv {
+                                14.
+                            } else {
+                                8.
+                            })
+                    })
+                    .items_center()
+                    .justify_center()
+                    .pointer_events(PointerEvents::None),
+                focused,
+                active,
+            )
+            .child(dynamic(move || {
+                let size = ctx.get().controls().scale.icon;
+                icons::toggle(
+                    motion,
                     move || action().glyph,
                     move || action().motion,
                     size,
@@ -250,8 +320,9 @@ pub fn hud_action(
                         })
                         .rgba()
                     },
-                ))
-        }))
+                )
+            })),
+        )
 }
 
 pub fn hud_switch(
@@ -280,25 +351,51 @@ pub fn hud_chip(
     hud_target(ctx, focused, active, on_press)
         .px(move || {
             px(if ctx.get().controls().layout == DeviceLayout::Tv {
-                8.
+                4.
             } else {
-                3.
+                2.
             })
         })
         .label(move || label_a11y.get())
         .child(
-            text(caption)
-                .text_size(move || px(ctx.get().controls().typography.label))
-                .text_color(move || {
-                    (if active() {
-                        tokens::PLAYER_ACCENT
-                    } else {
-                        tokens::Tone::Fixed(INK)
+            hud_surface(
+                ctx,
+                view()
+                    .max_w_full()
+                    .h(move || {
+                        px(if ctx.get().controls().layout == DeviceLayout::Tv {
+                            38.
+                        } else {
+                            28.
+                        })
                     })
-                    .rgba()
-                })
-                .font_weight(FontWeight::MEDIUM)
-                .number_of_lines(1),
+                    .px(move || {
+                        px(if ctx.get().controls().layout == DeviceLayout::Tv {
+                            10.
+                        } else {
+                            6.
+                        })
+                    })
+                    .items_center()
+                    .justify_center()
+                    .pointer_events(PointerEvents::None),
+                focused,
+                active,
+            )
+            .child(
+                text(caption)
+                    .text_size(move || px(ctx.get().controls().typography.label))
+                    .text_color(move || {
+                        (if active() {
+                            tokens::PLAYER_ACCENT
+                        } else {
+                            tokens::Tone::Fixed(INK)
+                        })
+                        .rgba()
+                    })
+                    .font_weight(FontWeight::MEDIUM)
+                    .number_of_lines(1),
+            ),
         )
 }
 
@@ -577,7 +674,11 @@ pub fn tools_body(
                     let enabled = tile.enabled;
                     let label_text = tile.label.clone();
                     let value_text = tile.value.clone();
-                    view()
+                    let motion = icons::IconMotion::new();
+                    motion
+                        .attach_icon(view(), tile.icon, move || {
+                            enabled && ctx.get().controls().layout != DeviceLayout::Tv
+                        })
                         .test_id(tile.id)
                         .flex_1()
                         .min_w_0()
@@ -604,7 +705,7 @@ pub fn tools_body(
                         })
                         .child(dynamic(move || {
                             let icon_size = ctx.get().controls().scale.icon * 0.9;
-                            icon(tile.icon, icon_size, move || {
+                            motion.icon(tile.icon, icon_size, false, move || {
                                 (if active { tokens::ACCENT } else { tokens::INK }).rgba()
                             })
                         }))

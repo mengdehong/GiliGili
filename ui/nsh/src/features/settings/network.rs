@@ -1,5 +1,5 @@
 use super::*;
-use mobile_client::maintenance;
+use nsh_client::maintenance;
 use ui_model::format::format_bytes;
 
 #[derive(Clone, Copy)]
@@ -56,15 +56,20 @@ impl Panel {
         self.query.cancel();
         if matches!(page, Category::System | Category::Detail(Detail::Cache)) {
             let system = page == Category::System;
-            let downloads = system.then(|| shell.client.get().downloads()).flatten();
-            let check_residual = system && !shell.offline;
-            shell.load(
+            let client = shell.client.get();
+            let check_residual = system && !shell.caps.offline;
+            shell.load_local(
                 self.query,
-                Priority::Interactive,
                 move |app| {
-                    let bytes = downloads.and_then(|queue| queue.media_bytes().ok());
+                    let bytes = system
+                        .then(|| {
+                            client
+                                .downloads()
+                                .and_then(|queue| queue.media_bytes().ok())
+                        })
+                        .flatten();
                     let residual = check_residual
-                        .then(maintenance::residual_offline_bytes)
+                        .then(|| client.diagnostics().residual_offline_bytes())
                         .flatten();
                     Ok((maintenance::usage(app)?, bytes, residual))
                 },
@@ -108,7 +113,7 @@ impl Editor {
         let client = self.shell.client.get();
         self.save.start(async move {
             let result = client
-                .write(mobile_client::catalog::clear_search_history)
+                .write(nsh_client::catalog::clear_search_history)
                 .await;
             self.busy.set(false);
             self.message.set(match result {
@@ -141,8 +146,11 @@ impl Editor {
         self.busy.set(true);
         self.message.set("清理中…".into());
         let client = self.shell.client.get();
+        let diag_client = client.clone();
         self.save.start(async move {
-            let result = client.write(maintenance::clear_residual_offline).await;
+            let result = client
+                .write(move |_| diag_client.diagnostics().clear_residual_offline())
+                .await;
             self.busy.set(false);
             match result {
                 Ok(()) => {

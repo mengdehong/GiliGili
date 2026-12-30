@@ -1,10 +1,8 @@
 use super::*;
 use app_core::danmaku::RuleChange;
-use mobile_client::comments::cloud::{self, CloudRules, Source};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use nsh_client::comments::cloud::{self, CloudRules, Source};
+use nsh_core::time::{Instant, now};
+use std::{sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -74,7 +72,7 @@ impl Shell {
         let scope = computed(move || {
             (
                 self.identity_epoch.get(),
-                self.secure_storage && self.preferences.with(|p| p.danmaku.sync_rules()),
+                self.caps.secure_storage && self.preferences.with(|p| p.danmaku.sync_rules()),
             )
         });
         effect(move || {
@@ -92,7 +90,7 @@ impl Shell {
 
     pub(crate) fn refresh_cloud(self, force: bool) {
         let state = self.cloud;
-        if !self.secure_storage
+        if !self.caps.secure_storage
             || !self.preferences.with_untracked(|p| p.danmaku.sync_rules())
             || untracked(|| state.busy())
         {
@@ -100,7 +98,7 @@ impl Shell {
         }
         if !force
             && (state.phase.get_untracked() == Phase::Guest
-                || state.retry.get().is_some_and(|when| Instant::now() < when)
+                || state.retry.get().is_some_and(|when| now() < when)
                 || state
                     .rules
                     .with_untracked(|r| r.as_ref().is_some_and(|r| r.data.fresh())))
@@ -111,7 +109,7 @@ impl Shell {
         let epoch = self.identity_epoch.get_untracked();
         state.phase.set(Phase::Loading);
         state.read.start(async move {
-            let source = client.read(Priority::Interactive, cloud::cached).await;
+            let source = client.read_local(cloud::cached).await;
             if self.identity_epoch.get_untracked() != epoch {
                 return;
             }
@@ -123,9 +121,7 @@ impl Shell {
                 }
                 Ok(Source::Account(owner, rules)) => (owner, rules),
                 Err(_) => {
-                    state
-                        .retry
-                        .replace(Some(Instant::now() + Duration::from_secs(60)));
+                    state.retry.replace(Some(now() + Duration::from_secs(60)));
                     state.phase.set(Phase::Failed);
                     return;
                 }
@@ -150,9 +146,7 @@ impl Shell {
                 }
                 Err(error) => {
                     log::warn!("sync danmaku rules ({})", error.diagnostic());
-                    state
-                        .retry
-                        .replace(Some(Instant::now() + Duration::from_secs(60)));
+                    state.retry.replace(Some(now() + Duration::from_secs(60)));
                     state.phase.set(Phase::Failed);
                 }
             }

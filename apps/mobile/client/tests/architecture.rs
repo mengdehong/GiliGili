@@ -28,21 +28,22 @@ fn hosts_share_the_root_model_without_pulling_in_desktop_renderers() {
         let name = package["name"].as_str().unwrap();
         let allowed: &[&str] = match name {
             "giligili-android" => &["mobile-client", "ui-nsh", "native-overlay", "storage"],
-            "giligili-tvos" => &["ui-nsh", "native-overlay", "storage"],
+            "giligili-tvos" => &["mobile-client", "ui-nsh", "native-overlay", "storage"],
             "mobile-client" => &[
                 "adapter",
                 "app-core",
                 "ui-model",
                 "danmaku-core",
-                "native-overlay",
                 "media-core",
+                "nsh-client",
                 "storage",
             ],
             "native-overlay" => &["app-core", "danmaku-core", "media-core"],
+            "nsh-client" => &["app-core", "danmaku-core", "media-core", "ui-model"],
             "ui-nsh" => &[
                 "app-core",
-                "mobile-client",
                 "media-core",
+                "nsh-client",
                 "ui-model",
                 "ui-nsh-widgets",
             ],
@@ -50,15 +51,24 @@ fn hosts_share_the_root_model_without_pulling_in_desktop_renderers() {
         };
         for dependency in package["dependencies"].as_array().unwrap() {
             let dep = dependency["name"].as_str().unwrap();
-            if dep.starts_with("nsh-") {
+            if dep != "nsh-client" && dep.starts_with("nsh-") {
                 assert!(
                     matches!(name, "giligili-android" | "giligili-tvos" | "ui-nsh"),
                     "{name} depends on {dep}"
                 );
             } else if let Some(path) = dependency["path"].as_str() {
-                assert!(allowed.contains(&dep), "{name} must not depend on {dep}");
+                if name == "ui-nsh" && dep == "mobile-client" {
+                    assert_eq!(
+                        dependency["kind"].as_str(),
+                        Some("dev"),
+                        "ui-nsh must only depend on mobile-client in dev-dependencies"
+                    );
+                } else {
+                    assert!(allowed.contains(&dep), "{name} must not depend on {dep}");
+                }
                 let expected = match dep {
                     "ui-nsh" => project.join("ui/nsh"),
+                    "nsh-client" => project.join("ui/nsh/client"),
                     "ui-nsh-widgets" => project.join("ui/nsh/widgets"),
                     "mobile-client" => root.join("client"),
                     "native-overlay" => root.join("overlay"),

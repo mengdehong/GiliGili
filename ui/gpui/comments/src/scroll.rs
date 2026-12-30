@@ -1,4 +1,6 @@
-use std::{cell::Cell, rc::Rc, time::Instant};
+use std::{cell::Cell, rc::Rc};
+
+use ui_core::time::FrameInstant as Instant;
 
 use gpui_kit::{
     App, Bounds, Canvas, Context, Div, ListOffset, ListState, Pixels, Point, ScrollAnchor, ScrollHandle,

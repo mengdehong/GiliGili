@@ -1,7 +1,7 @@
 use super::*;
 use crate::features::account::Entry as AccountEntry;
 use crate::kit::{
-    controls::{RowNote, control_row, switch_indicator, switch_state},
+    controls::{CheckStyle, RowNote, control_row, switch_indicator, switch_state},
     sheet::{confirmation_dialog, confirmation_key},
 };
 use crate::picker::{Choice, Picker};
@@ -9,7 +9,7 @@ use app_core::{
     accounts::{Account, Identity, Purpose},
     space::account::{Membership, PrivacySetting, ProfileSummary},
 };
-use mobile_client::{
+use nsh_client::{
     account::{self, AccountSnapshot, notifications},
     creator::Section as SpaceSection,
     history,
@@ -20,6 +20,7 @@ use ui_model::messages::{badge::BadgeSource, inbox_summary, keyword_summary};
 
 #[derive(Clone, Default)]
 struct AccountMeta {
+    level: Option<ui_nsh_widgets::space::Level>,
     avatar: Option<String>,
     subtitle: String,
 }
@@ -230,10 +231,7 @@ fn history_sync_hint(snapshot: &AccountSnapshot) -> Option<String> {
 }
 
 fn account_subtitle(uid: NonZeroU64, summary: Option<&ProfileSummary>) -> String {
-    let mut parts = Vec::with_capacity(3);
-    if let Some(level) = summary.and_then(|s| s.level) {
-        parts.push(format!("Lv.{level}"));
-    }
+    let mut parts = Vec::with_capacity(2);
     if let Some(summary) = summary
         && let Membership::Active { expires_at, .. } = summary.membership.at(chrono::Utc::now())
     {
@@ -260,7 +258,7 @@ fn privacy_summary(settings: &[PrivacySetting]) -> String {
 
 impl Editor {
     pub(super) fn observe_accounts(self) {
-        if !self.shell.secure_storage {
+        if !self.shell.caps.secure_storage {
             return;
         }
         let request = Task::new();
@@ -278,12 +276,6 @@ impl Editor {
                 ) => self.close_overlay(),
                 Some(Overlay::Feed) if dropped_feed => self.close_overlay(),
                 Some(Overlay::Text(Setting::AddBlock(blocks::Kind::Platform))) => {
-                    self.close_overlay();
-                }
-                Some(Overlay::Confirm(Confirm::Block(
-                    mobile_client::blocks::Scope::Platform(_),
-                    _,
-                ))) => {
                     self.close_overlay();
                 }
                 Some(
@@ -310,7 +302,7 @@ impl Editor {
                 request,
                 Priority::Interactive,
                 |app| {
-                    mobile_client::account::snapshot(app)
+                    nsh_client::account::snapshot(app)
                         .map_err(|_| RequestError::Retryable("无法读取账号".into()))
                 },
                 move |result| {
@@ -359,6 +351,7 @@ impl Editor {
                         loaded.insert(
                             mid,
                             AccountMeta {
+                                level: summary.level.and_then(crate::kit::user_level),
                                 subtitle: account_subtitle(mid, Some(&summary)),
                                 avatar: summary.avatar,
                             },
@@ -481,7 +474,7 @@ impl Editor {
     }
 
     fn can_authorize_device(self) -> bool {
-        !self.shell.tv && (self.shell.qr_scan || self.shell.clipboard)
+        !self.shell.tv && (self.shell.caps.qr_scan || self.shell.caps.clipboard)
     }
 
     fn open_account_actions(self, account: Account) {
@@ -510,7 +503,7 @@ impl Editor {
                 false,
             ));
         }
-        if self.shell.clipboard {
+        if self.shell.caps.clipboard {
             actions.push(AccountAction::CopyUid);
             choices.push(
                 Choice::new("复制 UID", format!("UID {}", account.mid), false)
@@ -974,6 +967,7 @@ impl Editor {
                         let subtitle = meta
                             .map(|m| m.subtitle.clone())
                             .unwrap_or_else(|| account_subtitle(account.mid, None));
+                        let level = meta.and_then(|m| m.level);
                         let avatar_url = meta.and_then(|m| m.avatar.as_deref());
                         let status = statuses.get(&account.mid).cloned();
                         let click_account = account.clone();
@@ -989,7 +983,13 @@ impl Editor {
                                     .items_center()
                                     .gap(px(12.))
                                     .role(AccessibilityRole::Button)
-                                    .label(format!("{}，{}", account.name, subtitle))
+                                    .label(match level {
+                                        Some(level) => format!(
+                                            "{}，{}，{}",
+                                            account.name, level.label, subtitle
+                                        ),
+                                        None => format!("{}，{}", account.name, subtitle),
+                                    })
                                     .hover(|v| v.bg(tokens::HOVER))
                                     .active(|v| v.bg(tokens::PRESSED))
                                     .on_press(move || {
@@ -1023,21 +1023,34 @@ impl Editor {
                                                             .px(px(6.))
                                                             .py(px(2.))
                                                             .rounded(px(tokens::radius::XS))
-                                                            .bg(tokens::SELECTION)
+                                                            .bg(tokens::Tone::AuthorBadgeTint)
                                                             .child(
                                                                 text("主账号")
                                                                     .text_size(px(11.))
                                                                     .font_weight(FontWeight::MEDIUM)
-                                                                    .text_color(tokens::ACCENT)
+                                                                    .text_color(
+                                                                        tokens::Tone::AuthorBadge,
+                                                                    )
                                                                     .number_of_lines(1),
                                                             )
                                                     })),
                                             )
                                             .child(
-                                                text(subtitle)
-                                                    .text_size(px(scale.meta))
-                                                    .text_color(tokens::MUTED)
-                                                    .number_of_lines(1),
+                                                view()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(px(6.))
+                                                    .child(
+                                                        level.map(|level| level.view(scale.meta)),
+                                                    )
+                                                    .child(
+                                                        text(subtitle)
+                                                            .text_size(px(scale.meta))
+                                                            .text_color(tokens::MUTED)
+                                                            .min_w_0()
+                                                            .flex_shrink(1.)
+                                                            .number_of_lines(1),
+                                                    ),
                                             )
                                             .children(status.map(|(msg, is_error)| {
                                                 view().mt(px(2.)).flex_row().child(
@@ -1395,12 +1408,21 @@ impl Editor {
             .gap(px(6.))
             .when(stacked_badges, |v| v.w_full())
             .children(BadgeSource::ALL.map(|source| {
-                let checked = move || self.shell.preferences.with(|p| source.enabled(p.badges));
-                view()
-                    .test_id(Setting::Badge(source).id())
-                    .role(AccessibilityRole::Switch)
+                let item = Setting::Badge(source);
+                CheckStyle::Chip
+                    .render(
+                        ctx,
+                        source.short_label(),
+                        || false,
+                        move || self.checked(item),
+                        move || !self.busy.get(),
+                        move || {
+                            self.shell.note_touch_input();
+                            self.activate(item);
+                        },
+                    )
+                    .test_id(item.id())
                     .label(source.label())
-                    .accessibility_state(move || switch_state(checked(), false, !self.busy.get()))
                     .h(px(28.))
                     .hit_slop(EdgeInsets {
                         top: px(8.),
@@ -1408,53 +1430,6 @@ impl Editor {
                         left: px(2.),
                         right: px(2.),
                     })
-                    .px(px(10.))
-                    .rounded(px(tokens::radius::SM))
-                    .border_1()
-                    .border_color(move || {
-                        if checked() {
-                            tokens::transparent()
-                        } else {
-                            tokens::hairline_strong()
-                        }
-                    })
-                    .bg(move || {
-                        if checked() {
-                            tokens::SELECTION.rgba()
-                        } else {
-                            tokens::transparent()
-                        }
-                    })
-                    .hover(|v| v.bg(tokens::HOVER))
-                    .active(|v| v.opacity(0.8))
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(4.))
-                    .disabled(move || self.busy.get())
-                    .on_press(move || {
-                        self.shell.note_touch_input();
-                        let mut prefs = self.shell.preferences.get_untracked();
-                        let flag = source.flag(&mut prefs.badges);
-                        *flag = !*flag;
-                        self.persist(prefs);
-                    })
-                    .child(
-                        text(source.short_label())
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(move || {
-                                if checked() {
-                                    tokens::ACCENT.rgba()
-                                } else {
-                                    tokens::MUTED.rgba()
-                                }
-                            })
-                            .number_of_lines(1),
-                    )
-                    .child(when(checked, move || {
-                        icon(DONE, 12., || tokens::ACCENT.rgba())
-                    }))
             }));
 
         let badges_row = settings::row(
@@ -1614,7 +1589,7 @@ impl Editor {
         self.shell.load(
             panel.folders,
             Priority::Interactive,
-            mobile_client::library::folders,
+            nsh_client::library::folders,
             move |result| {
                 if self.overlay.get_untracked() != Some(Overlay::Folders)
                     || panel.main() != Some(main)

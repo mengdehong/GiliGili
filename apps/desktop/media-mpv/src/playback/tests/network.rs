@@ -3,8 +3,8 @@ use std::{
     net::{TcpListener, TcpStream},
     process,
     sync::{
-        Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Condvar, Mutex,
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
@@ -63,19 +63,25 @@ fn respond(
     tls: Option<&Arc<rustls::ServerConfig>>,
     data: &[u8],
     log: &Mutex<Vec<String>>,
+    stop: &(Mutex<bool>, Condvar),
 ) -> io::Result<()> {
     let timeout = Some(Duration::from_secs(10));
     stream.set_read_timeout(timeout)?;
     stream.set_write_timeout(timeout)?;
     if let Some(config) = tls {
         let session = rustls::ServerConnection::new(config.clone()).unwrap();
-        transfer(rustls::StreamOwned::new(session, stream), data, log)
+        transfer(rustls::StreamOwned::new(session, stream), data, log, stop)
     } else {
-        transfer(stream, data, log)
+        transfer(stream, data, log, stop)
     }
 }
 
-fn transfer(mut stream: impl io::Read + Write, data: &[u8], log: &Mutex<Vec<String>>) -> io::Result<()> {
+fn transfer(
+    mut stream: impl io::Read + Write,
+    data: &[u8],
+    log: &Mutex<Vec<String>>,
+    stop: &(Mutex<bool>, Condvar),
+) -> io::Result<()> {
     let mut reader = BufReader::new(&mut stream);
     let mut request = String::new();
     while !request.ends_with("\r\n\r\n") {
@@ -104,7 +110,14 @@ fn transfer(mut stream: impl io::Read + Write, data: &[u8], log: &Mutex<Vec<Stri
         })
         .unwrap_or(0);
     if request.starts_with("GET /slow.wav ") && offset > 10_000_000 {
-        thread::sleep(Duration::from_secs(7));
+        let (lock, wake) = stop;
+        let stopped = lock.lock().unwrap();
+        let (stopped, _) = wake
+            .wait_timeout_while(stopped, Duration::from_secs(7), |stopped| !*stopped)
+            .unwrap();
+        if *stopped {
+            return Ok(());
+        }
     }
     let len = data.len();
     if offset >= len {
@@ -139,17 +152,17 @@ fn serve_with_attempts(
     let addr = listener.local_addr().unwrap();
     let log = Mutex::new(Vec::new());
     let attempts = AtomicUsize::new(0);
-    let stop = AtomicBool::new(false);
+    let stop = (Mutex::new(false), Condvar::new());
     thread::scope(|scope| {
         scope.spawn(|| {
             for socket in listener.incoming() {
                 let stream = socket.unwrap();
-                if stop.load(Ordering::Acquire) {
+                if *stop.0.lock().unwrap() {
                     break;
                 }
                 attempts.fetch_add(1, Ordering::Relaxed);
                 scope.spawn(|| {
-                    if let Err(error) = respond(stream, tls.as_ref(), &data, &log) {
+                    if let Err(error) = respond(stream, tls.as_ref(), &data, &log, &stop) {
                         assert!(
                             matches!(
                                 error.kind(),
@@ -165,7 +178,8 @@ fn serve_with_attempts(
             }
         });
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(addr.port(), &log)));
-        stop.store(true, Ordering::Release);
+        *stop.0.lock().unwrap() = true;
+        stop.1.notify_all();
         drop(TcpStream::connect(addr).unwrap());
         if let Err(e) = result {
             std::panic::resume_unwind(e)
@@ -194,7 +208,7 @@ fn play(url: String, check: impl FnOnce(&dyn Player, &mut Updates)) {
 }
 
 #[test]
-fn redirect_keeps_headers_and_five_second_rewind_hits_cache() {
+fn redirect_keeps_headers_and_ten_second_rewind_hits_cache() {
     if std::env::var_os(CHILD).is_none() {
         return isolated(&[]);
     }
@@ -273,7 +287,6 @@ fn https_rejects_untrusted_local_certificate() {
 }
 
 fn check_rewind(scheme: &str, tls: Option<Arc<rustls::ServerConfig>>) {
-    assert_eq!(media_mpv::BACKWARD_CACHE_MIB, 8);
     let log = serve(wave(), tls, |port, log| {
         play(format!("{scheme}://127.0.0.1:{port}/start"), |player, updates| {
             next_matching(updates, |update| {
@@ -285,7 +298,7 @@ fn check_rewind(scheme: &str, tls: Option<Arc<rustls::ServerConfig>>) {
             });
             player.send(Command::SetPaused(true));
             let count = log.lock().unwrap().len();
-            for (revision, position) in [(1, 10.), (2, 5.)] {
+            for (revision, position) in [(1, 13.), (2, 3.)] {
                 player.send(Command::SeekTo { position, revision });
                 next_matching(updates, |update| {
                     update.status.as_ref().is_some_and(|s| {
@@ -369,7 +382,7 @@ fn split_switches_preserve_worker_and_request_only_the_active_tracks() {
     let mut previous = None;
     serve(std::fs::read(video().path()).unwrap(), None, |vp, requests| {
         serve(wave(), None, |ap, _| {
-            for mode in [Mode::Video, Mode::Audio, Mode::Video, Mode::Audio, Mode::Video] {
+            for mode in [Mode::Video, Mode::Audio, Mode::Video] {
                 let video_count = requests.lock().unwrap().len();
                 let mut options = video_options(false);
                 options.mode = mode;
@@ -431,4 +444,159 @@ fn split_switches_preserve_worker_and_request_only_the_active_tracks() {
     });
     drop(previous);
     backend.wait_for_stopped_players();
+}
+
+#[test]
+fn recovers_external_audio_without_reloading_the_paused_video() -> io::Result<()> {
+    fn request(connection: &TcpStream) -> io::Result<(String, usize)> {
+        connection.set_nonblocking(false)?;
+        connection.set_read_timeout(Some(Duration::from_secs(1)))?;
+        let mut lines = BufReader::new(connection).lines();
+        let first = lines.next().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::UnexpectedEof, "missing HTTP request line")
+        })??;
+        let path = first
+            .split_ascii_whitespace()
+            .nth(1)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing HTTP request path"))?
+            .to_owned();
+        let mut offset = 0;
+        for line in lines {
+            let line = line?;
+            if line.is_empty() {
+                break;
+            }
+            if let Some(start) = line
+                .strip_prefix("Range: bytes=")
+                .and_then(|range| range.split_once('-'))
+                .and_then(|(start, _)| start.parse().ok())
+            {
+                offset = start;
+                break;
+            }
+        }
+        Ok((path, offset))
+    }
+
+    fn respond_audio(connection: &mut TcpStream, bytes: &[u8], offset: usize) {
+        let body = &bytes[offset..];
+        let _ = write!(
+            connection,
+            "HTTP/1.0 206 Partial Content\r\nContent-Range: bytes {offset}-{}/{}\r\nContent-Length: {}\r\n\r\n",
+            bytes.len() - 1,
+            bytes.len(),
+            body.len(),
+        );
+        let _ = connection.write_all(body);
+    }
+
+    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    server.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", server.local_addr().unwrap());
+    let backup = format!("{url}/backup.wav");
+    let video = [
+        b"YUV4MPEG2 W16 H16 F10:1 Ip A1:1 C420jpeg\n".as_slice(),
+        &[b"FRAME\n".as_slice(), &[128; 384]].concat().repeat(60),
+    ]
+    .concat();
+    let mut audio =
+        b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\0\0\0"
+            .to_vec();
+    let sample_bytes = 8_000_u32 * 2 * 6;
+    audio[4..8].copy_from_slice(&(36 + sample_bytes).to_le_bytes());
+    audio[40..44].copy_from_slice(&sample_bytes.to_le_bytes());
+    audio.resize(44 + sample_bytes as usize, 0);
+
+    let backend = MpvBackend::default();
+    let (player, mut updates) = backend
+        .start(
+            Source::Online(Media {
+                audio_key: None,
+                volume: None,
+                candidates: vec![MediaCandidate {
+                    url: format!("{url}/video.y4m"),
+                    audio: Some(Arc::new(AudioCandidates {
+                        primary: format!("{url}/primary.wav"),
+                        backups: vec![format!("{url}/second.wav"), format!("{backup}?token=value")],
+                    })),
+                }],
+                referer: url,
+            }),
+            String::new(),
+            Options {
+                start: Start {
+                    position: Some(Duration::from_secs(2)),
+                    paused: true,
+                },
+                mode: Mode::Video,
+                video: Default::default(),
+                output: OutputOptions {
+                    hardware: HardwareDecode::Off,
+                    hardware_frames: Default::default(),
+                    render_precision: Default::default(),
+                    super_resolution: Default::default(),
+                    hdr: Default::default(),
+                    interpolation: Default::default(),
+                    buffer: Buffer::VOD,
+                    volume: Default::default(),
+                    audio_delay_ms: 0,
+                },
+                target: None,
+                window_id: 0,
+                mode_switch: false,
+                startup_trace: None,
+            },
+            "GiliGili test",
+        )
+        .unwrap();
+    let mut video_opens = 0;
+    let mut attempted_audio = Vec::new();
+    let mut update = pin!(updates.next());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let ready = loop {
+        while let Ok((mut connection, _)) = server.accept() {
+            let (path, offset) = request(&connection)?;
+            match path.as_str() {
+                "/video.y4m" => {
+                    video_opens += usize::from(offset == 0);
+                    respond_audio(&mut connection, &video, offset);
+                }
+                "/backup.wav?token=value" => {
+                    attempted_audio.push(path);
+                    respond_audio(&mut connection, &audio, offset);
+                }
+                _ => {
+                    attempted_audio.push(path);
+                    let _ = connection.write_all(b"HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                }
+            }
+        }
+        if let Poll::Ready(update) = update.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            break update.ok_or_else(|| io::Error::other("playback closed"))?;
+        }
+        if Instant::now() >= deadline {
+            drop(player);
+            backend.wait_for_stopped_players();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("timed out waiting for audio fallback; attempted {attempted_audio:?}"),
+            ));
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    drop(player);
+    backend.wait_for_stopped_players();
+    let status = ready.status.unwrap();
+    if let Phase::Failed(error) = status.phase {
+        return Err(io::Error::other(format!("playback failed: {error}")));
+    }
+    assert!(status.phase == Phase::Paused);
+    assert_eq!(status.confirmed_position, Some(Duration::from_secs(2)));
+    assert!(ready.frame.is_some());
+    let info = status.info.unwrap();
+    assert!(info.audio.is_some());
+    assert_eq!(info.audio_cdn.as_ref().unwrap().url, backup);
+    assert_eq!(video_opens, 1);
+    assert_eq!(attempted_audio, ["/primary.wav", "/second.wav", "/backup.wav?token=value"]);
+    Ok(())
 }

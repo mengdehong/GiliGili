@@ -1,0 +1,27 @@
+[package]
+name = "giligili-demo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.0"
+publish = false
+
+[features]
+default = []
+embedded-covers = []
+
+[lints.clippy]
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+
+[dependencies]
+app-core = { path = "../../../shared/app-core" }
+async-channel = "2"
+chrono = { version = "0.4.45", features = ["serde"] }
+http = "1"
+media-core = { path = "../../../shared/media-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+url = { version = "2", features = ["serde"] }

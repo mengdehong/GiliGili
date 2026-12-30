@@ -135,7 +135,7 @@ fn dismiss_reorder(b: Browser, busy: Signal<bool>) -> impl Fn() + Copy {
         close();
         true
     });
-    on_host_event("giligili.key", move |e| {
+    crate::host::on_event(crate::host::KEY, move |e| {
         if e.as_str() == Some("back") {
             close();
         }

@@ -8,7 +8,7 @@ use crate::{
 use app_core::search::{
     ArticleRegion, Category, ContentSort, UserKind, UserSort, VideoDuration, VideoRegion,
 };
-use mobile_client::search::Query;
+use nsh_client::search::Query;
 
 type ResultTab = ui_nsh_widgets::search::ResultTab<Category>;
 pub(super) const CATEGORIES: [ResultTab; 7] = ResultTab::items(Category::ALL);

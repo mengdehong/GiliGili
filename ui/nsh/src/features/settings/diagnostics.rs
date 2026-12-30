@@ -6,7 +6,6 @@ use crate::{
     },
     policy::DeviceKind,
 };
-use mobile_client::maintenance;
 use ui_model::format::format_bytes;
 
 #[derive(Clone, Copy)]
@@ -48,12 +47,13 @@ impl Panel {
 
     pub(super) fn enter(self, shell: Shell, page: Category) {
         self.query.cancel();
-        if page == Category::Detail(Detail::Diagnostics) && !shell.tv {
+        if page == Category::Detail(Detail::Diagnostics) && shell.caps.error_log {
             self.size.set(None);
+            let client = shell.client.get();
             shell.load(
                 self.query,
                 Priority::Interactive,
-                |_| maintenance::error_log_size(),
+                move |_| client.diagnostics().error_log_size(),
                 move |result| {
                     self.size.set(Some(result.map_err(|_| ())));
                 },
@@ -115,20 +115,19 @@ impl Editor {
     }
 
     pub(super) fn open_error_log(self) {
-        if self.shell.tv || self.busy.get_untracked() {
+        if !self.shell.caps.error_log || self.busy.get_untracked() {
             return;
         }
         let panel = self.diagnostics;
         panel.content.set(None);
         self.open_overlay(Overlay::ErrorLog);
+        let client = self.shell.client.get();
         self.shell.load(
             panel.viewer,
             Priority::Interactive,
-            |_| {
-                Ok((
-                    maintenance::error_log_size()?,
-                    maintenance::read_error_log()?,
-                ))
+            move |_| {
+                let diag = client.diagnostics();
+                Ok((diag.error_log_size()?, diag.read_error_log()?))
             },
             move |result| match result {
                 Ok((bytes, text)) => {
@@ -143,15 +142,18 @@ impl Editor {
     }
 
     pub(super) fn clear_error_log(self) {
-        if self.shell.tv || self.busy.get_untracked() {
+        if !self.shell.caps.error_log || self.busy.get_untracked() {
             return;
         }
         self.busy.set(true);
         self.message.set("清理中…".into());
         let client = self.shell.client.get();
+        let diag_client = client.clone();
         let panel = self.diagnostics;
         self.save.start(async move {
-            let result = client.write(|_| maintenance::clear_error_log()).await;
+            let result = client
+                .write(move |_| diag_client.diagnostics().clear_error_log())
+                .await;
             self.busy.set(false);
             match result {
                 Ok(()) => {
@@ -165,7 +167,7 @@ impl Editor {
     }
 
     pub(super) fn copy_error_log(self) {
-        if !self.shell.clipboard {
+        if !self.shell.caps.clipboard {
             return;
         }
         let data = self
@@ -238,7 +240,7 @@ impl Editor {
                     .flex_row()
                     .items_center()
                     .gap(px(tokens::space::XS))
-                    .children(self.shell.clipboard.then(|| {
+                    .children(self.shell.caps.clipboard.then(|| {
                         dynamic(move || {
                             let status = self.copied.get().and_then(|(item, status)| {
                                 (item == Setting::ErrorLog).then_some(status)
@@ -360,7 +362,7 @@ impl Editor {
     }
 
     pub(super) fn copy_info(self) {
-        if !self.shell.clipboard {
+        if !self.shell.caps.clipboard {
             return;
         }
         let data = self

@@ -28,7 +28,7 @@ final class PictureTest {
     private final AtomicReference<Map<String,Object>> state = new AtomicReference<>(Map.of());
     private final Bundle results = new Bundle();
     private VideoSurface video;
-    private int x, y;
+    private int x, y, windowColorMode;
 
     private PictureTest(Instrumentation runner, Activity host) {
         this.host = host;
@@ -51,11 +51,13 @@ final class PictureTest {
             }
             String uri = Uri.fromFile(sample.toFile()).toString();
             runner.runOnMainSync(() -> {
+                windowColorMode = host.getWindow().getColorMode();
                 video = new VideoSurface(host, (name, data) -> {
                     if ("status".equals(name)) state.set(data);
                 });
                 host.setContentView(video.view(), new FrameLayout.LayoutParams(480, 480));
                 video.setProp("source", Map.of("id", 10, "video", List.of(uri),
+                        "hdr", true, "hdrContent", true,
                         "playing", false, "muted", true, "positionMs", 1000));
                 video.onHostResume();
             });
@@ -124,6 +126,9 @@ final class PictureTest {
             }
             if (last.equals("____")) empty++;
             if (last.equals(expected)) {
+                if (host.getWindow().getColorMode() != windowColorMode) {
+                    throw new AssertionError("HDR playback changed overlay window color mode at " + step);
+                }
                 results.putLong("picture_" + step + "_observed_ms", SystemClock.uptimeMillis() - start);
                 results.putInt("picture_" + step + "_blank_samples", empty);
                 return;

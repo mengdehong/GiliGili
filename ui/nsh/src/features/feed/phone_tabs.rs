@@ -2,7 +2,7 @@ use super::*;
 use crate::kit::focus::{focus_chrome, shows_focus};
 
 impl Browser {
-    pub(super) fn phone_tabs(self, social: bool) -> View {
+    pub(super) fn phone_tabs(self, social: bool, pager: phone::Pager) -> View {
         use crate::kit::tabs::{TopTabItem, TopTabs};
 
         let items = if social {
@@ -38,16 +38,18 @@ impl Browser {
                 .collect()
         };
         let selected = move || {
-            self.route.with(|route| {
-                if social {
-                    social::phone_index(route)
-                } else {
-                    let current = Tab::of(route)?.primary();
-                    PHONE_TABS.iter().position(|&t| t == current)
-                }
-            })
+            if social {
+                self.route.with(social::phone_index)
+            } else {
+                pager.selected()
+            }
         };
-        let control = TopTabs::new().view(
+        let tabs = if social {
+            TopTabs::new()
+        } else {
+            TopTabs::new().position(pager.indicator())
+        };
+        let control = tabs.view(
             self.shell.ui_ctx,
             items,
             selected,
@@ -62,6 +64,8 @@ impl Browser {
                 self.shell.note_touch_input();
                 if social {
                     social::activate(self, i);
+                } else if pager.is_active() {
+                    pager.select(self, i);
                 } else {
                     self.select_tool(navigation::tool(PHONE_TABS[i]));
                 }
@@ -103,39 +107,26 @@ impl Browser {
         )
         .test_id("chart-back");
         let title = dynamic(move || {
-            use app_core::pgc_browse::{BrowseKind, IndexCategory};
             let route = self.route.get();
-            let title = match &route {
-                Browse::Channel(Channel::Rank(category)) => {
-                    format!("排行榜 · {}", category.label())
-                }
-                Browse::Channel(Channel::Weekly(issue)) => {
-                    format!("每周必看 · 第{}期", issue.number)
-                }
-                Browse::Home(Home::Weekly) => "每周必看 · 最新一期".into(),
-                Browse::Home(Home::Ranking) => "排行榜 · 全站".into(),
-                Browse::Channel(Channel::Following(query)) => match query.kind {
-                    BrowseKind::Anime => "我的追番".into(),
-                    BrowseKind::Film => "我的追剧".into(),
-                },
-                Browse::Channel(Channel::Index(IndexCategory::Anime, _)) => "番剧索引".into(),
-                Browse::Channel(Channel::Index(IndexCategory::Film(cat), _)) => {
-                    format!("影视索引 · {}", cat.label())
-                }
-                Browse::Live(mobile_client::live::Browse::Following, _) => "关注直播".into(),
-                _ => Home::Classics.label().to_owned(),
-            };
-            let row = view()
+            if route.tab() == Some(Home::Ranking) {
+                return None;
+            }
+            let (title, caption) = self.chart_title(&route);
+            let label = caption.as_ref().map_or_else(
+                || title.clone(),
+                |number| format!("每周必看，{title}，{number}"),
+            );
+            let mut row = view()
                 .test_id("chart-title")
                 .flex_row()
                 .flex_shrink(1.)
                 .min_w_0()
-                .h(px(34.))
+                .h(px(if caption.is_some() { 44. } else { 34. }))
                 .px(px(8.))
                 .items_center()
                 .gap(px(4.))
                 .child(
-                    text(title.clone())
+                    text(title)
                         .flex_shrink(1.)
                         .min_w_0()
                         .text_size(move || {
@@ -149,17 +140,28 @@ impl Browser {
                         .font_weight(FontWeight::MEDIUM)
                         .number_of_lines(1),
                 );
-            let inner = if !channels::has_picker(&route) {
+            if let Some(number) = caption {
+                row = row.child(
+                    text(number)
+                        .test_id("weekly-caption")
+                        .flex_none()
+                        .ml(px(4.))
+                        .text_size(px(13.))
+                        .text_color(tokens::MUTED)
+                        .number_of_lines(1),
+                );
+            }
+            let inner = if route.tab() != Some(Home::Weekly) {
                 row
             } else {
                 let focused = move || self.focused(Focus::Filter(0));
                 focus_chrome(
                     row.role(AccessibilityRole::Button)
-                        .label(title)
+                        .label(label)
                         .accessibility_state(move || selection(shows_focus(ctx.get(), focused())))
                         .on_press(move || {
                             self.shell.note_touch_input();
-                            channels::open(self);
+                            self.sheet.set(Some(Sheet::Weeks));
                         })
                         .child(icon(CHEVRON_DOWN, 15., || tokens::MUTED.rgba())),
                     ctx,
@@ -168,13 +170,15 @@ impl Browser {
                     tokens::radius::SM,
                 )
             };
-            view()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex_row()
-                .items_center()
-                .child(inner)
+            Some(
+                view()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex_row()
+                    .items_center()
+                    .child(inner),
+            )
         });
         view()
             .w_full()
@@ -193,8 +197,8 @@ impl Browser {
                     .child(back)
                     .child(title)
                     .child(when(
-                        move || self.route.with(|r| chart(r) && !r.portrait()),
-                        move || playlist::button(self, 1),
+                        move || self.route.with(Browse::tab) == Some(Home::Ranking),
+                        move || ranking::header(self),
                     ))
                     .child(dynamic(move || {
                         if let Browse::Channel(Channel::Following(query)) = self.route.get() {
@@ -239,111 +243,125 @@ impl Browser {
                                     .into_element(),
                             );
                         }
-                        let tab = match self.route.get() {
+                        let (tab, kind, category, filters) = match self.route.get() {
                             Browse::Channel(Channel::Index(
-                                app_core::pgc_browse::IndexCategory::Anime,
-                                _,
-                            )) => Tab::Feed(Home::Anime),
+                                category @ app_core::pgc_browse::IndexCategory::Anime,
+                                filters,
+                            )) => (
+                                Tab::Feed(Home::Anime),
+                                app_core::pgc_browse::BrowseKind::Anime,
+                                category,
+                                filters,
+                            ),
                             Browse::Channel(Channel::Index(
-                                app_core::pgc_browse::IndexCategory::Film(_),
-                                _,
-                            )) => Tab::Feed(Home::Film),
+                                category @ app_core::pgc_browse::IndexCategory::Film(_),
+                                filters,
+                            )) => (
+                                Tab::Feed(Home::Film),
+                                app_core::pgc_browse::BrowseKind::Film,
+                                category,
+                                filters,
+                            ),
                             _ => return None,
                         };
-                        Some(
+                        let pin_action = (!filters.groups().is_empty()).then(|| {
+                            let saved_view =
+                                ui_model::pgc_home::PgcView::from_filters(category, &filters);
+                            let pin_label = saved_view.auto_label(&filters);
+                            let pinned = self
+                                .shell
+                                .preferences
+                                .with(|p| p.pgc_home(kind).contains(&saved_view));
+                            let pin = ui_model::pgc_home::PgcPin {
+                                view: saved_view,
+                                label: pin_label,
+                            };
                             crate::kit::controls::icon_button(
                                 ctx,
-                                FILTER,
-                                "筛选",
+                                if pinned { STAR_SOLID } else { STAR },
+                                if pinned {
+                                    "移出常用"
+                                } else {
+                                    "加入常用"
+                                },
                                 || false,
-                                || false,
+                                move || pinned,
                                 move || {
                                     self.shell.note_touch_input();
-                                    channels::open_index(self, tab);
+                                    self.pgc_home.toggle_pin(self, kind, pin.clone());
                                 },
                             )
-                            .test_id("index-filter")
-                            .into_element(),
+                            .when(!pinned, |v| v.opacity(0.7))
+                            .test_id("index-pin")
+                        });
+                        Some(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(2.))
+                                .children(pin_action)
+                                .child(
+                                    crate::kit::controls::icon_button(
+                                        ctx,
+                                        FILTER,
+                                        "筛选",
+                                        || false,
+                                        || false,
+                                        move || {
+                                            self.shell.note_touch_input();
+                                            channels::open_index(self, tab);
+                                        },
+                                    )
+                                    .test_id("index-filter"),
+                                )
+                                .into_element(),
                         )
                     })),
             )
-            .child(dynamic(move || {
+    }
+
+    fn chart_title(self, route: &Browse) -> (String, Option<String>) {
+        use app_core::pgc_browse::{BrowseKind, IndexCategory};
+        let title = match route {
+            Browse::Channel(Channel::Weekly(issue)) => {
+                return ui_model::weekly::compact_heading(Some(issue));
+            }
+            Browse::Home(Home::Weekly) => {
                 self.revision.get();
-                let count = self.count.get();
-                let subtitle = match self.route.get() {
-                    Browse::Home(Home::Weekly) => self.rows.with(|rows| {
-                        rows.issue
-                            .as_ref()
-                            .map(|issue| weekly_caption(issue, Some(count)))
-                    }),
-                    Browse::Channel(Channel::Weekly(issue)) => Some(weekly_caption(
-                        &issue,
-                        (count > 0 || self.load.with(|l| !l.is_loading() && l.error().is_none()))
-                            .then_some(count),
-                    )),
-                    _ => None,
-                };
-                subtitle.map(|title| {
-                    view()
-                        .test_id("weekly-caption")
-                        .h(px(28.))
-                        .justify_center()
-                        .px(px(12.))
-                        .child(
-                            text(title)
-                                .text_size(px(12.))
-                                .text_color(WEEKLY_CAPTION_TONE)
-                                .number_of_lines(1),
-                        )
+                return self
+                    .rows
+                    .with(|rows| ui_model::weekly::compact_heading(rows.issue.as_ref()));
+            }
+            Browse::Channel(Channel::Following(query)) => match query.kind {
+                BrowseKind::Anime => "我的追番".into(),
+                BrowseKind::Film => "我的追剧".into(),
+            },
+            Browse::Channel(Channel::Index(IndexCategory::Anime, _)) => "番剧索引".into(),
+            Browse::Channel(Channel::Index(IndexCategory::Film(cat), _)) => {
+                format!("影视索引 · {}", cat.label())
+            }
+            Browse::Live(
+                nsh_client::live::Browse::Following | nsh_client::live::Browse::History,
+                _,
+            ) => "关注与历史".into(),
+            Browse::Live(
+                nsh_client::live::Browse::Channel {
+                    area, detail: true, ..
+                },
+                name,
+            ) => self
+                .live_home
+                .areas
+                .with(|areas| {
+                    areas
+                        .iter()
+                        .find(|a| a.id == area.parent)
+                        .map(|a| a.name.clone())
                 })
-            }))
-    }
-}
-
-const WEEKLY_CAPTION_TONE: tokens::Tone = tokens::MUTED;
-
-fn weekly_caption(issue: &app_core::feed::WeeklyIssue, count: Option<usize>) -> String {
-    let mut parts = vec![format!("第{}期", issue.number)];
-    if let Some(dates) = issue.dates {
-        parts.push(format!(
-            "{} - {}",
-            dates.start.format("%m.%d"),
-            dates.end.format("%m.%d")
-        ));
-    }
-    if let Some(n) = count {
-        parts.push(format!("共{n}个视频"));
-    }
-    parts.join(" · ")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{WEEKLY_CAPTION_TONE, tokens, weekly_caption};
-    use app_core::feed::{WeeklyIssue, WeeklyIssueDates};
-
-    #[test]
-    fn captions_keep_zero_counts_distinct_from_missing_counts_and_dates() {
-        let mut issue = WeeklyIssue {
-            number: 35,
-            name: String::new(),
-            subject: String::new(),
-            dates: None,
+                .unwrap_or_else(|| name.clone()),
+            Browse::Live(_, name) => name.clone(),
+            _ => Home::Classics.label().to_owned(),
         };
-        assert_eq!(weekly_caption(&issue, None), "第35期");
-        assert_eq!(weekly_caption(&issue, Some(0)), "第35期 · 共0个视频");
-        issue.dates = Some(WeeklyIssueDates {
-            start: "2025-12-29".parse().unwrap(),
-            end: "2026-01-04".parse().unwrap(),
-        });
-        assert_eq!(
-            weekly_caption(&issue, Some(7)),
-            "第35期 · 12.29 - 01.04 · 共7个视频"
-        );
-    }
-
-    #[test]
-    fn weekly_caption_uses_muted_theme_token() {
-        assert_eq!(WEEKLY_CAPTION_TONE, tokens::MUTED);
+        (title, None)
     }
 }

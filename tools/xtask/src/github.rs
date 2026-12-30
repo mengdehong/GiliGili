@@ -510,8 +510,8 @@ mod tests {
     #[test]
     fn android_release_requires_both_arm64_installers_in_one_build() -> Result<()> {
         let apks: Vec<Artifact> = serde_json::from_value(serde_json::json!([
-            {"name": "giligili-android-arm64-v8a.apk"},
-            {"name": "giligili-android-tv-arm64-v8a.apk"},
+            {"name": "giligili-android.apk"},
+            {"name": "giligili-android-tv.apk"},
             {"name": "giligili-android-universal.apk"}
         ]))?;
         assert!(has_platform_installers(StagePlatform::Android, &apks[..2]));
@@ -537,7 +537,7 @@ mod tests {
             None
         );
         assert_eq!(
-            artifact_directory(StagePlatform::Android, "giligili-android-tv-arm64-v8a.apk"),
+            artifact_directory(StagePlatform::Android, "giligili-android-tv.apk"),
             Some("release")
         );
         assert_eq!(

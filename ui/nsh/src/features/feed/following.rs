@@ -1,6 +1,6 @@
 use super::*;
 use crate::kit::controls::{ButtonVariant, button};
-use mobile_client::social::{self, Link, Query, Stream};
+use nsh_client::social::{self, Link, Query, Stream};
 use ui_nsh_widgets::relations::Author as FollowedAuthor;
 
 #[derive(Clone, Copy)]
@@ -9,6 +9,7 @@ pub(super) struct Following {
     has_more: Signal<bool>,
     request: Task,
     pending: Stored<bool>,
+    updated: Stored<Option<nsh_core::time::Instant>>,
     mine: Task,
 }
 
@@ -19,58 +20,145 @@ impl Following {
             has_more: signal(false),
             request: Task::new(),
             pending: stored(false),
+            updated: stored(None),
             mine: Task::new(),
         }
     }
 
     pub(super) fn clear(self) {
         self.mine.cancel();
-        self.request.cancel();
-        self.pending.replace(false);
+        self.cancel();
+        self.updated.replace(None);
         self.authors.set(None);
         self.has_more.set(false);
     }
 
-    pub(super) fn load(self, shell: Shell, refresh: bool) {
-        if !refresh && (self.authors.get_untracked().is_some() || self.pending.get()) {
+    pub(super) fn apply(self, b: Browser, strip: social::FollowingStrip) {
+        let authors: Vec<_> = strip
+            .authors
+            .into_iter()
+            .map(|a| FollowedAuthor {
+                id: a.id,
+                name: a.name,
+                avatar: a.avatar,
+                room: a.room,
+                has_update: a.has_update,
+            })
+            .collect();
+        if let Focus::Author(index) = b.focus.get_untracked()
+            && index > 0
+            && let Some(previous) = self.authors.get_untracked()
+        {
+            let next = if let Some(author) = previous.get(index - 1) {
+                authors
+                    .iter()
+                    .position(|a| a.id == author.id)
+                    .map_or(0, |i| i + 1)
+            } else if b.shell.tv || index == previous.len() + 1 && self.has_more.get_untracked() {
+                if b.shell.tv || strip.has_more {
+                    authors.len() + 1
+                } else {
+                    0
+                }
+            } else {
+                authors.len() + 1 + usize::from(strip.has_more)
+            };
+            b.focus.set(Focus::Author(next));
+        }
+        self.has_more.set(strip.has_more);
+        self.authors.set(Some(Rc::new(authors)));
+    }
+
+    pub(super) fn cancel(self) {
+        self.request.cancel();
+        self.pending.replace(false);
+    }
+
+    pub(super) fn load(self, b: Browser, refresh: bool) {
+        if !refresh
+            && (self.pending.get()
+                || self.updated.get().is_some_and(|at| {
+                    nsh_core::time::now().saturating_duration_since(at)
+                        < app_core::snapshots::FOLLOW_POLICY.fresh_for
+                }))
+        {
             return;
         }
         self.pending.replace(true);
-        let epoch = shell.identity_epoch.get_untracked();
-        shell.load(
-            self.request,
-            Priority::Background,
-            social::following_strip,
-            move |result| {
-                self.pending.replace(false);
-                if epoch != shell.identity_epoch.get_untracked() {
-                    return;
+        let epoch = b.shell.identity_epoch.get_untracked();
+        self.request.start(async move {
+            let result = self.read(b, refresh, epoch).await;
+            self.pending.replace(false);
+            if epoch != b.shell.identity_epoch.get_untracked() {
+                return;
+            }
+            match result {
+                Ok(strip) => {
+                    self.updated.replace(Some(nsh_core::time::now()));
+                    self.apply(b, strip);
                 }
-                match result {
-                    Ok(strip) => {
-                        self.has_more.set(strip.has_more);
-                        self.authors.set(Some(Rc::new(
-                            strip
-                                .authors
-                                .into_iter()
-                                .map(|a| FollowedAuthor {
-                                    id: a.id,
-                                    name: a.name,
-                                    avatar: a.avatar,
-                                    room: a.room,
-                                    has_update: a.has_update,
-                                })
-                                .collect(),
-                        )));
-                    }
-                    Err(e) if e.needs_sign_in() => {
-                        self.has_more.set(false);
-                        self.authors.set(None);
-                    }
-                    Err(e) => log::warn!("followed authors: {}", e.diagnostic()),
+                Err(e) if e.needs_sign_in() => {
+                    self.updated.replace(None);
+                    self.has_more.set(false);
+                    self.authors.set(None);
                 }
-            },
-        );
+                Err(e) => log::warn!("followed authors: {}", e.diagnostic()),
+            }
+        });
+    }
+
+    async fn read(
+        self,
+        b: Browser,
+        refresh: bool,
+        epoch: u64,
+    ) -> Result<social::FollowingStrip, RequestError> {
+        let client = b.shell.client.get();
+        let apply = |preview: Option<social::FollowingStrip>| {
+            if epoch != b.shell.identity_epoch.get_untracked() {
+                return Err(RequestError::Unavailable("主账号已切换".into()));
+            }
+            if let Some(strip) = preview {
+                self.apply(b, strip);
+            }
+            Ok(())
+        };
+        let cached = if refresh {
+            None
+        } else {
+            let show = self.authors.with_untracked(Option::is_none);
+            let (cached, preview) = client
+                .read_local(move |app| {
+                    let (authors, stale) = social::Authors::cached(app)?;
+                    let preview = authors
+                        .as_ref()
+                        .filter(|_| show)
+                        .map(social::Authors::preview);
+                    Ok((authors.filter(|_| !stale), preview))
+                })
+                .await?;
+            apply(preview)?;
+            cached
+        };
+        let authors = if let Some(authors) = cached {
+            authors
+        } else {
+            let show = self.authors.with_untracked(Option::is_none);
+            let (authors, preview) = client
+                .read(Priority::Background, move |app| {
+                    let authors = social::Authors::fetch(app)?;
+                    let preview = show.then(|| authors.preview());
+                    Ok((authors, preview))
+                })
+                .await?;
+            apply(preview)?;
+            authors
+        };
+        client
+            .read(Priority::Background, move |app| {
+                authors.with_live(app, refresh)
+            })
+            .await
     }
 
     pub(super) fn empty(self) -> bool {
@@ -93,6 +181,14 @@ impl Following {
         let Some(authors) = self.authors.get_untracked() else {
             return;
         };
+        if let Some(room) = index
+            .checked_sub(1)
+            .and_then(|i| authors.get(i))
+            .and_then(|a| a.room)
+        {
+            b.open(Target::Live(room));
+            return;
+        }
         if b.shell.tv {
             match index {
                 0 => b.go(super::social::tv_start()),
@@ -120,7 +216,7 @@ impl Following {
                 i if has_more && i == authors.len() + 1 => {
                     b.go(Browse::Social(Stream::Authors.into()))
                 }
-                i if i == mine_index => self.own_space(b, mobile_client::creator::Shelf::Posts),
+                i if i == mine_index => self.own_space(b, nsh_client::creator::Shelf::Posts),
                 i => {
                     if let Some(author) = authors.get(i - 1) {
                         b.go(Browse::Social(
@@ -147,10 +243,6 @@ impl Following {
             |r| matches!(r, Browse::Social(q) if q.stream==Stream::Following(author.id)),
         ) {
             b.back();
-            return;
-        }
-        if let Some(room) = author.room {
-            b.open(Target::Live(room));
             return;
         }
         let route = Link::Following(author.id).query(author.name.clone());
@@ -273,16 +365,15 @@ pub(super) fn guest(b: Browser) -> View {
 }
 
 impl Following {
-    fn own_space(self, b: Browser, shelf: mobile_client::creator::Shelf) {
+    fn own_space(self, b: Browser, shelf: nsh_client::creator::Shelf) {
         use app_core::accounts::{Identity, Purpose};
-        use mobile_client::creator::{Location, Query, Shelf};
+        use nsh_client::creator::{Location, Query, Shelf};
         let epoch = b.shell.identity_epoch.get_untracked();
         let route = b.route.get_untracked();
-        b.shell.load(
+        b.shell.load_local(
             self.mine,
-            Priority::Interactive,
             |app| {
-                mobile_client::account::snapshot(app)
+                nsh_client::account::snapshot(app)
                     .map(|snapshot| snapshot.selected[Purpose::Main.index()].1)
                     .map_err(|_| RequestError::Retryable("无法读取主账号".into()))
             },

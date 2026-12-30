@@ -14,7 +14,7 @@ if [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview\.([1-9][0-9]*)$ ]]; then
   preview=true
   publish=(-f make_latest=false)
   number=${BASH_REMATCH[1]}
-  flags=(--prerelease --latest=false)
+  flags+=(--prerelease --latest=false)
 else
   [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
   if [[ ${GITHUB_EVENT_NAME:-} == push ]]; then
@@ -28,9 +28,9 @@ check_target() {
   else
     [[ $(gh api "$api/releases/latest" --jq .tag_name) == "$previous" ]]
     gh api "$api/git/matching-refs/tags/${tag%.*}." |
-      jq -e --argjson run "$number" --arg sha "$commit" '
-        all(.[] | {n: (.ref | split(".")[-1] | tonumber), sha: .object.sha};
-          .n < $run or (.n == $run and .sha == $sha))' >/dev/null
+      jq -e --argjson run "$number" --arg ref "refs/tags/$tag" --arg sha "$commit" '
+        any(.[]; .ref == $ref and .object.sha == $sha) and
+        all(.[]; .ref == $ref or (.ref | split(".")[-1] | tonumber) < $run)' >/dev/null
   fi
 }
 
@@ -52,23 +52,24 @@ done
 check_target
 current=$(release)
 if [[ $current == '{}' ]]; then
-  body=
-  if [[ $preview == true && -n ${PREVIEW_BASE:-} && $PREVIEW_BASE != "$previous" && -n ${PREVIEW_BASE_SHA:-} ]]; then
-    generated_header=${notes/"$commit"/$PREVIEW_BASE_SHA}
-    body=$(gh release view "$PREVIEW_BASE" --repo "$repo" --json body --jq .body)
-    if [[ $body == "$generated_header"* && $body == *"## What's Changed"* ]]; then
-      body=
-    fi
-  fi
   notes_flags=()
-  if [[ -n $body ]]; then
-    notes=${body//"$PREVIEW_BASE"/$tag}
-    notes=${notes//"$PREVIEW_BASE_SHA"/$commit}
-    notes=${notes//"\`${PREVIEW_BASE_SHA:0:8}\`"/"\`${commit:0:8}\`"}
+  if [[ $preview == true && -n ${PREVIEW_BASE:-} && $PREVIEW_BASE != "$previous" ]]; then
+    notes=$(gh release view "$PREVIEW_BASE" --repo "$repo" --json body |
+      jq -er --arg generated "$notes" --arg sha "$commit" '
+        .body // "" | gsub("\r\n"; "\n")
+        | if length == 0 then $generated
+          else
+            sub("^预览版可能存在尚未解决的问题。提交 `[0-9a-f]{40}`"; "预览版可能存在尚未解决的问题。提交 `\($sha)`")
+            | "\\| 平台 \\| 架构 \\| 下载 \\|(?:\\n\\|[^\\n]*)+" as $table
+            | if test($table) then
+                (($generated | match($table).string) // error("Missing preview download table")) as $downloads
+                | sub($table; $downloads)
+              else . end
+          end')
   elif [[ ${GENERATE_NOTES:-0} == 1 && -n "$previous" ]]; then
     notes_flags=(--generate-notes --notes-start-tag "$previous")
   fi
-  gh release create "$tag" -R "$repo" --draft --target "$commit" "${flags[@]}" \
+  gh release create "$tag" -R "$repo" --draft "${flags[@]}" \
     "${notes_flags[@]}" --notes "$notes"
   for delay in 0 1 2 4 8; do
     sleep "$delay"
@@ -80,8 +81,7 @@ if [[ $current == '{}' ]]; then
     exit 1
   fi
 fi
-id=$(jq -er --arg sha "$commit" --argjson preview "$preview" '
-  select(.prerelease == $preview and ($preview == false or .target_commitish == $sha)) | .id // empty' <<< "$current")
+id=$(jq -er --argjson preview "$preview" 'select(.prerelease == $preview) | .id // empty' <<< "$current")
 
 pending=()
 for asset in "$@"; do
@@ -98,8 +98,8 @@ if (( ${#pending[@]} )); then
 fi
 expected=$(for name in "${!hashes[@]}"; do echo "${hashes[$name]}  $name"; done | sort)
 current=$(gh api "$api/releases/$id")
-jq -e --arg tag "$tag" --arg sha "$commit" --argjson preview "$preview" '
-  .tag_name == $tag and .prerelease == $preview and ($preview == false or .target_commitish == $sha)
+jq -e --arg tag "$tag" --argjson preview "$preview" '
+  .tag_name == $tag and .prerelease == $preview
 ' <<< "$current" >/dev/null
 actual=$(jq -er '.assets[] | if .state != "uploaded" or .size <= 0 then error("Incomplete release asset") else . end | "\(.digest)  \(.name)"' <<< "$current" | sort)
 [[ $actual == "$expected" ]] || { echo "Release assets or SHA-256 digests differ" >&2; exit 1; }

@@ -91,8 +91,48 @@ fn Conversation() -> impl IntoElement {
             load(location, value["empty"] == true);
         });
         on_host_event("giligili.testFailure", move |_| {
+            panel.request.cancel();
             panel.next.set(NonZeroU32::new(2));
             panel.failed(Request::Reset, RequestError::Unavailable("不可用".into()));
+        });
+        effect(move || {
+            if panel.is_refreshing() {
+                panel.request.cancel();
+            }
+        });
+        on_host_event("giligili.testRefreshSuccess", move |_| {
+            panel.request.cancel();
+            let root = panel.root.get_untracked();
+            let mut updated = item();
+            updated.id = NonZeroU64::new(9).unwrap();
+            updated.author.id = Some(updated.id);
+            updated.author.name = "戊".into();
+            updated.root = Some(root.id);
+            updated.parent = Some(root.id);
+            updated.message = "刷新后的回复".into();
+            panel.phase.set(PanelPhase::Idle);
+            assert!(
+                panel
+                    .receive(
+                        Request::Reset,
+                        Batch {
+                            pages: vec![(
+                                NonZeroU32::MIN,
+                                Replies {
+                                    root,
+                                    items: vec![updated],
+                                    next: None,
+                                }
+                            )],
+                            location: Location::Ordinary,
+                            paused: None,
+                        }
+                    )
+                    .is_ok()
+            );
+        });
+        on_host_event("giligili.testEpoch", move |value| {
+            shell.identity_epoch.set(value.as_u64().unwrap_or(1));
         });
         on_host_event("giligili.testReply", move |value| {
             let mut row = item();
@@ -115,7 +155,7 @@ fn Conversation() -> impl IntoElement {
             });
         });
         discussion.thread.set(Some(panel));
-        on_host_event("giligili.key", move |value| {
+        crate::host::on_event(crate::host::KEY, move |value| {
             if let Some(key) = value.as_str()
                 && !discussion.links.key(key)
             {
@@ -124,6 +164,13 @@ fn Conversation() -> impl IntoElement {
         });
         view()
             .size_full()
+            .child(text(move || {
+                format!(
+                    "reply_refreshing:{}:closed:{}",
+                    panel.is_refreshing(),
+                    panel.phase.with(PanelPhase::is_closed)
+                )
+            }))
             .child(
                 discussion
                     .discussion_list(list, |row, index, _| {
@@ -141,9 +188,13 @@ fn Conversation() -> impl IntoElement {
     })
 }
 
-fn start_ui(tv: bool, width: f32) -> Result<Headless, String> {
+fn start_ui(
+    tv: bool,
+    width: f32,
+) -> Result<(mobile_client::IsolatedProcessGuard, Headless), String> {
+    let dir = crate::fixture_root();
     let root = windowed_root::<Conversation>().capabilities_json(
-        r#"{"clipboard":true,"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs"]}"#,
+        r#"{"clipboard":true,"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs","giligili.testRefreshSuccess","giligili.testEpoch"]}"#,
     );
     let mut cfg = EngineConfig::new(root);
     cfg.environment.os = Os::Android;
@@ -151,19 +202,33 @@ fn start_ui(tv: bool, width: f32) -> Result<Headless, String> {
         width: px(width),
         height: px(800.),
     };
-    let dir = crate::fixture_storage();
-    cfg.host.send("giligili.environment", json!({"tv":tv,"clipboard":true,"smallest_width_dp":width,"secure_storage":false,"files":dir.join("files"),"cache":dir.join("cache")})).map_err(|_|"launch")?;
+    cfg.support_dir = Some(dir.runtime());
+    cfg.data_dir = Some(dir.state());
+    cfg.host
+        .send(
+            "giligili.environment",
+            json!({
+                "tv": tv,
+                "clipboard": true,
+                "smallest_width_dp": width,
+                "secure_storage": false,
+                "offline_replay": true,
+                "files": dir.files(),
+                "cache": dir.cache()
+            }),
+        )
+        .map_err(|_| "launch")?;
     cfg.host
         .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
     let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
     ui.first_render()?;
     ui.wait_for_within("id:reply-context-5", Duration::from_secs(5))?;
-    Ok(ui)
+    Ok((dir, ui))
 }
 
 #[test]
 fn tablet_copies_the_selected_reply_after_rotation_and_keeps_the_thread() -> Result<(), String> {
-    let mut ui = start_ui(false, 820.)?;
+    let (_dir, mut ui) = start_ui(false, 820.)?;
     ui.press("id:comment-more-4")?;
     ui.wait_for("text:复制评论链接")?;
     ui.set_viewport(Size {
@@ -202,9 +267,25 @@ fn tablet_copies_the_selected_reply_after_rotation_and_keeps_the_thread() -> Res
 }
 
 #[test]
+fn phone_thread_only_opens_full_text_from_the_menu() -> Result<(), String> {
+    let (_dir, mut ui) = start_ui(false, 390.)?;
+    for target in ["text:通栏评论正文\u{fffc}", "text:第一条", "text:甲"] {
+        ui.screen().id(target)?;
+        assert!(ui.screen().press_target(target)?.is_none(), "{target}");
+    }
+    ui.press("id:comment-more-1")?;
+    ui.press("text:查看全文")?;
+    ui.wait_for("id:full-comment")?;
+    ui.send_host_event("giligili.key", json!("back"))?;
+    assert!(ui.screen().id("id:full-comment").is_err());
+    assert!(ui.shows("第一条"));
+    Ok(())
+}
+
+#[test]
 fn touch_order_context_and_back_keep_the_conversation() -> Result<(), String> {
     for width in [320., 820.] {
-        let mut ui = start_ui(false, width)?;
+        let (_dir, mut ui) = start_ui(false, width)?;
         let position =
             |ui: &Headless, id: &str| ui.screen().layout(id).unwrap().unwrap().bounds.origin;
         assert!(ui.shows("评论详情"));
@@ -243,7 +324,7 @@ fn touch_order_context_and_back_keep_the_conversation() -> Result<(), String> {
 
 #[test]
 fn remote_back_leaves_full_text_before_context_and_restores_the_reply() -> Result<(), String> {
-    let mut ui = start_ui(true, 1280.)?;
+    let (_dir, mut ui) = start_ui(true, 1280.)?;
     for key in [
         "down", "right", "right", "ok", "down", "down", "right", "ok",
     ] {
@@ -269,7 +350,7 @@ fn remote_back_leaves_full_text_before_context_and_restores_the_reply() -> Resul
 
 #[test]
 fn posted_replies_preserve_pictures_and_never_quote_folded_content() -> Result<(), String> {
-    let mut ui = start_ui(false, 820.)?;
+    let (_dir, mut ui) = start_ui(false, 820.)?;
     ui.press("id:reply-tree")?;
     ui.send_host_event("giligili.testReply", json!(6))?;
     ui.send_host_event("giligili.testReply", json!(7))?;
@@ -282,7 +363,7 @@ fn posted_replies_preserve_pictures_and_never_quote_folded_content() -> Result<(
 
 #[test]
 fn overlay_branch_toggles_keep_the_next_main_comment_and_posted_path() -> Result<(), String> {
-    let mut ui = start_ui(false, 820.)?;
+    let (_dir, mut ui) = start_ui(false, 820.)?;
     ui.press("id:reply-tree")?;
     ui.send_host_event("giligili.testReply", json!(6))?;
     ui.send_host_event("giligili.testReply", json!(7))?;
@@ -309,7 +390,7 @@ fn overlay_branch_toggles_keep_the_next_main_comment_and_posted_path() -> Result
 
 #[test]
 fn remote_can_toggle_a_deep_branch_without_leaving_the_tree() -> Result<(), String> {
-    let mut ui = start_ui(true, 1280.)?;
+    let (_dir, mut ui) = start_ui(true, 1280.)?;
     ui.send_host_event("giligili.testReply", json!(6))?;
     for key in [
         "pageUp", "up", "right", "right", "ok", "down", "down", "down", "right", "right", "ok",
@@ -330,7 +411,7 @@ fn remote_can_toggle_a_deep_branch_without_leaving_the_tree() -> Result<(), Stri
 
 #[test]
 fn interrupted_sort_keeps_loaded_rows_and_marks_partial_results() -> Result<(), String> {
-    let mut ui = start_ui(false, 320.)?;
+    let (_dir, mut ui) = start_ui(false, 320.)?;
     ui.press("id:reply-hot")?;
     ui.send_host_event("giligili.testFailure", json!(true))?;
     assert!(ui.shows("仅对已加载的 4 条回复排序"));
@@ -343,7 +424,7 @@ fn interrupted_sort_keeps_loaded_rows_and_marks_partial_results() -> Result<(), 
 
 #[test]
 fn tablet_tree_uses_current_depth_for_reloads_and_located_replies() -> Result<(), String> {
-    let mut ui = start_ui(false, 820.)?;
+    let (_dir, mut ui) = start_ui(false, 820.)?;
     let branch = "id:reply-branch-2";
     ui.send_host_event("giligili.testDepth", json!({"depth":1}))?;
     assert!(ui.shows("第三层"));
@@ -391,16 +472,128 @@ fn tablet_tree_uses_current_depth_for_reloads_and_located_replies() -> Result<()
 
 #[test]
 fn phone_hides_tree_and_tv_ignores_imported_tablet_depth() -> Result<(), String> {
-    let mut phone = start_ui(false, 390.)?;
-    phone.send_host_event("giligili.testDepth", json!({"depth":1}))?;
-    assert!(phone.screen().id("id:reply-tree").is_err());
-    assert!(phone.shows("第三层"));
-    assert!(phone.screen().id("id:reply-branch-2").is_err());
+    {
+        let (_dir, mut phone) = start_ui(false, 390.)?;
+        phone.send_host_event("giligili.testDepth", json!({"depth":1}))?;
+        assert!(phone.screen().id("id:reply-tree").is_err());
+        assert!(phone.shows("第三层"));
+        assert!(phone.screen().id("id:reply-branch-2").is_err());
+    }
 
-    let mut tv = start_ui(true, 1280.)?;
+    let (_dir, mut tv) = start_ui(true, 1280.)?;
     tv.send_host_event("giligili.testDepth", json!({"depth":1}))?;
     tv.press("id:reply-tree")?;
     assert!(tv.shows("第三层"));
     assert!(tv.screen().id("id:reply-branch-2").is_err());
+    Ok(())
+}
+
+#[test]
+fn reply_overlay_pull_to_refresh_tracks_state_and_tv_disables_it() -> Result<(), String> {
+    {
+        let (_dir, mut ui) = start_ui(false, 390.)?;
+        assert!(ui.screen().id("id:pull-refresh-indicator").is_ok());
+        let nodes = ui.screen().layout_nodes();
+        let indicator = nodes
+            .iter()
+            .find(|node| node.test_id.as_deref() == Some("pull-refresh-indicator"))
+            .ok_or("pull-refresh-indicator")?;
+        let parent = nodes
+            .iter()
+            .find(|node| node.id == indicator.parent)
+            .ok_or("pull-refresh-indicator parent")?;
+        assert!(
+            parent.bounds.size.width > px(0.) && parent.bounds.size.height > px(0.),
+            "expected pull-refresh-indicator parent to have non-zero size, got {:?}",
+            parent.bounds.size
+        );
+        assert!(ui.shows("reply_refreshing:false:closed:false"));
+        assert!(ui.shows("第一条"));
+
+        ui.drag(
+            "id:reply-0",
+            point(px(0.), px(160.)),
+            nsh_testing::DragOptions::default(),
+        )?;
+        assert!(ui.shows("reply_refreshing:true:closed:false"));
+        assert!(ui.shows("第一条"));
+        assert!(!ui.shows("正在加载回复…"));
+
+        ui.send_host_event("giligili.testRefreshSuccess", json!(true))?;
+        assert!(ui.shows("reply_refreshing:false:closed:false"));
+        assert!(ui.shows("刷新后的回复"));
+        assert!(!ui.shows("第一条"));
+
+        ui.drag(
+            "id:reply-0",
+            point(px(0.), px(160.)),
+            nsh_testing::DragOptions::default(),
+        )?;
+        assert!(ui.shows("reply_refreshing:true:closed:false"));
+        ui.send_host_event("giligili.testFailure", json!(true))?;
+        assert!(ui.shows("reply_refreshing:false:closed:false"));
+        assert!(ui.shows("刷新后的回复"));
+        assert!(ui.shows("重试"));
+
+        ui.drag(
+            "id:reply-0",
+            point(px(0.), px(160.)),
+            nsh_testing::DragOptions::default(),
+        )?;
+        assert!(ui.shows("reply_refreshing:true:closed:false"));
+        ui.send_host_event("giligili.testEpoch", json!(1))?;
+        assert!(ui.shows("reply_refreshing:false:closed:true"));
+    }
+
+    let (_dir, tv) = start_ui(true, 1280.)?;
+    assert!(tv.screen().id("id:pull-refresh-indicator").is_err());
+    Ok(())
+}
+
+#[test]
+fn phone_hides_reply_collapse_row_while_keeping_footer_statuses_and_large_screens()
+-> Result<(), String> {
+    {
+        let (_dir, mut phone) = start_ui(false, 390.)?;
+        assert!(phone.screen().id("id:reply-footer").is_err());
+        assert!(phone.screen().id("id:reply-collapse").is_err());
+        assert!(!phone.shows("收起回复"));
+
+        phone.press("id:reply-context-5")?;
+        assert!(phone.shows("对话上下文"));
+        assert!(phone.screen().id("id:reply-footer").is_err());
+        assert!(phone.screen().id("id:reply-collapse").is_err());
+        phone.press("id:reply-context-back")?;
+        assert!(phone.shows("其他讨论"));
+        assert!(phone.screen().id("id:reply-footer").is_err());
+        assert!(phone.screen().id("id:reply-collapse").is_err());
+
+        phone.send_host_event("giligili.testFailure", json!(true))?;
+        assert!(phone.screen().id("id:reply-footer").is_ok());
+        assert!(phone.shows("重试"));
+        assert!(phone.screen().id("id:reply-collapse").is_err());
+
+        phone.send_host_event("giligili.testDepth", json!({"depth": 1, "empty": true}))?;
+        assert!(phone.screen().id("id:reply-footer").is_ok());
+        assert!(phone.shows("暂无回复"));
+        assert!(phone.screen().id("id:reply-collapse").is_err());
+
+        phone.press("id:comment-thread-close")?;
+        assert!(phone.screen().id("id:comment-replies").is_err());
+        assert!(phone.screen().id("id:reply-input").is_err());
+        assert!(phone.shows("reply_refreshing:false:closed:true"));
+    }
+
+    {
+        let (_dir, tablet) = start_ui(false, 820.)?;
+        assert!(tablet.screen().id("id:reply-footer").is_ok());
+        assert!(tablet.screen().id("id:reply-collapse").is_ok());
+        assert!(tablet.shows("收起回复"));
+    }
+
+    let (_dir, tv) = start_ui(true, 1280.)?;
+    assert!(tv.screen().id("id:reply-footer").is_ok());
+    assert!(tv.screen().id("id:reply-collapse").is_ok());
+    assert!(tv.shows("收起回复"));
     Ok(())
 }

@@ -44,7 +44,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
+      - name: Cache CI helper build
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: tools-ci
+          workspaces: tools/ci
+          cache-bin: 'false'
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - id: plan
         env:
           RUSTUP_TOOLCHAIN: stable
@@ -152,9 +162,9 @@ jobs:
               --json conclusion | jq -r 'if length == 0 then "missing" else .[0].conclusion // "" end')
             case "$result" in
               success) break ;;
-              "") sleep 30 ;;
+              "") sleep 10 ;;
               missing)
-                previous_commit=$(git log -1 --first-parent --format=%H -- . ':(exclude,top,glob)*.md' ':!docs/**')
+                previous_commit=$(git log -1 --first-parent --format=%H -- . ':(exclude,top,glob)*.md' ':!docs/**' ':!website/**' ':!.github/workflows/website.yml')
                 [[ "$previous_commit" != "$commit" ]]
                 commit=$previous_commit ;;
               *) echo "CI for $commit ended with $result"; exit 1 ;;
@@ -172,9 +182,35 @@ jobs:
             echo "platforms=$platforms_csv"
           } >> "$GITHUB_OUTPUT"
 
-  build:
+  pin:
     needs: plan
     if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Pin the preview tag to the validated commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        shell: bash
+        run: |
+          api="repos/$GITHUB_REPOSITORY/git"
+          ref="refs/tags/$TAG"
+          sha=$(gh api "$api/matching-refs/tags/$TAG" | jq -r --arg ref "$ref" '.[] | select(.ref == $ref) | .object.sha')
+          if [[ -z "$sha" ]]; then
+            sha=$(gh api --method POST "$api/refs" -f ref="$ref" -f sha="$GITHUB_SHA" --jq .object.sha)
+          fi
+          if [[ "$sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::$TAG points to $sha, expected $GITHUB_SHA"
+            exit 1
+          fi
+
+  build:
+    needs: [plan, pin]
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/release.yml
     with:
       preview_version: ${{ needs.plan.outputs.version }}
@@ -197,17 +233,27 @@ jobs:
       TAG: ${{ needs.plan.outputs.tag }}
       PREFIX: ${{ needs.plan.outputs.prefix }}
       STABLE: ${{ needs.plan.outputs.stable }}
-      BASE_TAG: ${{ needs.plan.outputs.base_tag }}
+      PREVIEW_BASE: ${{ needs.plan.outputs.base_tag }}
       PLATFORMS: ${{ needs.plan.outputs.platforms }}
       UNIFIED: ${{ needs.plan.outputs.unified }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
+      - name: Cache CI helper build
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: tools-ci
+          workspaces: tools/ci
+          cache-bin: 'false'
+          save-if: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: '{giligili-build-*.json,giligili-*.AppImage,giligili-*.exe,giligili-*.dmg,giligili-android-*.apk,giligili-ios-*.app.zip,giligili-tvos-*.app.zip}'
+          pattern: '{giligili-build-*.json,giligili-*.AppImage,giligili-*.exe,giligili-*.dmg,giligili-android.apk,giligili-android-tv.apk,giligili-ios-*.app.zip,giligili-tvos-*.app.zip}'
           merge-multiple: true
           skip-decompress: true
           path: packages
@@ -238,7 +284,7 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --platforms "$PLATFORMS" \
             --assets-dir packages \
-            --base "$BASE_TAG" \
+            --base "$PREVIEW_BASE" \
             --head "$GITHUB_SHA" \
             --preview-commit "$GITHUB_SHA")
           bash .github/publish-release "$TAG" "$GITHUB_SHA" "$STABLE" "$notes" "${files[@]}"

@@ -179,7 +179,7 @@ impl DetailView {
             && !loading
             && !ui_core::sponsor::connection(cx)
                 .read(cx)
-                .can_lookup(std::time::Instant::now());
+                .can_lookup(ui_core::time::Instant::now());
         let status = if loading {
             "正在加载片段…".to_owned()
         } else if let Some(message) = issue {

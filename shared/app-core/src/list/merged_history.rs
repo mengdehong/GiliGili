@@ -151,6 +151,7 @@ mod tests {
             cover: None,
             progress: None,
             duration: None,
+            is_live: None,
             queueable: false,
         }
     }
@@ -214,5 +215,212 @@ mod tests {
         let split = merged.deletion_keys(&keys).unwrap();
         assert_eq!(split.local.iter().map(|k| k.kid.get()).collect::<Vec<_>>(), [1, 3]);
         assert_eq!(split.cloud.iter().map(|k| k.kid.get()).collect::<Vec<_>>(), [4, 5]);
+    }
+
+    mod property_tests {
+        use super::*;
+        use proptest::prelude::*;
+        use std::collections::BTreeSet;
+
+        #[derive(Clone, Debug)]
+        enum TargetSpec {
+            Av { aid: u64, part: u32, as_bv: bool },
+            Episode(u64),
+            Article(u64),
+            None,
+        }
+
+        impl TargetSpec {
+            fn to_target(&self) -> Option<LinkTarget> {
+                match *self {
+                    Self::Av { aid, part, as_bv } => {
+                        let aid = NonZeroU64::new(aid).unwrap();
+                        if as_bv {
+                            let bv = Bvid::from_aid(aid).unwrap();
+                            LinkTarget::parse(&format!("https://www.bilibili.com/video/{bv}?p={part}"))
+                        } else if part == 1 {
+                            LinkTarget::parse(&format!("av{aid}"))
+                        } else {
+                            LinkTarget::parse(&format!(
+                                "https://www.bilibili.com/video/av{aid}?p={part}"
+                            ))
+                        }
+                    }
+                    Self::Episode(id) => {
+                        LinkTarget::parse(&format!("https://www.bilibili.com/bangumi/play/ep{id}"))
+                    }
+                    Self::Article(id) => {
+                        LinkTarget::parse(&format!("https://www.bilibili.com/read/cv{id}"))
+                    }
+                    Self::None => None,
+                }
+            }
+        }
+
+        #[derive(Clone, Debug)]
+        struct RawEntry {
+            kid: u64,
+            business: &'static str,
+            target: TargetSpec,
+            delta: i64,
+        }
+
+        fn entry_strategy() -> impl Strategy<Value = RawEntry> {
+            let target = prop_oneof![
+                (1u64..=5, 1u32..=2, any::<bool>())
+                    .prop_map(|(aid, part, as_bv)| { TargetSpec::Av { aid, part, as_bv } }),
+                (1u64..=4).prop_map(TargetSpec::Episode),
+                (1u64..=3).prop_map(TargetSpec::Article),
+                Just(TargetSpec::None),
+            ];
+            let business = prop_oneof![Just("archive"), Just("pgc"), Just("article")];
+            (1u64..=24, business, target, 0i64..=20)
+                .prop_map(|(kid, business, target, delta)| RawEntry { kid, business, target, delta })
+        }
+
+        fn build_stream_pages(raw_pages: &[Vec<RawEntry>], local: bool) -> Vec<ListPage> {
+            let mut time = 10_000i64;
+            let mut pages = Vec::with_capacity(raw_pages.len());
+            for (idx, entries) in raw_pages.iter().enumerate() {
+                let mut items = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    time -= entry.delta;
+                    let key = HistoryKey {
+                        business: entry.business.into(),
+                        kid: NonZeroU64::new(entry.kid).unwrap(),
+                    };
+                    items.push(ListItem {
+                        key: Some(ListKey::History(key)),
+                        target: entry.target.to_target(),
+                        title: format!("{}-{}", entry.business, entry.kid),
+                        viewed_at: DateTime::from_timestamp(time, 0),
+                        is_live: None,
+                        subtitle: String::new(),
+                        owner_id: None,
+                        cover: None,
+                        progress: None,
+                        duration: None,
+                        queueable: false,
+                    });
+                }
+                let next = (idx + 1 < raw_pages.len()).then(|| {
+                    if local {
+                        Cursor::Local(NonZeroU64::new((idx + 1) as u64).unwrap())
+                    } else {
+                        Cursor::Page(NonZeroU32::new((idx + 2) as u32).unwrap())
+                    }
+                });
+                pages.push(ListPage { items, next, categories: None });
+            }
+            pages
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 128,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn merged_history_maintains_global_order_dedup_and_deletion_keys(
+                local_raw in prop::collection::vec(prop::collection::vec(entry_strategy(), 0..=6), 1..=4),
+                cloud_raw in prop::collection::vec(prop::collection::vec(entry_strategy(), 0..=6), 1..=4),
+            ) {
+                let local_pages = build_stream_pages(&local_raw, true);
+                let cloud_pages = build_stream_pages(&cloud_raw, false);
+                let total_pages = local_pages.len() + cloud_pages.len();
+
+                let mut expected_local: BTreeMap<Media, BTreeSet<HistoryKey>> = BTreeMap::new();
+                let mut expected_cloud: BTreeMap<Media, BTreeSet<HistoryKey>> = BTreeMap::new();
+                let mut all_seen_keys = BTreeSet::new();
+                let mut record_page = |is_local: bool, page: &ListPage| {
+                    let mut sorted = page.items.clone();
+                    sorted.sort_by_key(|item| Reverse(item.viewed_at));
+                    for item in sorted {
+                        let Some(ListKey::History(key)) = item.key.clone() else { continue };
+                        if !all_seen_keys.insert(key.clone()) {
+                            continue;
+                        }
+                        if let Some(media) = Media::from_item(&item) {
+                            if is_local {
+                                expected_local.entry(media).or_default().insert(key);
+                            } else {
+                                expected_cloud.entry(media).or_default().insert(key);
+                            }
+                        }
+                    }
+                };
+
+                let mut local_iter = local_pages.into_iter();
+                let mut cloud_iter = cloud_pages.into_iter();
+                let first_local = local_iter.next().unwrap();
+                let first_cloud = cloud_iter.next().unwrap();
+                record_page(true, &first_local);
+                record_page(false, &first_cloud);
+
+                let (mut merged, mut current) = MergedHistory::start(first_local, first_cloud);
+                let mut emitted = current.items;
+                let mut steps = 2usize;
+
+                while let Some(cursor) = current.next {
+                    let (is_local, next_page) = match &cursor {
+                        Cursor::Local(_) => (true, local_iter.next().unwrap()),
+                        Cursor::Page(_) | Cursor::History(_) => (false, cloud_iter.next().unwrap()),
+                    };
+                    record_page(is_local, &next_page);
+                    current = merged.append(&cursor, next_page);
+                    emitted.extend(current.items);
+                    steps += 1;
+                    prop_assert!(steps <= total_pages);
+                }
+                prop_assert!(local_iter.next().is_none());
+                prop_assert!(cloud_iter.next().is_none());
+
+                for pair in emitted.windows(2) {
+                    prop_assert!(pair[0].viewed_at >= pair[1].viewed_at);
+                }
+
+                let mut seen_keys = BTreeSet::new();
+                let mut seen_media = BTreeSet::new();
+                for item in &emitted {
+                    if let Some(ListKey::History(key)) = &item.key {
+                        prop_assert!(seen_keys.insert(key.clone()));
+                    }
+                    if let Some(media) = Media::from_item(item) {
+                        prop_assert!(seen_media.insert(media));
+                    }
+                }
+
+                let expected_media: BTreeSet<_> = expected_local
+                    .keys()
+                    .chain(expected_cloud.keys())
+                    .cloned()
+                    .collect();
+                prop_assert!(seen_media == expected_media);
+
+                for item in &emitted {
+                    let Some(ListKey::History(key)) = &item.key else { continue };
+                    let split = merged.deletion_keys(std::slice::from_ref(key)).unwrap();
+                    let actual_local: BTreeSet<_> = split.local.into_iter().collect();
+                    let actual_cloud: BTreeSet<_> = split.cloud.into_iter().collect();
+                    if let Some(media) = Media::from_item(item) {
+                        let want_local = expected_local.get(&media).cloned().unwrap_or_default();
+                        let want_cloud = expected_cloud.get(&media).cloned().unwrap_or_default();
+                        prop_assert_eq!(actual_local, want_local);
+                        prop_assert_eq!(actual_cloud, want_cloud);
+                    } else {
+                        prop_assert_eq!(actual_local.len() + actual_cloud.len(), 1);
+                        prop_assert!(actual_local.contains(key) || actual_cloud.contains(key));
+                    }
+                }
+
+                let missing = HistoryKey {
+                    business: "missing".into(),
+                    kid: NonZeroU64::new(999_999).unwrap(),
+                };
+                prop_assert!(merged.deletion_keys(&[missing]).is_none());
+            }
+        }
     }
 }

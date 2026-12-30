@@ -1,4 +1,6 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use ui_core::time::Instant;
 
 use app_core::video::Relation;
 use gpui_kit::{
@@ -8,9 +10,9 @@ use gpui_kit::{
 
 use super::{ActionSite, Change, DetailView, motion::fraction};
 
-const HOLD: Duration = Duration::from_millis(1100);
-const TAP: Duration = Duration::from_millis(300);
-const REWIND: Duration = Duration::from_millis(160);
+use ui_core::motion::triple::{CHARGE, REWIND, TAP};
+
+const HOLD: Duration = TAP.saturating_add(CHARGE);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HoldInput {
@@ -42,7 +44,7 @@ struct Press {
 }
 
 fn charge_progress(elapsed: Duration) -> Option<f32> {
-    Some(fraction(elapsed.checked_sub(TAP)?, HOLD - TAP))
+    Some(fraction(elapsed.checked_sub(TAP)?, CHARGE))
 }
 
 #[derive(Default)]
@@ -60,8 +62,19 @@ enum Charge {
 pub(super) struct ChargeFrame {
     pub(super) progress: f32,
     pub(super) opacity: f32,
-    pub(super) tense: f32,
+    pub(super) rocking: bool,
     pub(super) ticking: bool,
+}
+
+impl ChargeFrame {
+    pub(super) fn full() -> Self {
+        Self {
+            progress: 1.,
+            opacity: 1.,
+            rocking: false,
+            ticking: false,
+        }
+    }
 }
 
 impl Charge {
@@ -74,26 +87,16 @@ impl Charge {
 
     fn frame(&self, pending: bool, now: Instant) -> Option<ChargeFrame> {
         if pending {
-            return Some(ChargeFrame {
-                progress: 1.,
-                opacity: 1.,
-                tense: 0.,
-                ticking: false,
-            });
+            return Some(ChargeFrame::full());
         }
         match self {
             Self::Pressing(press) => {
                 let elapsed = now.saturating_duration_since(press.at);
                 let progress = charge_progress(elapsed)?;
-                let tense = if elapsed >= Duration::from_millis(500) {
-                    (elapsed.as_secs_f32() * 38.).sin() * 0.8
-                } else {
-                    0.
-                };
                 Some(ChargeFrame {
                     progress,
                     opacity: 1.,
-                    tense,
+                    rocking: true,
                     ticking: progress < 1.,
                 })
             }
@@ -102,7 +105,7 @@ impl Charge {
                 (t < 1.).then_some(ChargeFrame {
                     progress: from * (1. - t).powi(2),
                     opacity: 1. - t,
-                    tense: 0.,
+                    rocking: false,
                     ticking: true,
                 })
             }
@@ -437,7 +440,7 @@ mod tests {
     fn like_press_only_counts_as_a_tap_before_300_ms() {
         assert_eq!(release_for(Duration::from_millis(299)), Release::Like);
         assert_eq!(release_for(Duration::from_millis(300)), Release::Cancel);
-        assert_eq!(release_for(Duration::from_millis(1099)), Release::Cancel);
-        assert_eq!(release_for(Duration::from_millis(1100)), Release::Triple);
+        assert_eq!(release_for(Duration::from_millis(1299)), Release::Cancel);
+        assert_eq!(release_for(Duration::from_millis(1300)), Release::Triple);
     }
 }

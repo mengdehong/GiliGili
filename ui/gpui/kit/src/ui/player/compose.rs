@@ -195,7 +195,7 @@ pub fn popup(
             .rounded(px(6.))
             .border_1()
             .border_color(rgb(palette.border))
-            .bg(palette.popover_fill())
+            .bg(rgb(palette.popover))
             .shadow_md()
             .child(editor),
     )

@@ -201,13 +201,6 @@ impl MessagesClient {
     }
 
     fn upload(&self, path: &Path) -> Result<Value, RequestError> {
-        #[derive(Deserialize)]
-        struct Uploaded {
-            image_url: String,
-            image_width: u32,
-            image_height: u32,
-            img_size: Option<f64>,
-        }
         let kind = match image::ImageFormat::from_path(path) {
             Ok(image::ImageFormat::Png) => "png",
             Ok(image::ImageFormat::Jpeg) => "jpeg",
@@ -220,6 +213,32 @@ impl MessagesClient {
             .file_name(format!("image.{kind}"))
             .mime_str(&format!("image/{kind}"))
             .map_err(|error| http_error(error.into()))?;
+        self.upload_part(part, kind)
+    }
+
+    fn upload_bytes(&self, bytes: &[u8]) -> Result<Value, RequestError> {
+        let kind = match image::guess_format(bytes) {
+            Ok(image::ImageFormat::Png) => "png",
+            Ok(image::ImageFormat::Jpeg) => "jpeg",
+            Ok(image::ImageFormat::WebP) => "webp",
+            Ok(image::ImageFormat::Gif) => "gif",
+            _ => return Err(unavailable("请选择 PNG、JPEG、WebP 或 GIF 图片。")),
+        };
+        let part = Part::bytes(bytes.to_vec())
+            .file_name(format!("image.{kind}"))
+            .mime_str(&format!("image/{kind}"))
+            .map_err(|error| http_error(error.into()))?;
+        self.upload_part(part, kind)
+    }
+
+    fn upload_part(&self, part: Part, kind: &str) -> Result<Value, RequestError> {
+        #[derive(Deserialize)]
+        struct Uploaded {
+            image_url: String,
+            image_width: u32,
+            image_height: u32,
+            img_size: Option<f64>,
+        }
         let body = Form::new()
             .text("biz", "im")
             .text("csrf", self.csrf()?.to_owned())
@@ -296,6 +315,11 @@ impl WireMessage {
     }
 }
 
+fn history_emote(value: Value) -> Option<(String, super::comments::Emote)> {
+    let token = value["text"].as_str()?;
+    Some((token.to_owned(), super::comments::emote(&value, token)?))
+}
+
 fn message_body(kind: i32, status: i32, raw: &str) -> MessageBody {
     if status == 1 || matches!(kind, RECALL | 8) {
         return MessageBody::Recalled;
@@ -307,9 +331,10 @@ fn message_body(kind: i32, status: i32, raw: &str) -> MessageBody {
         TEXT | 15 => value_text(&content, &["content"])
             .map(MessageBody::Text)
             .unwrap_or(MessageBody::Unsupported),
-        IMAGE | CUSTOM_FACE => image(&content, &["url"])
+        IMAGE | CUSTOM_FACE => super::comments::emote_sources(&content)
+            .find_map(image_url)
             .map(|url| MessageBody::Image {
-                url,
+                url: url.into(),
                 width: number(&content["width"])
                     .and_then(|n| n.try_into().ok())
                     .unwrap_or_default(),
@@ -555,8 +580,16 @@ fn share_fields(card: ShareCard) -> Result<(i32, Value), RequestError> {
 }
 
 impl MessagesSession for MessagesClient {
-    fn emotes(&self) -> Result<Vec<super::comments::Emote>, RequestError> {
-        self.api.comment_emotes(Some(&self.cookie))
+    fn emotes(&self, source: EmoteSource) -> Result<Vec<super::comments::Emote>, RequestError> {
+        match source {
+            EmoteSource::Panel => self.api.comment_emotes(Some(&self.cookie)),
+            EmoteSource::Comment(subject, id) => Ok(self
+                .api
+                .comment_at(subject, id, Some(&self.cookie))?
+                .emotes
+                .into_values()
+                .collect()),
+        }
     }
 
     fn owner(&self) -> NonZeroU64 {
@@ -622,14 +655,7 @@ impl MessagesSession for MessagesClient {
         Ok(History {
             receipt: receipt.filter(|_| !messages.is_empty()),
             messages,
-            emotes: page
-                .e_infos
-                .into_iter()
-                .flatten()
-                .filter_map(|emote| {
-                    Some((value_text(&emote, &["text"])?, image(&emote, &["url", "gif_url"])?))
-                })
-                .collect(),
+            emotes: page.e_infos.into_iter().flatten().filter_map(history_emote).collect(),
             next,
         })
     }
@@ -651,6 +677,7 @@ impl MessagesSession for MessagesClient {
                 (TEXT, json!({ "content": text }))
             }
             Outgoing::Image(path) => (IMAGE, self.upload(&path)?),
+            Outgoing::ImageBytes(bytes) => (IMAGE, self.upload_bytes(&bytes)?),
             Outgoing::Share(card) => share_fields(card)?,
         };
         self.send_wire(id, kind, content.to_string())
@@ -821,6 +848,25 @@ impl app_core::Sessions for Api {
 mod tests {
     use super::*;
     use app_core::{dynamics::Person, links::LinkTarget};
+
+    #[test]
+    fn history_emotes_preserve_size_and_prefer_animation_with_static_fallback() {
+        use app_core::comments::EmoteSize;
+        let (token, large) = history_emote(json!({
+            "text":"[测试_开心]", "size":2,
+            "url":"//i0.hdslb.com/a.png", "gif_url":"//i0.hdslb.com/a.gif"
+        }))
+        .unwrap();
+        assert_eq!(token, "[测试_开心]");
+        assert_eq!(large.size, EmoteSize::Large);
+        assert_eq!(large.url, "https://i0.hdslb.com/a.gif");
+        let (_, small) = history_emote(json!({
+            "text":"[赞]", "gif_url":"invalid", "url":"//i0.hdslb.com/b.png"
+        }))
+        .unwrap();
+        assert_eq!(small.size, EmoteSize::Small);
+        assert_eq!(small.url, "https://i0.hdslb.com/b.png");
+    }
 
     #[test]
     fn service_actions_resolve_each_slot_independently() {

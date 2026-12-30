@@ -1,8 +1,6 @@
-use std::{
-    collections::VecDeque,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
+
+use ui_core::time::FrameInstant as Instant;
 
 use app_core::links::{LinkTarget, PreviewBlock};
 use gpui_kit::{

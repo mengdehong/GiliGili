@@ -32,6 +32,7 @@ const READY: u8 = b'1';
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Removal {
+    Homebrew,
     Trash,
     Reveal,
     Installer,
@@ -43,6 +44,13 @@ pub enum Removal {
 pub struct Target(Installation);
 
 impl Target {
+    pub fn available() -> bool {
+        #[cfg(target_os = "macos")]
+        return native::bundle().is_some();
+        #[cfg(not(target_os = "macos"))]
+        Self::detect().is_some()
+    }
+
     pub fn detect() -> Option<Self> {
         Installation::detect().map(Self)
     }
@@ -56,6 +64,9 @@ impl Target {
     }
 
     pub fn launch(&self, scope: UninstallScope) -> io::Result<()> {
+        if self.removal() == Removal::Homebrew {
+            return Err(io::Error::other("请通过 Homebrew 卸载 GiliGili。"));
+        }
         if Installation::detect().as_ref() != Some(&self.0) {
             return Err(io::Error::other("找不到当前安装对应的卸载目标。"));
         }
@@ -106,6 +117,9 @@ pub fn run_helper(clear: impl Fn(UninstallData) -> io::Result<()>) -> Option<i32
     let prepare = || {
         let parent = Parent::open(args.next()?.to_str()?.parse().ok()?)?;
         let installation = Installation::detect()?;
+        if installation.removal() == Removal::Homebrew {
+            return None;
+        }
         let selected = args
             .map(|arg| match arg.to_str()? {
                 "cache" => Some(UninstallData::CacheAndLogs),
@@ -141,6 +155,8 @@ pub fn run_helper(clear: impl Fn(UninstallData) -> io::Result<()>) -> Option<i32
         if !failures.is_empty() {
             return Err(io::Error::other(failures.join("\n")));
         }
+        #[cfg(unix)]
+        crate::desktop::launchers::set_present(false)?;
         installation.remove()
     })();
     match result {

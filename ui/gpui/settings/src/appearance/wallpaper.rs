@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use gpui_kit::{
     App, Context, Div, Entity, ObjectFit, Subscription, Task, Window,
     base::slider::{SliderEvent, SliderState},
-    component::{Disableable, slider::Slider},
-    div, img,
+    component::Disableable,
+    img,
     prelude::*,
     rems, rgb,
 };
@@ -15,7 +15,11 @@ use ui_kit::ui::{
     wallpaper::{PreparedWallpaper, WallpaperFrame, WallpaperTarget},
 };
 
-use crate::{SettingsView, controls::edit_toggle, data};
+use crate::{
+    SettingsView,
+    controls::{edit_toggle, Unit, slider_row},
+    data,
+};
 
 pub(super) const LABEL: &str = "背景图片";
 pub(super) const BLUR: &str = "背景模糊";
@@ -372,6 +376,30 @@ impl WallpaperEditor {
         }
     }
 
+    pub(crate) fn reset_effects(
+        &self,
+        cx: &Context<SettingsView>,
+    ) -> Option<gpui_kit::component::button::Button> {
+        let current = self.saved.adjustments;
+        let defaults = WallpaperAdjustments::default();
+        let restored = WallpaperAdjustments {
+            blur: defaults.blur,
+            mask: defaults.mask,
+            interface_opacity: defaults.interface_opacity,
+            chrome_opacity: defaults.chrome_opacity,
+            ..current
+        };
+        (self.displayed.is_some() && self.expanded && current != restored).then(|| {
+            crate::controls::group_reset("恢复默认壁纸效果").on_click(cx.listener(
+                move |view, _, window, cx| {
+                    view.edit_settings(window, cx, |s| s.wallpaper.adjustments = restored);
+                    view.sync_wallpaper(window, cx);
+                    window.refresh();
+                },
+            ))
+        })
+    }
+
     pub(super) fn adjustment_rows(
         &self,
         palette: Palette,
@@ -380,24 +408,12 @@ impl WallpaperEditor {
         if !self.expanded || self.displayed.is_none() {
             return None;
         }
-        let row = |label: &'static str, slider: &Entity<SliderState>, value: String| {
-            let control = div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .w(rems(23.))
-                .max_w_full()
-                .child(
-                    div().flex_1().min_w_0().px_1().child(
-                        Slider::new(slider)
-                            .accessibility_label(label)
-                            .bg(rgb(palette.primary_fill())),
-                    ),
-                )
-                .child(div().w(rems(3.)).text_right().text_sm().child(value));
+        let values = self.adjustments(cx);
+        let row = |label: &'static str, slider: &Entity<SliderState>, readout: String| {
+            let control = slider_row(label, label, slider, readout, Unit::Suffix(""), palette)
+                .w(super::FIELD_WIDTH);
             SettingRow::new(label, control).render(cx)
         };
-        let values = self.adjustments(cx);
         let divider = settings_switch("chrome-divider", CHROME_DIVIDER, values.chrome_divider, cx)
             .on_change(cx.listener(|view, &checked, window, cx| {
                 view.edit_settings(window, cx, |s| s.wallpaper.adjustments.chrome_divider = checked);

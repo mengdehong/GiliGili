@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 
 pub use enhancement::{
     fit_video, AnimeRestore, Enhancement, EnhancementPipeline, EnhancementPreset, EnhancementState,
-    EnhancementTier, FrameBackend, HdrOutput, PerformanceMonitor, SuperResolution, VideoCapabilities,
+    EnhancementTier, FrameBackend, HdrOutput, MobileDecodePath, MobileEnhancementProfile,
+    MobilePerformanceGuard, MobilePlatform, MobileVideoContext, OverloadSeverity, PerformanceMonitor,
+    SuperResolution, VideoCapabilities,
 };
 pub use interpolation::Interpolation;
 pub use picture::{ASPECT_RATIO, FITS, Picture, PictureFit};
@@ -82,6 +84,12 @@ pub struct SubtitleDelay(i16);
 impl SubtitleDelay {
     pub const STEP: Self = Self(100);
     const LIMIT_MS: i16 = 10_000;
+
+    pub fn from_seconds(seconds: f64) -> Self {
+        let ticks = (seconds * 1000. / f64::from(Self::STEP.0)).round() as i16;
+        let limit = Self::LIMIT_MS / Self::STEP.0;
+        Self(ticks.clamp(-limit, limit) * Self::STEP.0)
+    }
 
     pub fn step(self, direction: Direction) -> Self {
         let next = match direction {
@@ -350,7 +358,7 @@ pub struct Buffer {
 }
 
 impl Buffer {
-    pub const VOD: Self = Self { mib: 32, seconds: 16 };
+    pub const VOD: Self = Self { mib: 64, seconds: 16 };
     pub const LIVE: Self = Self { mib: 32, seconds: 5 };
     pub const MIB_RANGE: (u16, u16, u16) = (8, 512, 8);
     pub const SECONDS_RANGE: (u16, u16, u16) = (1, 300, 1);

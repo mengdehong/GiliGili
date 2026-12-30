@@ -14,8 +14,10 @@ use std::{
     collections::HashSet,
     num::{NonZeroU32, NonZeroU64},
     rc::Rc,
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+use ui_core::time::Instant;
 
 use gpui_kit::{
     App, Context, EventEmitter, FocusHandle, Pixels, Point, ScrollHandle, Subscription, Task, Window, px,
@@ -220,13 +222,16 @@ impl Results {
     }
 
     fn reusable(&self, key: &SearchKey) -> bool {
+        self.reusable_at(key, Instant::now())
+    }
+
+    fn reusable_at(&self, key: &SearchKey, now: Instant) -> bool {
         &self.key == key
             && (matches!(self.state, ResultsState::Loading { page: NonZeroU32::MIN, .. })
                 || !matches!(self.state, ResultsState::Failed { .. })
-                    && self
-                        .ready
-                        .fetched
-                        .is_some_and(|time| time.elapsed() < Duration::from_secs(15)))
+                    && self.ready.fetched.is_some_and(|time| {
+                        now.saturating_duration_since(time) < Duration::from_secs(15)
+                    }))
     }
 
     fn fetch(
@@ -314,7 +319,7 @@ impl Visibility<'_> {
         item.uid.is_none_or(|uid| {
             !self.platform.contains(uid)
                 && self.history.is_none_or(|history| {
-                    !history.blocked.contains(&uid) && !history.local_blocks.contains(&uid)
+                    !history.blocked.contains(&uid) && !history.local_blocks.contains(uid)
                 })
         })
     }
@@ -369,7 +374,7 @@ fn video_preview(item: &SearchItem) -> Option<VideoCard> {
 
 struct History {
     blocked: Vec<NonZeroU64>,
-    local_blocks: Vec<NonZeroU64>,
+    local_blocks: ui_core::feed::LocalBlocks,
 }
 
 impl History {
@@ -377,12 +382,7 @@ impl History {
         let store = cx.global::<LocalHistory>().store()?;
         Ok(Self {
             blocked: store.search_blocked_users().map_err(|error| error.to_string())?,
-            local_blocks: store
-                .blocked_authors()
-                .map_err(|error| error.to_string())?
-                .into_iter()
-                .map(|author| author.uid)
-                .collect(),
+            local_blocks: ui_core::feed::LocalBlocks::current(cx),
         })
     }
 }
@@ -431,6 +431,7 @@ pub struct SearchView {
     layout: SearchLayout,
     embedded_player_visible: bool,
     _platform_events: Subscription,
+    _local_blocks: Subscription,
     _follow_changes: Subscription,
     _search_settings: Subscription,
     _data_restored: Subscription,
@@ -547,6 +548,12 @@ impl SearchView {
             _platform_events: cx.observe_global::<ui_core::feed::PlatformBlocks>(|view, cx| {
                 view.platform = ui_core::feed::PlatformBlocks::current(cx);
                 cx.notify();
+            }),
+            _local_blocks: cx.observe_global::<ui_core::feed::LocalBlocks>(|view, cx| {
+                if let Ok(history) = &mut view.history {
+                    history.local_blocks = ui_core::feed::LocalBlocks::current(cx);
+                    cx.notify();
+                }
             }),
             platform: ui_core::feed::PlatformBlocks::current(cx),
             category: settings.navigation.search_start,
@@ -1089,14 +1096,14 @@ mod tests {
         let mut results = combined_results();
         let key = results.key.clone();
         results.accept(NonZeroU32::MIN, Ok(SearchPage { items: vec![], has_next: false }));
-        assert!(results.reusable(&key));
+        let fetched = results.ready.fetched.unwrap();
+        assert!(results.reusable_at(&key, fetched));
         let account = SearchAccount::Recommendations(2);
-        assert!(!results.reusable(&SearchKey { account, ..key.clone() }));
-        assert!(!results.reusable(&SearchKey { category: Category::Live, ..key.clone() }));
-        results.ready.fetched = Some(Instant::now() - Duration::from_secs(16));
-        assert!(!results.reusable(&key));
+        assert!(!results.reusable_at(&SearchKey { account, ..key.clone() }, fetched));
+        assert!(!results.reusable_at(&SearchKey { category: Category::Live, ..key.clone() }, fetched));
+        assert!(!results.reusable_at(&key, fetched + Duration::from_secs(16)));
         results.accept(NonZeroU32::MIN, Err(RequestError::Retryable(String::new())));
-        assert!(!results.reusable(&key));
+        assert!(!results.reusable_at(&key, fetched));
     }
 
     #[test]
@@ -1189,7 +1196,10 @@ mod tests {
         };
         let blocked = ui_core::feed::PlatformBlocks(std::collections::HashSet::from([uid]).into());
         let empty = Default::default();
-        let mut history = History { blocked: Vec::new(), local_blocks: Vec::new() };
+        let mut history = History {
+            blocked: Vec::new(),
+            local_blocks: ui_core::feed::LocalBlocks::default(),
+        };
         assert_eq!(count(None, &blocked), 0);
         assert_eq!(count(Some(&history), &blocked), 0);
         assert_eq!(count(Some(&history), &empty), 1);
@@ -1197,7 +1207,8 @@ mod tests {
         assert_eq!(count(Some(&history), &empty), 0);
         history.blocked.clear();
         assert_eq!(count(Some(&history), &empty), 1);
-        history.local_blocks.push(uid);
+        history.local_blocks =
+            ui_core::feed::LocalBlocks::from_uids(std::collections::HashSet::from([uid]));
         assert_eq!(count(Some(&history), &empty), 0);
     }
 

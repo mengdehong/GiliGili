@@ -12,7 +12,7 @@ use app_core::{
     comments::{Comment, Sort, Vote},
     links::CommentAnchor,
 };
-use mobile_client::{
+use nsh_client::{
     replies::{Batch, Change, Edit, Location, Thread, Topic},
     rich::{self, Prose},
 };
@@ -80,19 +80,23 @@ impl Request {
 #[derive(Clone, PartialEq, Eq)]
 enum PanelPhase {
     Idle,
-    Loading(Request),
+    Loading { request: Request, pull: bool },
     Failed { request: Request, message: String },
     Closed,
 }
 
 impl PanelPhase {
     fn is_loading(&self) -> bool {
-        matches!(self, Self::Loading(_))
+        matches!(self, Self::Loading { .. })
+    }
+
+    fn is_refreshing(&self) -> bool {
+        matches!(self, Self::Loading { pull: true, .. })
     }
 
     fn is_non_fill_loading(&self) -> bool {
         match self {
-            Self::Loading(request) => !matches!(request, Request::Fill(..)),
+            Self::Loading { request, .. } => !matches!(request, Request::Fill(..)),
             Self::Idle | Self::Failed { .. } | Self::Closed => false,
         }
     }
@@ -104,13 +108,13 @@ impl PanelPhase {
     fn error(&self) -> Option<&str> {
         match self {
             Self::Failed { message, .. } => Some(message.as_str()),
-            Self::Idle | Self::Loading(_) | Self::Closed => None,
+            Self::Idle | Self::Loading { .. } | Self::Closed => None,
         }
     }
 
     fn retry_request(&self) -> Request {
         match self {
-            Self::Loading(request) | Self::Failed { request, .. } => *request,
+            Self::Loading { request, .. } | Self::Failed { request, .. } => *request,
             Self::Idle | Self::Closed => Request::Reset,
         }
     }
@@ -215,6 +219,9 @@ impl Panel {
                 });
                 this.rebuild();
             }
+            if !this.shows_collapse() && this.focus.get_untracked() == Focus::End {
+                this.focus.set(Focus::Row(this.root_id));
+            }
         });
         effect(move || {
             if this.shell.identity_epoch.get() != this.epoch {
@@ -227,7 +234,7 @@ impl Panel {
                     });
                 }
             } else if lifecycle() == Lifecycle::Background
-                && let PanelPhase::Loading(request) = this.phase.get_untracked()
+                && let PanelPhase::Loading { request, .. } = this.phase.get_untracked()
             {
                 this.request.cancel();
                 this.phase.set(PanelPhase::Failed {
@@ -273,19 +280,42 @@ impl Panel {
     }
 
     fn fetch(self, request: Request) {
+        let _ = self.fetch_with(request, false);
+    }
+
+    fn is_refreshing(self) -> bool {
+        self.phase.with(PanelPhase::is_refreshing)
+    }
+
+    fn is_refreshing_untracked(self) -> bool {
+        self.phase.with_untracked(PanelPhase::is_refreshing)
+    }
+
+    fn pull_refresh(self) -> bool {
+        if self.only_text || self.discussion.phone.busy.get_untracked() {
+            return false;
+        }
+        if self.is_refreshing_untracked() {
+            return true;
+        }
+        self.stop_fill();
+        self.fetch_with(Request::Reset, true)
+    }
+
+    fn fetch_with(self, request: Request, pull: bool) -> bool {
         if self
             .phase
             .with_untracked(|p| p.is_loading() || p.is_closed())
             || lifecycle() == Lifecycle::Background
         {
-            return;
+            return false;
         }
         if self.shell.identity_epoch.get_untracked() != self.epoch {
             self.phase.set(PanelPhase::Failed {
                 request,
                 message: "评论账号已变更，请关闭后重新打开回复".into(),
             });
-            return;
+            return false;
         }
         let page = request.page();
         let looking = matches!(request, Request::Reset)
@@ -297,7 +327,7 @@ impl Panel {
         } else {
             Priority::Interactive
         };
-        self.phase.set(PanelPhase::Loading(request));
+        self.phase.set(PanelPhase::Loading { request, pull });
         let display = self.discussion.display.get();
         self.shell.load(
             self.request,
@@ -320,6 +350,7 @@ impl Panel {
                 }
             },
         );
+        true
     }
 
     fn fill(self, pages: u8) {
@@ -339,7 +370,10 @@ impl Panel {
     fn stop_fill(self) {
         if matches!(
             self.phase.get_untracked(),
-            PanelPhase::Loading(Request::Fill(..))
+            PanelPhase::Loading {
+                request: Request::Fill(..),
+                ..
+            }
         ) {
             self.request.cancel();
             self.phase.set(PanelPhase::Idle);
@@ -449,6 +483,31 @@ impl Panel {
             self.focus.set(Focus::Retry);
             self.reveal();
         }
+    }
+
+    fn shows_collapse(self) -> bool {
+        !self.shell.policy().is_phone()
+    }
+
+    fn shows_collapse_untracked(self) -> bool {
+        !self.shell.policy_untracked().is_phone()
+    }
+
+    fn has_footer_status(self) -> bool {
+        if self.context.get().is_some() {
+            return false;
+        }
+        match self.phase.get() {
+            PanelPhase::Loading { pull: true, .. } => false,
+            PanelPhase::Loading { pull: false, .. } | PanelPhase::Failed { .. } => true,
+            PanelPhase::Idle | PanelPhase::Closed => {
+                self.has_more() || self.rows.with(Vec::is_empty)
+            }
+        }
+    }
+
+    fn has_footer(self) -> bool {
+        !self.overlay || self.shows_collapse() || self.has_footer_status()
     }
 
     fn supports_tree(self) -> bool {
@@ -571,6 +630,9 @@ impl Panel {
                 start + 2 + i
             }
             Focus::Retry | Focus::Next | Focus::End => {
+                if !untracked(|| self.has_footer()) {
+                    return;
+                }
                 start + 2 + self.rows.with_untracked(Vec::len)
             }
             Focus::Close | Focus::Order(_) | Focus::Refresh | Focus::Previous => start + 1,
@@ -768,12 +830,9 @@ impl Panel {
                         self.rebuild();
                         self.reveal();
                     }
-                    Action::Reply => {
-                        self.discussion
-                            .reply(Some(self.root_id), id, row.author.name, move || {
-                                self.login()
-                            })
-                    }
+                    Action::Reply => self
+                        .discussion
+                        .reply(Some(self.root_id), &row, move || self.login()),
                     Action::Like | Action::Dislike => self.discussion.write(
                         Edit::Vote {
                             id,
@@ -848,6 +907,7 @@ impl Panel {
             self.rows
                 .with_untracked(|rows| rows.last().map_or(controls, |row| Focus::Row(row.id)))
         };
+        let end = self.shows_collapse_untracked();
         let last_order = if self.supports_tree_untracked() {
             Order::Tree
         } else {
@@ -871,7 +931,7 @@ impl Panel {
             (Focus::Order(_) | Focus::Refresh | Focus::Close, "up" | "pageUp") => root,
             (Focus::Previous, "up" | "pageUp") => controls,
             (Focus::Next | Focus::Retry | Focus::End, "up") => last(),
-            (Focus::Next | Focus::Retry, "right") => Focus::End,
+            (Focus::Next | Focus::Retry, "right") if end => Focus::End,
             (Focus::End, "left") if next => Focus::Next,
             (Focus::End, "left") if retry => Focus::Retry,
             (Focus::Next | Focus::Retry | Focus::End, "down") if self.writable() => {
@@ -922,8 +982,12 @@ impl Panel {
                     Focus::Next
                 } else if retry {
                     Focus::Retry
-                } else {
+                } else if end {
                     Focus::End
+                } else if self.writable() {
+                    return self.discussion.focus_editor(true);
+                } else {
+                    return;
                 }
             }
             (_, "menu") if !context => {
@@ -1027,7 +1091,7 @@ impl Panel {
         if row.author_liked {
             meta.push("UP 主觉得很赞".into());
         }
-        view()
+        crate::kit::back::page(view())
             .test_id("full-comment")
             .absolute()
             .inset_0()
@@ -1086,7 +1150,23 @@ impl Panel {
                         view()
                             .p(px(14.))
                             .gap(px(12.))
-                            .child(label(meta.join("  ·  "), font - 2., MUTED))
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        row.author
+                                            .level
+                                            .and_then(crate::kit::user_level)
+                                            .map(|level| level.view(font - 2.)),
+                                    )
+                                    .child(
+                                        label(meta.join("  ·  "), font - 2., MUTED)
+                                            .min_w_0()
+                                            .flex_shrink(1.),
+                                    ),
+                            )
                             .child(self.discussion.links.prose(&full.body, font + 1.))
                             .child((!full.photos.is_empty()).then(|| {
                                 self.discussion

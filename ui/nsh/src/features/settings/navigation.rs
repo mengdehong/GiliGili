@@ -8,7 +8,7 @@ use crate::{
     sidebar::Sidebar,
     tokens,
 };
-use mobile_client::{catalog::Home, preferences::navigation::Navigation};
+use nsh_client::{catalog::Home, preferences::navigation::Navigation};
 use ui_model::navigation::Placement;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,7 +105,6 @@ impl Group {
 enum Step {
     Start,
     Order(Group),
-    Restore(Group),
     Width(Sidebar),
 }
 
@@ -257,24 +256,6 @@ impl Editor {
                         .collect();
                     picker.set("启动时打开", items, None);
                 }
-                Step::Restore(group) => {
-                    picker.set(
-                        format!("恢复默认{}？", group.title()),
-                        vec![
-                            Choice::new("取消", "", false),
-                            Choice::new(
-                                "恢复默认",
-                                match group {
-                                    Group::Tabs => "包含启动页",
-                                    Group::Rail => "不改变导航位置",
-                                    Group::PhoneBar => "首页、动态、搜索、我的",
-                                },
-                                false,
-                            ),
-                        ],
-                        Some(0),
-                    );
-                }
                 Step::Order(group) => {
                     let entries = group.entries(nav, self.shell);
                     let index = focus.min(entries.len());
@@ -298,9 +279,6 @@ impl Editor {
         match panel.step.get_untracked() {
             Step::Start | Step::Order(_) | Step::Width(_) => {
                 self.close_overlay();
-            }
-            Step::Restore(group) => {
-                self.show_navigation(Step::Order(group), panel.focus.get_untracked())
             }
         }
     }
@@ -331,12 +309,6 @@ impl Editor {
                 };
                 side.set(&mut prefs.sidebars, value);
             }
-            Step::Restore(group) if index == 1 => {
-                group.reset(nav);
-                return self
-                    .persist_then(prefs, move || self.show_navigation(Step::Order(group), 0));
-            }
-            Step::Restore(_) => return self.navigation_back(),
             Step::Order(_) => return,
         }
         self.persist_then(prefs, move || self.navigation_back());
@@ -350,8 +322,9 @@ impl Editor {
         let row = |i: usize| panel.rows.with_untracked(|entries| entries.get(i).copied());
         let Some(entry) = row(index) else {
             if delta == 0 {
-                panel.focus.set(panel.rows.with_untracked(Vec::len));
-                self.show_navigation(Step::Restore(group), 0);
+                let mut prefs = self.shell.preferences.get_untracked();
+                group.reset(&mut prefs.navigation);
+                self.persist_then(prefs, move || self.show_navigation(Step::Order(group), 0));
             }
             return;
         };
@@ -438,7 +411,7 @@ impl Editor {
             .inset_0()
             .child(dynamic(move || match panel.step.get() {
                 Step::Order(group) => self.order_view(group),
-                Step::Start | Step::Restore(_) | Step::Width(_) => panel.picker.view(
+                Step::Start | Step::Width(_) => panel.picker.view(
                     move || self.navigation_back(),
                     move |i| self.choose_navigation(i),
                 ),

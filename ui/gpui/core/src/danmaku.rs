@@ -1,7 +1,6 @@
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
+
+use crate::time::Instant;
 
 use app_core::{
     accounts::{Identity, Purpose},

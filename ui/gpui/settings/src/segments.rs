@@ -1,6 +1,7 @@
 use ui_core::services::DataWork;
+use ui_core::time::Instant;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use app_core::segments::{
     Category, ConnectionError, PgcKind, Policy, Preferences, server_url, valid_user_id,
@@ -636,10 +637,6 @@ mod tests {
         assert_eq!(prefs.min_duration, 0.25);
         Field::UserId.parse("").unwrap().apply(&mut prefs);
         assert!(prefs.user_id.is_empty());
-    }
-
-    #[test]
-    fn minimum_duration_rejects_invalid_input_and_accepts_zero() {
         for value in ["", "NaN", "inf", "-0.1", "1e999", "abc"] {
             assert!(Field::Duration.parse(value).is_err());
         }

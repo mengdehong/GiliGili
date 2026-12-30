@@ -49,7 +49,7 @@ enum IncomingLink {
     }
 
     static func extractSupportedURL(from text: String) -> String? {
-        if let direct = canonicalWebURL(text) { return direct }
+        guard text.utf8.count <= 8192, !hasDisallowedControl(text) else { return nil }
         for part in text.components(separatedBy: .whitespacesAndNewlines) where !part.isEmpty {
             if let found = extractFromToken(part) { return found }
         }
@@ -116,6 +116,50 @@ enum IncomingLink {
         text.unicodeScalars.contains { scalar in
             let v = scalar.value
             return (v < 32 && v != 9 && v != 10 && v != 13) || v == 127
+        }
+    }
+}
+
+struct ShareInbox: Sendable {
+    private let item: URL
+
+    init(directory: URL) {
+        item = directory.appendingPathComponent("incoming-link")
+    }
+
+    #if os(iOS)
+    static func shared() -> ShareInbox? {
+        guard let group = Bundle.main.object(forInfoDictionaryKey: "GiliGiliShareGroup") as? String,
+              let directory = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { return nil }
+        return ShareInbox(directory: directory)
+    }
+    #endif
+
+    func store(_ link: String) throws {
+        guard link.utf8.count <= 4096, IncomingLink.extractSupportedURL(from: link) == link else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        try Data(link.utf8).write(to: item, options: [.atomic, .completeFileProtection])
+        var file = item
+        var flags = URLResourceValues()
+        flags.isExcludedFromBackup = true
+        try? file.setResourceValues(flags)
+    }
+
+    func take(after cutoff: Date = .distantPast, now: Date = Date()) -> URL? {
+        let claim = item.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        let files = FileManager.default
+        do {
+            try files.moveItem(at: item, to: claim)
+            defer { try? files.removeItem(at: claim) }
+            let info = try claim.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            guard let date = info.contentModificationDate, date > cutoff, (0...600).contains(now.timeIntervalSince(date)),
+                  let size = info.fileSize, size <= 4096 else { return nil }
+            let link = try String(contentsOf: claim, encoding: .utf8)
+            guard IncomingLink.extractSupportedURL(from: link) == link else { return nil }
+            return URL(string: link)
+        } catch {
+            return nil
         }
     }
 }

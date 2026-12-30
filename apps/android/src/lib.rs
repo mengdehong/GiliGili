@@ -72,12 +72,19 @@ pub extern "system" fn Java_com_longbridge_nsh_MainActivity_suspendBackgroundDow
 }
 
 fn root() -> nsh_core::element::Root {
+    ui_nsh::set_bootstrap(|req| {
+        Box::pin(mobile_client::open_from_launch(
+            req.params,
+            req.offline,
+            req.offline_replay,
+        ))
+    });
     let mut capabilities = serde_json::json!({
-        "host": ["giligili.environment", "giligili.getEnvironment", "giligili.homeVisible", "giligili.codecs", "giligili.key", "giligili.keyUp", "giligili.shortcut", "giligili.fullscreen", "giligili.rotate", "giligili.canRotate", "giligili.secure", "giligili.exportSettings", "giligili.installUpdate", "giligili.clearAppData", "giligili.saveMedia", "giligili.finish", "giligili.pip", "giligili.pipMode", "giligili.scanQr", "giligili.voiceSearch", "giligili.backgroundDownload", "giligili.backgroundDownloadControl"],
+        "host": ["giligili.environment", "giligili.getEnvironment", "giligili.homeVisible", "giligili.clipboardSuggestion", "giligili.clipboardLinks", "giligili.codecs", "giligili.key", "giligili.keyUp", "giligili.shortcut", "giligili.fullscreen", "giligili.rotate", "giligili.canRotate", "giligili.secure", "giligili.exportSettings", "giligili.installUpdate", "giligili.clearAppData", "giligili.saveMedia", "giligili.webSession", "giligili.finish", "giligili.pip", "giligili.pipMode", "giligili.multiWindow", "giligili.scanQr", "giligili.voiceSearch", "giligili.backgroundDownload", "giligili.backgroundDownloadControl"],
         "picker": true,
         "clipboard": true,
         "notifications": true,
-        "webview": {"hosts": []},
+        "webview": {"hosts": ui_nsh::webview_hosts()},
         "openUrl": {"schemes": ["https"]},
         "network": {"hosts": ["hdslb.com", "*.hdslb.com"]}
     });

@@ -522,7 +522,11 @@ impl DynamicsView {
                     .when(feed || detail, |text| {
                         text.text_size(px(super::body::FONT_SIZE * content_scale))
                     })
-                    .line_height(px(super::body::LINE_HEIGHT * content_scale))
+                    .line_height(px(if !fit_text && plan.has_large_emote() {
+                        44.
+                    } else {
+                        super::body::LINE_HEIGHT
+                    } * content_scale))
                     .when(quote, |text| text.line_clamp(3).text_ellipsis().overflow_hidden())
                     .when(!quote && !fit_text && (long || open_full) && !expanded, |text| {
                         text.line_clamp(5).text_ellipsis().overflow_hidden()
@@ -575,8 +579,8 @@ impl DynamicsView {
                     } else {
                         video
                     };
-                    let (video, later) = video.with_watch_later(None, cx);
-                    (Some(video), Some(later.overlay(self.scale)))
+                    let later = video.later(cx);
+                    (Some(video), Some(later))
                 }
                 video => (video, None),
             };
@@ -655,6 +659,12 @@ impl DynamicsView {
                 ui::page::attachment_cover(url, duration.map(ui::page::AttachmentBadge::Duration))
             });
             let has_cover = cover.is_some();
+            let inline_menu = !vertical_video && matches!(media.kind, MediaKind::Video { .. });
+            let (cover_action, inline_action) = match later {
+                Some(later) if has_cover => (Some(later.overlay(scale)), None),
+                Some(later) => (None, Some(later.inline_button())),
+                None => (None, None),
+            };
             let info = if stacked_video {
                 let metrics = video_stats.and_then(|(views, danmaku)| {
                     if views.is_none() && danmaku.is_none() {
@@ -699,6 +709,22 @@ impl DynamicsView {
                     )
                     .children(metrics)
             } else {
+                let caption = |text: String| div().text_xs().text_color(rgb(palette.muted)).child(text);
+                let footer = match menu.as_ref().filter(|_| inline_menu) {
+                    Some(menu) => {
+                        let label = caption(details.unwrap_or_default());
+                        let label = match inline_action {
+                            Some(action) => div()
+                                .flex()
+                                .items_center()
+                                .child(label.flex_1().min_w_0().truncate())
+                                .child(action),
+                            None => label,
+                        };
+                        Some(menu.metadata_row(label))
+                    }
+                    None => details.map(|text| caption(text).when(side_video, |text| text.truncate())),
+                };
                 div()
                     .flex()
                     .when_else(
@@ -727,13 +753,7 @@ impl DynamicsView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(media.label.clone()),
                             )
-                            .children(details.map(|details| {
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(palette.muted))
-                                    .when(side_video, |text| text.truncate())
-                                    .child(details)
-                            })),
+                            .children(footer),
                     )
                     .when(linked && !matches!(media.kind, MediaKind::Video { .. }), |row| {
                         row.child(
@@ -744,20 +764,18 @@ impl DynamicsView {
                     })
             };
             let attachment = move |width: f32| {
-                let media_card = match cover {
-                    Some(cover) => media_card.child(
+                let media_card = media_card
+                    .children(cover.map(|cover| {
                         cover
                             .when(vertical_video, |cover| cover.w_full())
                             .when((feed_video || fit_video) && !vertical_video, |cover| {
                                 cover.w(px(width))
                             })
-                            .children(later),
-                    ),
-                    None => media_card
-                        .when_some(later, |card, button| card.relative().pr(ui::rem(48.)).child(button)),
-                }
-                .child(info);
+                            .children(cover_action)
+                    }))
+                    .child(info);
                 match menu {
+                    Some(menu) if inline_menu => menu.bind(media_card),
                     Some(menu) => menu.attach_on_hover(
                         media_card.when(!vertical_video, |card| {
                             card.pr(ui::rem(if has_cover { 26. } else { 48. }))
@@ -901,7 +919,7 @@ impl DynamicsView {
             .font_features(ui::tabular_numbers())
             .child(
                 ui::chip("dynamic-like", likes.clone(), liked, self.palette)
-                    .icon(Icon::new(IconName::ThumbsUp).size(ui::rem(15.)))
+                    .map(|button| ui::icons::motion::button(button, IconName::ThumbsUp))
                     .when(!liked, |button| button.pl_0().pr_1p5().text_color(muted))
                     .toggled(liked)
                     .disabled(busy)
@@ -916,7 +934,7 @@ impl DynamicsView {
                     .ghost()
                     .small()
                     .text_color(muted)
-                    .icon(Icon::new(IconName::Repeat2).size(ui::rem(15.)))
+                    .map(|button| ui::icons::motion::button(button, IconName::Repeat2))
                     .disabled(busy)
                     .label(forwards.clone())
                     .tooltip("转发")
@@ -930,7 +948,7 @@ impl DynamicsView {
                     .ghost()
                     .small()
                     .text_color(muted)
-                    .icon(Icon::new(IconName::MessageCircle).size(ui::rem(15.)))
+                    .map(|button| ui::icons::motion::button(button, IconName::MessageCircle))
                     .disabled(!detail && post.comment_subject.is_none())
                     .when(!detail, |button| button.aria_expanded(comments_open))
                     .label(replies.clone())
@@ -1012,8 +1030,8 @@ impl DynamicsView {
                 PopupMenuItem::new("保存为 PNG")
                     .icon(IconName::ImageDown)
                     .disabled(busy)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.export_post(export.as_ref().clone(), window, cx)
+                    .on_click(cx.listener(move |view, event: &gpui_kit::ClickEvent, window, cx| {
+                        view.export_post(export.as_ref().clone(), event.modifiers().shift, window, cx)
                     })),
             );
         if own {

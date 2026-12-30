@@ -4,6 +4,7 @@ pub mod backup;
 pub mod cache;
 pub mod cast;
 mod catalog;
+pub mod cli;
 pub mod comments;
 pub mod danmaku;
 pub mod download;
@@ -38,7 +39,8 @@ pub mod watch_sync;
 
 pub use catalog::{
     Assets, Catalog, Collection, CoverSize, Episode, RequestError, SupporterAccess, VideoCard,
-    VideoDetail, VideoPart, bili_image_host, https_url, image_url, original_image_url,
+    VideoDetail, VideoPart, bili_image_host, https_url, image_url, original_image_url, sized_cover_url,
+    width_cover_url,
 };
 pub use network::{NetworkPrefs, ProxyUrl};
 pub use sessions::Sessions;
@@ -110,6 +112,7 @@ pub struct Application {
     watch_later_toggle: Arc<Mutex<()>>,
     library_pages: Arc<list::FirstPages>,
     comment_panel: Arc<Mutex<Option<comments::CachedPanel>>>,
+    history_connection: Arc<Mutex<Option<Box<dyn history::History>>>>,
 }
 
 impl Application {
@@ -132,6 +135,7 @@ impl Application {
             watch_later_toggle: Arc::default(),
             library_pages: Arc::default(),
             comment_panel: Arc::default(),
+            history_connection: Arc::default(),
         }
     }
 
@@ -158,6 +162,29 @@ impl Application {
 
     pub fn history(&self) -> Result<Box<dyn history::History>, String> {
         self.repositories.history()
+    }
+
+    pub fn with_history<T>(
+        &self,
+        operation: impl FnOnce(&dyn history::History) -> history::HistoryResult<T>,
+    ) -> Result<T, String> {
+        let mut cached = self
+            .history_connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if cached.is_none() {
+            *cached = Some(self.repositories.history()?);
+        }
+        let Some(store) = cached.as_deref() else {
+            return Err("history repository unavailable".to_owned());
+        };
+        match operation(store) {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                *cached = None;
+                Err(error.to_string())
+            }
+        }
     }
 
     pub fn playback_reader(&self) -> Result<Box<dyn history::PlaybackHistory>, String> {

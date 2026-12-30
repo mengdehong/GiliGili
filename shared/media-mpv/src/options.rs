@@ -1,7 +1,7 @@
 use libmpv2::{Error as MpvError, MpvInitializer, mpv_error};
 use media_core::playback::{OutputOptions, RenderPrecision, stream};
 
-pub const BACKWARD_CACHE_MIB: u16 = 8;
+pub const BACKWARD_CACHE_MIB: u16 = 32;
 pub(crate) const GAIN_FILTER_LABEL: &str = "@gili-gain";
 
 pub fn configure(

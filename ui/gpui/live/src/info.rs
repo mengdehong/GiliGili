@@ -224,11 +224,13 @@ impl LiveView {
         let follow = match &anchor.following {
             Load::Ready(Following::Unavailable) => None,
             Load::Loading => Some(chip("查询中", false).disabled(true)),
-            Load::Ready(Following::Guest) => Some(chip("关注", false).on_click(|_, window, cx| {
-                ui_account::open_guest_login(app_core::accounts::Purpose::Main, window, cx);
-            })),
+            Load::Ready(Following::Guest) => {
+                Some(chip(ui_core::space::FOLLOW_LABEL, false).on_click(|_, window, cx| {
+                    ui_account::open_guest_login(app_core::accounts::Purpose::Main, window, cx);
+                }))
+            }
             Load::Ready(Following::Signed { follows, .. }) => Some(
-                chip(if *follows { "已关注" } else { "关注" }, *follows)
+                chip(ui_core::space::follow_label(*follows), *follows)
                     .disabled(anchor.follow_request.is_some())
                     .toggled(*follows)
                     .on_click(cx.listener(|view, event, window, cx| {

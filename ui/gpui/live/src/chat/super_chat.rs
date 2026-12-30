@@ -1,4 +1,6 @@
-use std::{num::NonZeroU64, time::SystemTime};
+use std::num::NonZeroU64;
+
+use ui_core::time::system_now;
 
 use app_core::live_events::SuperChat;
 use gpui_kit::{
@@ -25,7 +27,7 @@ pub(super) struct Selection {
 
 impl LiveView {
     pub(super) fn super_chat_strip(&self, cx: &Context<Self>) -> Option<Div> {
-        let now = SystemTime::now();
+        let now = system_now();
         let mut chats = self.visible_chats(now).rev().collect::<Vec<_>>();
         chats.sort_by_key(|chat| chat.expires_at <= now);
         let first = *chats.first()?;
@@ -165,10 +167,16 @@ impl LiveView {
                     .child(chat.message.clone()),
             )
             .child(
-                ui::page::icon_button("live-super-chat-save", IconName::Download, "保存留言图片")
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.export_chat(save.clone(), window, cx)
-                    })),
+                ui::page::icon_button(
+                    "live-super-chat-save",
+                    IconName::Download,
+                    "保存留言图片 · 按住 Shift 另存为",
+                )
+                .on_click(cx.listener(
+                    move |view, event: &gpui_kit::ClickEvent, window, cx| {
+                        view.export_chat(save.clone(), event.modifiers().shift, window, cx)
+                    },
+                )),
             )
     }
 }

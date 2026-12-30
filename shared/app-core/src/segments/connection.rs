@@ -1,7 +1,6 @@
-use std::{
-    fmt,
-    time::{Duration, Instant},
-};
+use std::{fmt, time::Duration};
+
+use media_core::time::Instant;
 
 use url::Url;
 

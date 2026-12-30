@@ -1123,6 +1123,14 @@ mod tests {
         assert_eq!(round.values["Media to frame ms"], 65.);
         assert_eq!(round.values["Max UI delay ms"], 51.);
         assert_eq!(round.values["Delays >50ms"], 1.);
+        assert_eq!(
+            window_presented_us("other\ngiligili.startup stage=WindowPresented elapsed_us=142500\n"),
+            Some(142_500)
+        );
+        assert_eq!(
+            window_presented_us("giligili.startup attempt=1 stage=MediaReceived elapsed_us=10000\n"),
+            None
+        );
         Ok(())
     }
 
@@ -1259,18 +1267,6 @@ giligili.startup attempt=2 stage=FirstFramePaintPass elapsed_us=35000
         let _ = sleeping.wait();
         assert!(err.is_err());
         Ok(())
-    }
-
-    #[test]
-    fn parses_window_presented_trace_line() {
-        assert_eq!(
-            window_presented_us("other\ngiligili.startup stage=WindowPresented elapsed_us=142500\n"),
-            Some(142_500)
-        );
-        assert_eq!(
-            window_presented_us("giligili.startup attempt=1 stage=MediaReceived elapsed_us=10000\n"),
-            None
-        );
     }
 
     #[test]

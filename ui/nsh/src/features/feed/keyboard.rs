@@ -21,7 +21,7 @@ impl Browser {
                 self.travel(true);
                 return;
             }
-            let Some(action) = mobile_client::preferences::keyboard::resolve_app(key) else {
+            let Some(action) = nsh_client::preferences::keyboard::resolve_app(key) else {
                 return;
             };
             if let Some(sheet) = self.sheet.get_untracked() {

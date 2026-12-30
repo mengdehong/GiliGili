@@ -2,6 +2,7 @@ mod actions;
 mod share;
 pub(in crate::features) use share::share_modal;
 use std::sync::{Arc, Mutex};
+use ui_model::messages::{NoticeEmoteQueue, NoticeEmotes};
 use ui_nsh_widgets::{messages as workspace, rich_text::Run as RichRun};
 
 use super::*;
@@ -15,7 +16,7 @@ use crate::picker::Picker;
 use app_core::messages::{
     MessageTarget, NoticeKind, NoticeSubject, Notification, SessionGroup, UnreadCounts,
 };
-use mobile_client::messages::{
+use nsh_client::messages::{
     self, Action, Command, Cursor as MessageCursor, Page as MessagePage, Row, SessionFilter,
 };
 use nsh_core::notifications::{Notification as SystemNotification, NotificationPermission};
@@ -69,20 +70,24 @@ impl Badges {
                 close_all_notifications();
                 set_badge(0);
             }
-            if lifecycle() == Lifecycle::Active {
-                badges.refresh(shell);
-            }
         });
         effect(move || {
+            shell.identity_epoch.get();
             let active = lifecycle() == Lifecycle::Active;
             let enabled = !shell.tv && shell.preferences.with(|p| p.system_notifications);
             badges.poll.cancel();
             if !shell.tv && !enabled {
                 set_badge(0);
             }
-            if active && enabled {
-                badges.refresh(shell);
+            if active && !shell.tv {
                 badges.poll.start(async move {
+                    if shell.initial_page.get().is_some() {
+                        timer(std::time::Duration::from_secs(2)).await;
+                    }
+                    badges.refresh(shell);
+                    if !enabled {
+                        return;
+                    }
                     loop {
                         timer(NOTIFICATION_POLL_INTERVAL).await;
                         if lifecycle() != Lifecycle::Active
@@ -180,7 +185,9 @@ struct Panel {
     selected: Signal<Option<MessagePage>>,
     selected_index: Memo<Option<usize>>,
     split: Memo<bool>,
-    emotes: Signal<messages::Emotes>,
+    emotes: Signal<NoticeEmotes>,
+    emote_queue: Stored<NoticeEmoteQueue>,
+    emote_request: Task,
     parent: Option<Stored<Panel>>,
     detail_menu: Stored<bool>,
     contacts_open: Signal<bool>,
@@ -258,7 +265,9 @@ pub(super) fn page(
             && peer.is_none()
     });
     let p = Panel {
-        emotes: signal_with(messages::Emotes::new(), SignalEquals::Never),
+        emotes: signal_with(NoticeEmotes::default(), SignalEquals::Never),
+        emote_queue: stored(NoticeEmoteQueue::default()),
+        emote_request: Task::new(),
         split,
         selected,
         selected_index,
@@ -306,38 +315,12 @@ pub(super) fn page(
         focus: signal(Focus::Tabs),
         ..p
     };
-    let emote_request = Task::new();
-    let requested = stored(false);
-    effect(move || {
-        if let Some(owner) = p.owner.get()
-            && matches!(
-                p.page.get(),
-                MessagePage::Notices(NoticeKind::Like | NoticeKind::Mention | NoticeKind::Reply)
-            )
-            && !requested.replace(true)
-        {
-            shell.load(
-                emote_request,
-                Priority::Background,
-                move |app| messages::emotes(app, owner),
-                move |result| {
-                    if let Ok(map) = result {
-                        p.emotes.set(map)
-                    } else {
-                        requested.replace(false);
-                    }
-                },
-            );
-        }
-    });
     let self_chat_closed = stored(false);
     effect(move || {
         let _ = shell.identity_epoch.get();
         untracked(move || {
-            emote_request.cancel();
             p.chat_emote_request.cancel();
-            requested.replace(false);
-            p.emotes.set(messages::Emotes::new());
+            p.emotes.set(NoticeEmotes::default());
             p.chat_emotes.set(None);
             p.emote_open.set(false);
             p.contacts_open.set(false);
@@ -466,6 +449,7 @@ pub(super) fn page(
         .size_full()
         .bg(tokens::BG)
         .test_id("notifications")
+        .when(ctx.get_untracked().is_tablet(), kit::back::page)
         .child(
             view()
                 .flex_1()
@@ -490,14 +474,14 @@ pub(super) fn page(
                     )
                     .test_id("notifications-back"),
                     when(
-                        move || single() || ctx.get().is_phone(),
+                        single,
                         move || {
                             view()
                                 .flex_row()
                                 .items_center()
                                 .gap(px(8.))
                                 .min_w_0()
-                                .child(when(single, peer_avatar))
+                                .child(peer_avatar())
                                 .child(
                                     label(
                                         move || {
@@ -516,6 +500,9 @@ pub(super) fn page(
                         },
                     )
                     .otherwise(move || {
+                        if shell.family == UiFamily::Phone {
+                            return p.phone_tabs();
+                        }
                         ScrollableTabs::new().view(
                             ctx,
                             move || {
@@ -553,58 +540,6 @@ pub(super) fn page(
                         )
                         .test_id("notifications-refresh")
                     }),
-                ))
-                .child(when(
-                    move || ctx.get().is_phone() && !single(),
-                    move || {
-                        let mut bar = view()
-                            .w_full()
-                            .flex_row()
-                            .h(px(40.))
-                            .border_b_1()
-                            .border_color(tokens::BORDER);
-                        for (i, title) in ["私信", "回复", "@我", "点赞", "通知"]
-                            .into_iter()
-                            .enumerate()
-                        {
-                            bar = bar.child(
-                                crate::kit::tabs::fixed_tab(
-                                    shell,
-                                    title,
-                                    move || p.tab.get() == i,
-                                    move || p.focused(Focus::Tabs) && p.tab.get() == i,
-                                    move || p.select(i),
-                                )
-                                .child(when(
-                                    move || {
-                                        let counts = p.badges.counts.get();
-                                        if i == 0 {
-                                            counts.conversations > 0
-                                        } else {
-                                            counts.for_notice(NoticeKind::ALL[i - 1]) > 0
-                                        }
-                                    },
-                                    || {
-                                        view()
-                                            .absolute()
-                                            .right(px(7.))
-                                            .top(px(8.))
-                                            .size(px(5.))
-                                            .rounded(px(3.))
-                                            .bg(tokens::ACCENT)
-                                    },
-                                ))
-                                .bind_test_id(move || {
-                                    if i == 0 {
-                                        "notifications-inbox".to_owned()
-                                    } else {
-                                        format!("notifications-tab-{}", i - 1)
-                                    }
-                                }),
-                            );
-                        }
-                        bar
-                    },
                 ))
                 .child(
                     p.rail.body(
@@ -744,7 +679,34 @@ pub(super) fn page(
                                                         )
                                                     },
                                                 ))
-                                                .child(p.content())
+                                                .child(
+                                                    crate::kit::tabs::swipe_tabs(
+                                                        shell,
+                                                        move |swipe| {
+                                                            if single()
+                                                                || p.menu.get_untracked()
+                                                                || p.account.get_untracked()
+                                                                || p.contacts_open.get_untracked()
+                                                                || p.report_target
+                                                                    .with_untracked(Option::is_some)
+                                                                || b.gallery.visible()
+                                                            {
+                                                                return;
+                                                            }
+                                                            let count = NoticeKind::ALL.len()
+                                                                + usize::from(inbox);
+                                                            if let Some(next) = swipe
+                                                                .adjacent(p.tab.get_untracked(), count)
+                                                            {
+                                                                p.select(next);
+                                                            }
+                                                        },
+                                                    )
+                                                    .flex_1()
+                                                    .min_h_0()
+                                                    .test_id("notifications-content")
+                                                    .child(p.content()),
+                                                )
                                         },
                                     ))
                                     .child(when(split, || view().w(px(1.)).bg(tokens::BORDER)))
@@ -852,6 +814,36 @@ pub(super) fn page(
 }
 
 impl Panel {
+    fn phone_tabs(self) -> View {
+        use crate::kit::tabs::{TopTabItem, TopTabs};
+
+        let counts = self.badges.counts;
+        let inbox = TopTabItem::new("私信")
+            .with_test_id("notifications-inbox")
+            .with_unread(computed(move || counts.get().conversations > 0));
+        let notices = NoticeKind::ALL.into_iter().enumerate().map(|(i, kind)| {
+            let title = match kind {
+                NoticeKind::Reply => "回复",
+                NoticeKind::Mention => "@我",
+                NoticeKind::Like => "点赞",
+                NoticeKind::System => "通知",
+            };
+            TopTabItem::new(title)
+                .with_test_id(format!("notifications-tab-{i}"))
+                .with_unread(computed(move || counts.get().for_notice(kind) > 0))
+        });
+        TopTabs::new().view(
+            self.shell.ui_ctx,
+            std::iter::once(inbox).chain(notices).collect(),
+            move || self.tab.get(),
+            move |i| self.focused(Focus::Tabs) && self.tab.get() == i,
+            move |i| {
+                self.shell.note_touch_input();
+                self.select(i);
+            },
+        )
+    }
+
     fn with_selected_row<T>(self, read: impl FnOnce(&Row) -> T) -> Option<T> {
         let index = self.selected_index.get()?;
         self.parent
@@ -993,11 +985,10 @@ impl Panel {
                     return;
                 }
                 MessageTarget::Web(url) => {
-                    spawn_in(self.request.owner, async move {
-                        if !open_url(url.to_string()).await {
-                            b.notify("无法打开链接");
-                        }
-                    });
+                    b.shell.open_web(
+                        crate::features::web::WebRequest::link(url.to_string())
+                            .on_error(move |msg| b.notify(msg.to_owned())),
+                    );
                     return;
                 }
                 MessageTarget::Conversation(id) => MessagePage::Chat(id, id.uid().to_string()),
@@ -1033,11 +1024,37 @@ impl Panel {
         self.request_page(append, false);
     }
 
+    fn load_notice_emotes(self, owner: NonZeroU64) {
+        let Some(source) = self
+            .emote_queue
+            .with(|queue| self.emotes.with_untracked(|map| queue.start(map)))
+        else {
+            return;
+        };
+        self.shell.load(
+            self.emote_request,
+            Priority::Background,
+            move |app| messages::emotes(app, owner, source),
+            move |result| {
+                self.emote_queue.with(NoticeEmoteQueue::finish);
+                match result {
+                    Ok(images) => self.emotes.update(|map| map.insert(source, images)),
+                    Err(error) => log::debug!("notification emotes: {}", error.diagnostic()),
+                }
+                self.load_notice_emotes(owner);
+            },
+        );
+    }
+
     fn request_page(self, append: bool, keep: bool) {
         let page = self.page.get_untracked();
         let chronological = page.chronological();
         let owner = self.owner.get_untracked();
         if !append {
+            if self.parent.is_none() {
+                self.emote_request.cancel();
+                self.emote_queue.replace(NoticeEmoteQueue::default());
+            }
             self.revision.update(|n| *n += 1);
             if !keep {
                 self.rows.set(Vec::new());
@@ -1054,6 +1071,16 @@ impl Panel {
             move |result| match result {
                 Ok(page) => {
                     self.owner.set(Some(page.owner));
+                    if matches!(self.page.get_untracked(), MessagePage::Notices(_)) {
+                        self.emote_queue.with(|queue| {
+                            for row in &page.rows {
+                                if let Row::Notice(notice) = row {
+                                    queue.push(notice);
+                                }
+                            }
+                        });
+                        self.load_notice_emotes(page.owner);
+                    }
                     let start = self.rows.with_untracked(Vec::len);
                     let added = page.rows.len();
                     self.next.replace(page.next);
@@ -1107,7 +1134,7 @@ impl Panel {
 
     fn action(self) {
         match self.state.get_untracked() {
-            State::Guest if self.shell.secure_storage => self.account.set(true),
+            State::Guest if self.shell.caps.secure_storage => self.account.set(true),
             State::Failed(_) => self.load(self.next.get().is_some()),
             State::Ready if self.next.get().is_some() => self.load(true),
             _ => {}
@@ -1116,7 +1143,7 @@ impl Panel {
 
     fn has_action(self) -> bool {
         match self.state.get() {
-            State::Guest => self.shell.secure_storage,
+            State::Guest => self.shell.caps.secure_storage,
             State::Failed(_) => true,
             State::Ready => self.next.get().is_some(),
             State::Loading => false,
@@ -1204,7 +1231,7 @@ impl Panel {
             move || {
                 dynamic(move || match self.state.get() {
                     State::Loading => Notice::Loading.panel(ctx, "正在加载消息", None),
-                    State::Guest if self.shell.secure_storage => Notice::SignIn
+                    State::Guest if self.shell.caps.secure_storage => Notice::SignIn
                         .panel(
                             ctx,
                             "登录以查看消息",
@@ -1282,7 +1309,7 @@ impl Panel {
                 .when(can_pull, |v| {
                     v.refreshing(refreshing)
                         .pull_value(&pull)
-                        .refresh_indicator(Some(px(ui_nsh_widgets::status::PULL_REFRESH_HEIGHT)))
+                        .refresh_indicator(Some(px(ui_nsh_widgets::status::pull_refresh_height())))
                         .on_refresh(move || self.refresh())
                 })
                 .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input());
@@ -1364,7 +1391,10 @@ impl Panel {
                         !matches!(previous, Some(Row::Item(item)) if item.timestamp == timestamp)
                     });
                 let picture = match &action {
-                    Some(Action::Image(p)) => Some(p.url.clone()),
+                    Some(Action::Image(p)) => Some(
+                        nsh_client::rich::width_thumbnail(&p.url, 576)
+                            .unwrap_or_else(|| p.url.clone()),
+                    ),
                     _ => None,
                 };
                 let body = if system {
@@ -1399,12 +1429,15 @@ impl Panel {
                     cover,
                     body,
                     image: picture,
-                    hint: if !system
-                        && matches!(action, Some(Action::Target(MessageTarget::Web(_))))
-                    {
-                        "在浏览器打开 ↗".into()
-                    } else {
-                        String::new()
+                    hint: match &action {
+                        Some(Action::Target(MessageTarget::Web(url))) if !system => {
+                            if nsh_client::web::is_allowed_url(url.as_str()) {
+                                "查看详情 ↗".into()
+                            } else {
+                                "在浏览器打开 ↗".into()
+                            }
+                        }
+                        _ => String::new(),
                     },
                 }
                 .render(
@@ -1448,11 +1481,8 @@ impl Panel {
     }
 }
 
-fn inline_runs(
-    content: String,
-    runs: Vec<mobile_client::rich::Run>,
-) -> Vec<RichRun<MessageTarget>> {
-    use mobile_client::rich::Run;
+fn inline_runs(content: String, runs: Vec<nsh_client::rich::Run>) -> Vec<RichRun<MessageTarget>> {
+    use nsh_client::rich::Run;
     if runs.is_empty() {
         return vec![RichRun::Plain(content)];
     }
@@ -1475,7 +1505,7 @@ fn inline_runs(
 fn notification_card(
     ctx: Memo<UiContext>,
     mut n: Notification,
-    emotes: Signal<messages::Emotes>,
+    emotes: Signal<NoticeEmotes>,
     focused: impl Fn() -> bool + Copy + 'static,
     open: impl Fn(MessageTarget) + Copy + 'static,
 ) -> View {
@@ -1515,7 +1545,7 @@ fn notification_card(
         .into();
     }
     let prose = |s: String| {
-        let runs = emotes.with(|map| messages::inline_runs(&s, map));
+        let runs = emotes.with(|map| messages::inline_runs(&s, map.images()));
         inline_runs(s, runs)
     };
     let quoted = if liked && n.quoted_reply.is_none() {

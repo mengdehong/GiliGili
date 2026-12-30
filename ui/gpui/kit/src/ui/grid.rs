@@ -23,11 +23,105 @@ const CARD_GAP: f32 = ui_core::design::GUTTER;
 const POSTER_WIDTH: u16 = 170;
 const ROW_GAP: f32 = ui_core::design::ROW_GAP;
 
+#[derive(Clone, Copy)]
+struct TitleWidth {
+    measured_size: f32,
+    wrap_width: f32,
+}
+
+impl TitleWidth {
+    const UNMEASURED: Self = Self { measured_size: 0., wrap_width: 0. };
+
+    fn is_measured(self) -> bool {
+        self.measured_size > 0.
+    }
+
+    fn wraps(self, width: f32, size: Pixels) -> Option<bool> {
+        if !self.is_measured() {
+            return None;
+        }
+        if self.wrap_width.is_infinite() {
+            return Some(self.wrap_width.is_sign_positive());
+        }
+        let target = f32::from(size);
+        if self.measured_size == target {
+            return Some(self.wrap_width > width);
+        }
+        let margin = scaled_wrap_margin(self.wrap_width, self.measured_size, target)?;
+        let estimated = self.wrap_width * (target / self.measured_size);
+        if estimated + margin <= width {
+            Some(false)
+        } else if estimated - margin > width {
+            Some(true)
+        } else {
+            None
+        }
+    }
+}
+
+fn scaled_wrap_margin(wrap_width: f32, measured_size: f32, target_size: f32) -> Option<f32> {
+    if !wrap_width.is_finite() || measured_size <= 0. || target_size <= 0. {
+        return None;
+    }
+    let scale = target_size / measured_size;
+    if !(0.5..=2.0).contains(&scale) {
+        return None;
+    }
+    let optical_switch = (measured_size < 20.) != (target_size < 20.);
+    let relative = if optical_switch {
+        0.15
+    } else {
+        (0.03 + 0.25 * (scale - 1.).abs()).min(0.15)
+    };
+    Some(wrap_width * scale * relative + 2.)
+}
+
+fn measure_wrap_width(title: &str, size: Pixels, style: &TextStyle, window: &Window) -> f32 {
+    if title.is_empty() {
+        return f32::NEG_INFINITY;
+    }
+    if title.contains('\n') {
+        return f32::INFINITY;
+    }
+    let layout = window
+        .text_system()
+        .layout_line(title, size, &[style.to_run(title.len())], None);
+    let mut glyphs = layout
+        .runs
+        .iter()
+        .enumerate()
+        .flat_map(|(run_ix, run)| {
+            run.glyphs
+                .iter()
+                .enumerate()
+                .map(move |(glyph_ix, glyph)| (run_ix, glyph_ix, glyph.index, glyph.position.x))
+        })
+        .peekable();
+    let mut previous_index = None;
+    let mut threshold = f32::NEG_INFINITY;
+    while let Some((run_ix, glyph_ix, index, _)) = glyphs.next() {
+        if previous_index == Some(index) {
+            continue;
+        }
+        previous_index = Some(index);
+        while glyphs.peek().is_some_and(|&(_, _, next_index, _)| next_index == index) {
+            glyphs.next();
+        }
+        if run_ix > 0 || glyph_ix > 0 {
+            let next_x = f32::from(glyphs.peek().map_or(layout.width, |&(_, _, _, x)| x));
+            if next_x > threshold {
+                threshold = next_x;
+            }
+        }
+    }
+    threshold
+}
+
 pub struct TitleLayout {
     style: TextStyle,
     width: f32,
     size: Pixels,
-    wraps: Vec<Option<bool>>,
+    widths: Vec<TitleWidth>,
 }
 
 impl TitleLayout {
@@ -38,32 +132,30 @@ impl TitleLayout {
         size: Pixels,
         style: TextStyle,
     ) -> &mut Self {
-        if cache.as_ref().is_some_and(|layout| {
-            layout.width != width || layout.size != size || layout.style.font() != style.font()
-        }) {
+        if cache.as_ref().is_some_and(|layout| layout.style.font() != style.font()) {
             *cache = None;
         }
-        let layout = cache.get_or_insert_with(|| Self { style, width, size, wraps: Vec::new() });
-        layout.wraps.resize(count, None);
+        let layout = cache.get_or_insert_with(|| Self { style, width, size, widths: Vec::new() });
+        layout.width = width;
+        layout.size = size;
+        layout.widths.resize(count, TitleWidth::UNMEASURED);
         layout
     }
 
     pub fn wraps(&mut self, index: usize, title: &str, window: &Window) -> bool {
-        *self.wraps[index].get_or_insert_with(|| {
-            window
-                .text_system()
-                .shape_text(
-                    title.into(),
-                    self.size,
-                    &[self.style.to_run(title.len())],
-                    Some(px(self.width)),
-                    Some(2),
-                )
-                .is_ok_and(|lines| {
-                    lines.len() > 1
-                        || lines.first().is_some_and(|line| !line.wrap_boundaries().is_empty())
-                })
-        })
+        if let Some(wraps) = self.known_wraps(index) {
+            return wraps;
+        }
+        let measured = TitleWidth {
+            measured_size: f32::from(self.size),
+            wrap_width: measure_wrap_width(title, self.size, &self.style, window),
+        };
+        self.widths[index] = measured;
+        measured.wrap_width > self.width
+    }
+
+    fn known_wraps(&self, index: usize) -> Option<bool> {
+        self.widths[index].wraps(self.width, self.size)
     }
 }
 
@@ -713,6 +805,184 @@ mod tests {
         assert_eq!(columns.layout(GridKind::Home, 320., 600., false, &settings).1.columns, 1);
         assert_eq!(columns.layout(GridKind::Home, 1464., 600., false, &settings).1.columns, 4);
     }
+
+    #[test]
+    fn title_layout_reuses_widths_on_resize_and_matches_shape_text() {
+        use gpui::{
+            DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, LineLayout, NoopTextSystem,
+            PlatformTextSystem, RenderGlyphParams, Result as GpuiResult, Size as GpuiSize,
+            TextRenderingMode,
+        };
+        use gpui_kit::{Context, FontWeight, TestAppContext, TestDispatcher};
+        use std::{
+            borrow::Cow,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+        };
+
+        struct CountingTextSystem {
+            inner: NoopTextSystem,
+            layout_calls: Arc<AtomicUsize>,
+        }
+
+        impl PlatformTextSystem for CountingTextSystem {
+            fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> GpuiResult<()> {
+                self.inner.add_fonts(fonts)
+            }
+            fn all_font_names(&self) -> Vec<String> {
+                self.inner.all_font_names()
+            }
+            fn font_id(&self, descriptor: &Font) -> GpuiResult<FontId> {
+                Ok(FontId(if descriptor.weight == FontWeight::BOLD {
+                    2
+                } else {
+                    1
+                }))
+            }
+            fn font_metrics(&self, font_id: FontId) -> FontMetrics {
+                self.inner.font_metrics(font_id)
+            }
+            fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> GpuiResult<Bounds<f32>> {
+                self.inner.typographic_bounds(font_id, glyph_id)
+            }
+            fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> GpuiResult<GpuiSize<f32>> {
+                self.inner.advance(font_id, glyph_id)
+            }
+            fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
+                self.inner.glyph_for_char(font_id, ch)
+            }
+            fn glyph_raster_bounds(
+                &self,
+                params: &RenderGlyphParams,
+            ) -> GpuiResult<Bounds<DevicePixels>> {
+                self.inner.glyph_raster_bounds(params)
+            }
+            fn rasterize_glyph(
+                &self,
+                params: &RenderGlyphParams,
+                raster_bounds: Bounds<DevicePixels>,
+            ) -> GpuiResult<(GpuiSize<DevicePixels>, Vec<u8>)> {
+                self.inner.rasterize_glyph(params, raster_bounds)
+            }
+            fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+                self.layout_calls.fetch_add(1, Ordering::Relaxed);
+                self.inner.layout_line(text, font_size, runs)
+            }
+            fn recommended_rendering_mode(
+                &self,
+                font_id: FontId,
+                font_size: Pixels,
+            ) -> TextRenderingMode {
+                self.inner.recommended_rendering_mode(font_id, font_size)
+            }
+        }
+
+        struct Probe;
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+
+        let layout_calls = Arc::new(AtomicUsize::new(0));
+        let mut app = TestAppContext::build_with_text_system(
+            TestDispatcher::new(0),
+            None,
+            Arc::new(CountingTextSystem {
+                inner: NoopTextSystem::new(),
+                layout_calls: layout_calls.clone(),
+            }),
+        );
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|_, _| Probe);
+        let samples = [
+            "",
+            "短",
+            "短片",
+            "trailing ",
+            "line1\nline2",
+            "\n",
+            "🎉",
+            "紫罗兰永恒花园外传 永远与自动手记人偶",
+            "Rust + GPUI Layout Cache Equivalence Check 1234567890",
+        ];
+
+        cx.update(|window, _| {
+            let style = window.text_style();
+            let shape_wraps = |title: &str, width: f32, font_size: Pixels, st: &TextStyle| {
+                window
+                    .text_system()
+                    .shape_text(
+                        title.to_owned().into(),
+                        font_size,
+                        &[st.to_run(title.len())],
+                        Some(px(width)),
+                        Some(2),
+                    )
+                    .is_ok_and(|lines| {
+                        lines.len() > 1
+                            || lines.first().is_some_and(|line| !line.wrap_boundaries().is_empty())
+                    })
+            };
+
+            let mut cache = None;
+            let layout = TitleLayout::prepare(&mut cache, samples.len(), 120., px(14.), style.clone());
+            let initial: Vec<_> = samples
+                .iter()
+                .enumerate()
+                .map(|(i, title)| layout.wraps(i, title, window))
+                .collect();
+            for (title, got) in samples.iter().zip(initial) {
+                assert_eq!(got, shape_wraps(title, 120., px(14.), &style), "init {title:?}");
+            }
+
+            layout_calls.store(0, Ordering::Relaxed);
+            for width in [5., 10., 40., 121., 180., 300., 600.] {
+                let layout =
+                    TitleLayout::prepare(&mut cache, samples.len(), width, px(14.), style.clone());
+                let cached_results: Vec<_> = samples
+                    .iter()
+                    .enumerate()
+                    .map(|(i, title)| layout.wraps(i, title, window))
+                    .collect();
+                assert_eq!(layout_calls.load(Ordering::Relaxed), 0, "resize to {width} shaped text");
+                for (title, got) in samples.iter().zip(cached_results) {
+                    assert_eq!(
+                        got,
+                        shape_wraps(title, width, px(14.), &style),
+                        "width {width} {title:?}"
+                    );
+                }
+                layout_calls.store(0, Ordering::Relaxed);
+            }
+
+            let mut bold = style.clone();
+            bold.font_weight = FontWeight::BOLD;
+            let layout = TitleLayout::prepare(&mut cache, samples.len(), 120., px(14.), bold.clone());
+            let _ = layout.wraps(2, samples[2], window);
+            assert!(layout_calls.load(Ordering::Relaxed) > 0);
+
+            for font_size in [px(14.5), px(20.5), px(28.)] {
+                let layout =
+                    TitleLayout::prepare(&mut cache, samples.len(), 160., font_size, style.clone());
+                for (i, title) in samples.iter().enumerate() {
+                    let got = layout.wraps(i, title, window);
+                    assert_eq!(
+                        got,
+                        shape_wraps(title, 160., font_size, &style),
+                        "size {font_size:?} {title:?}"
+                    );
+                }
+            }
+
+            TitleLayout::prepare(&mut cache, 2, 160., px(14.), style.clone());
+            let layout = TitleLayout::prepare(&mut cache, 4, 160., px(14.), style.clone());
+            assert!(layout.known_wraps(2).is_none());
+            assert!(layout.known_wraps(3).is_none());
+        });
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -874,7 +1144,7 @@ impl VideoRows {
             && let Some(titles) = &cached.titles
             && titles.size == size
             && titles.style.font() == style.font()
-            && titles.wraps.len() == count
+            && titles.widths.len() == count
             && let Some(rows) = &cached.rows
         {
             return grid.items_in_rows(count, rows.clone(), cx, item).into_any_element();
@@ -885,8 +1155,11 @@ impl VideoRows {
         let rows = (0..count)
             .step_by(columns)
             .map(|start| {
-                let wraps = (start..(start + columns).min(count))
-                    .any(|i| measure.wraps[i].unwrap_or_else(|| measure.wraps(i, &title(i), window)));
+                let wraps = (start..(start + columns).min(count)).any(|i| {
+                    measure
+                        .known_wraps(i)
+                        .unwrap_or_else(|| measure.wraps(i, &title(i), window))
+                });
                 let lines = if wraps { 2. } else { 1. };
                 let height = px((base + lines * super::page::GRID_TITLE_LINE * scale).ceil());
                 let row = GridRow { offset, height };

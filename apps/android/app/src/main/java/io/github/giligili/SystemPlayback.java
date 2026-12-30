@@ -1,7 +1,10 @@
 package io.github.giligili;
 
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -9,13 +12,17 @@ import android.os.Handler;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import androidx.media3.common.Player;
+import com.longbridge.nsh.MainActivity;
 import java.util.Objects;
 import java.util.function.BiConsumer;
 
 @androidx.media3.common.util.UnstableApi
 final class SystemPlayback {
     private final MediaSession session;
+    final PendingIntent open;
     private String title;
+    private String artist;
+    private Bitmap artwork;
     private long duration = -1;
     private int state = -1;
     private long position;
@@ -25,6 +32,11 @@ final class SystemPlayback {
 
     SystemPlayback(Context context, Handler handler, BiConsumer<String, Object> command) {
         session = new MediaSession(context, "GiliGili NSH playback");
+        open = PendingIntent.getActivity(context, 0,
+                new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN)
+                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        session.setSessionActivity(open);
         session.setCallback(new MediaSession.Callback() {
             @Override public void onPlay() { command.accept("play", null); }
             @Override public void onPause() { command.accept("pause", null); }
@@ -67,13 +79,34 @@ final class SystemPlayback {
         return intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
     }
 
-    void update(Player player, String nextTitle, long nextDuration, boolean live,
+    static Bitmap decodeArtwork(String jpeg) {
+        if (jpeg.length() > 131072) return null;
+        try {
+            byte[] bytes = android.util.Base64.decode(jpeg, android.util.Base64.NO_WRAP);
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+            if (options.outWidth != 320 || options.outHeight != 320) return null;
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    void update(Player player, String nextTitle, String nextArtist, Bitmap nextArtwork, long nextDuration, boolean live,
                 boolean canGoBack, boolean canAdvance, boolean force) {
-        if (!Objects.equals(title, nextTitle) || duration != nextDuration) {
+        if (!Objects.equals(title, nextTitle) || duration != nextDuration
+                || !Objects.equals(artist, nextArtist) || artwork != nextArtwork) {
             title = nextTitle;
+            artist = nextArtist;
+            artwork = nextArtwork;
             duration = nextDuration;
-            session.setMetadata(new MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, title)
-                    .putLong(MediaMetadata.METADATA_KEY_DURATION, duration).build());
+            MediaMetadata.Builder metadata = new MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                    .putLong(MediaMetadata.METADATA_KEY_DURATION, duration);
+            if (!artist.isBlank()) metadata.putString(MediaMetadata.METADATA_KEY_ARTIST, artist);
+            if (artwork != null) metadata.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artwork);
+            session.setMetadata(metadata.build());
         }
         int nextState = switch (player.getPlaybackState()) {
             case Player.STATE_ENDED -> PlaybackState.STATE_STOPPED;
@@ -104,8 +137,9 @@ final class SystemPlayback {
     }
 
     MediaSession.Token token() { return session.getSessionToken(); }
-    void setActivity(android.app.PendingIntent open) { session.setSessionActivity(open); }
     String title() { return title == null || title.isBlank() ? "GiliGili" : title; }
+    String artist() { return artist == null || artist.isBlank() ? "GiliGili · 本集后台播放" : artist; }
+    Bitmap artwork() { return artwork; }
 
     void pauseLive() {
         state = PlaybackState.STATE_PAUSED;

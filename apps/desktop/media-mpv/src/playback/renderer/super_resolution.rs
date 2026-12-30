@@ -18,7 +18,7 @@ use media_core::playback::EnhancementTier;
 use media_mpv::shaders::{ART, ART_FRAGMENT, CAS, CFL, DEBAND, FSRCNNX, stages};
 #[cfg(any(target_os = "macos", test))]
 pub(super) use media_mpv::shaders::{MEDIUM, RESTORE_M, RESTORE_S, SMALL};
-use media_mpv::shaders::{apply_glsl_shaders, shader_cpath, stage_pipeline};
+use media_mpv::shaders::{apply_glsl_shaders, is_shader_error, shader_cpath, stage_pipeline};
 use tempfile::TempDir;
 
 #[cfg(target_os = "macos")]
@@ -71,30 +71,7 @@ impl Shaders {
 }
 
 fn shader_error(prefix: &str, text: &str) -> bool {
-    let message = text.to_ascii_lowercase();
-    if message.contains(".glsl") && (message.contains("failed") || message.contains("cannot open")) {
-        return true;
-    }
-    (prefix.starts_with("libmpv") || prefix.starts_with("vo/") || prefix.starts_with("gpu"))
-        && [
-            "shader",
-            "glsl",
-            "compilation",
-            "linking",
-            "unrecognized command",
-            "unrecognized param",
-            "hook tried to overwrite",
-            "error while parsing",
-            "rpn expression",
-            "dumb mode",
-            "failed to create render pass",
-            "unknown hook",
-            "no hooks",
-            "failed to compile",
-            "too many passes",
-        ]
-        .iter()
-        .any(|s| message.contains(s))
+    is_shader_error(prefix, text)
 }
 
 #[cfg(not(target_os = "macos"))]

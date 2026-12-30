@@ -1,4 +1,9 @@
-use std::{borrow::Cow, marker::PhantomData, num::NonZeroU64, time::Duration};
+use std::{
+    borrow::Cow,
+    marker::PhantomData,
+    num::{NonZeroU32, NonZeroU64},
+    time::Duration,
+};
 
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -70,6 +75,7 @@ impl<T> SnapshotLookup<T> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotLoad {
     Open,
+    Revalidate,
     Refresh,
 }
 
@@ -77,6 +83,7 @@ impl SnapshotLoad {
     pub fn plan<T>(self, lookup: impl FnOnce() -> SnapshotLookup<T>) -> (Option<T>, bool) {
         match self {
             Self::Refresh => (None, true),
+            Self::Revalidate => (lookup().into_value(), true),
             Self::Open => match lookup() {
                 SnapshotLookup::Fresh(value) => (Some(value), false),
                 SnapshotLookup::Stale(value) => (Some(value), true),
@@ -172,6 +179,7 @@ enum SnapshotKey {
     Fixed(&'static str),
     Weekly(u32),
     Folder(NonZeroU64),
+    LiveArea(NonZeroU32, Option<NonZeroU32>),
 }
 
 impl SnapshotKey {
@@ -179,6 +187,9 @@ impl SnapshotKey {
         match self {
             Self::Fixed(key) => Cow::Borrowed(key),
             Self::Folder(id) => Cow::Owned(format!("favorite-folder-{id}")),
+            Self::LiveArea(parent, child) => {
+                Cow::Owned(format!("live-area-{parent}-{}", child.map_or(0, NonZeroU32::get)))
+            }
             Self::Weekly(number) => Cow::Owned(format!("weekly-{number}")),
         }
     }
@@ -283,6 +294,26 @@ pub const fn featured(kind: BrowseKind) -> Snapshot<CardPage> {
     )
 }
 
+const LIVE_ROOMS: SnapshotPolicy = SnapshotPolicy::new(Duration::from_secs(60), Duration::from_secs(60));
+
+pub fn live_area(
+    uid: Option<NonZeroU64>,
+    parent: NonZeroU32,
+    child: Option<NonZeroU32>,
+) -> Snapshot<crate::live_browse::LiveRoomPage> {
+    Snapshot {
+        scope: reader_scope(uid),
+        key: SnapshotKey::LiveArea(parent, child),
+        schema_version: 1,
+        policy: LIVE_ROOMS,
+        value: PhantomData,
+    }
+}
+
+pub const fn live_following(uid: NonZeroU64) -> Snapshot<crate::live_browse::LiveRoomPage> {
+    Snapshot::new(SnapshotScope::Account(uid), "live-following", 1, LIVE_ROOMS)
+}
+
 pub const LIVE_AREAS: Snapshot<Vec<LiveArea>> =
     Snapshot::public("live-areas", 1, SnapshotPolicy::new(Duration::from_hours(6), WEEK));
 
@@ -360,6 +391,18 @@ pub const fn index_page(category: IndexCategory) -> Snapshot<IndexPageSnapshot> 
     )
 }
 
+pub const fn recent_follows(kind: BrowseKind, uid: NonZeroU64) -> Snapshot<FollowLibrary> {
+    Snapshot::new(
+        SnapshotScope::Account(uid),
+        match kind {
+            BrowseKind::Anime => "anime-recent",
+            BrowseKind::Film => "film-recent",
+        },
+        1,
+        FOLLOW_POLICY,
+    )
+}
+
 pub const fn follows(kind: BrowseKind, uid: NonZeroU64) -> Snapshot<FollowLibrary> {
     Snapshot::new(
         SnapshotScope::Account(uid),
@@ -417,6 +460,16 @@ pub const fn followed_authors(uid: NonZeroU64) -> Snapshot<DynamicsPage<Followed
 
 pub fn session<T>(uid: Option<NonZeroU64>) -> Snapshot<T> {
     Snapshot::new(reader_scope(uid), "last-session", 1, SnapshotPolicy::new(WEEK, WEEK))
+}
+
+pub fn update_playback<T>(uid: Option<NonZeroU64>) -> Snapshot<T> {
+    let lifetime = Duration::from_mins(10);
+    Snapshot::new(
+        reader_scope(uid),
+        "update-playback",
+        1,
+        SnapshotPolicy::new(lifetime, lifetime),
+    )
 }
 
 pub const fn favorite_page(uid: NonZeroU64, id: NonZeroU64) -> Snapshot<crate::favorites::FavoritePage> {
@@ -481,6 +534,22 @@ pub const fn watch_later(uid: NonZeroU64) -> Snapshot<crate::list::ListPage> {
     Snapshot::new(SnapshotScope::Account(uid), "watch-later", 1, LIBRARY)
 }
 
+pub const fn watch_later_index(uid: NonZeroU64) -> Snapshot<Vec<NonZeroU64>> {
+    let lifetime = Duration::from_mins(2);
+    Snapshot::new(
+        SnapshotScope::Account(uid),
+        "watch-later-index",
+        1,
+        SnapshotPolicy::new(lifetime, lifetime),
+    )
+}
+
+pub const fn update_check()
+-> Snapshot<(String, crate::updates::UpdatePlatform, crate::updates::UpdateChannel)> {
+    let lifetime = Duration::from_mins(15);
+    Snapshot::public("last-update-check", 1, SnapshotPolicy::new(lifetime, lifetime))
+}
+
 const MINE: SnapshotPolicy = SnapshotPolicy::new(Duration::from_mins(5), DAY);
 
 pub const fn mine_profile(uid: NonZeroU64) -> Snapshot<crate::space::content::Profile> {
@@ -489,6 +558,10 @@ pub const fn mine_profile(uid: NonZeroU64) -> Snapshot<crate::space::content::Pr
 
 pub const fn mine_dynamic_count(uid: NonZeroU64) -> Snapshot<u64> {
     Snapshot::new(SnapshotScope::Account(uid), "mine-dynamic-count", 1, MINE)
+}
+
+pub const fn mine_following(uid: NonZeroU64) -> Snapshot<crate::space::relations::RelationPage> {
+    Snapshot::new(SnapshotScope::Account(uid), "mine-following", 1, MINE)
 }
 
 pub const fn account_profile(uid: NonZeroU64) -> Snapshot<ProfileSummary> {
@@ -505,6 +578,16 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn revalidation_shows_even_fresh_snapshots_while_fetching() {
+        let fresh = || SnapshotLookup::Fresh(1);
+        assert_eq!(SnapshotLoad::Open.plan(fresh), (Some(1), false));
+        assert_eq!(SnapshotLoad::Revalidate.plan(fresh), (Some(1), true));
+        assert_eq!(SnapshotLoad::Revalidate.plan(|| SnapshotLookup::Stale(1)), (Some(1), true));
+        assert_eq!(SnapshotLoad::Revalidate.plan(|| SnapshotLookup::Miss::<u8>), (None, true));
+        assert_eq!(SnapshotLoad::Refresh.plan(fresh), (None, true));
+    }
 
     fn assert_policy<T>(snapshot: Snapshot<T>, scope: SnapshotScope, mins: u64, max: Duration) {
         let fresh = Duration::from_mins(mins);
@@ -555,6 +638,7 @@ mod tests {
             assert_policy(account_profile(uid), scope, 30, WEEK);
             assert_policy(mine_profile(uid), scope, 5, DAY);
             assert_policy(mine_dynamic_count(uid), scope, 5, DAY);
+            assert_policy(mine_following(uid), scope, 5, DAY);
         }
     }
 }

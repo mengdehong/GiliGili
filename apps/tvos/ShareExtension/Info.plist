@@ -17,7 +17,7 @@
     <key>NSExtension</key>
     <dict>
         <key>NSExtensionPointIdentifier</key><string>com.apple.share-services</string>
-        <key>NSExtensionPrincipalClass</key><string>ShareExtension.GiliGiliShareViewController</string>
+        <key>NSExtensionPrincipalClass</key><string>GiliGiliShareViewController</string>
         <key>NSExtensionAttributes</key>
         <dict>
             <key>NSExtensionActivationRule</key>

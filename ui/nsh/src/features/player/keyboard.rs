@@ -14,7 +14,7 @@ impl Player {
         if !self.shell.supports_shortcuts() {
             return;
         }
-        let action = mobile_client::preferences::keyboard::resolve(key);
+        let action = nsh_client::preferences::keyboard::resolve(key);
         if self.surface.get_untracked() == PlayerSurface::Statistics
             && action == Some(Shortcut::Stats)
         {
@@ -66,14 +66,14 @@ impl Player {
         match action {
             Shortcut::Fullscreen => self.toggle_fullscreen(),
             Shortcut::Lock if self.is_fullscreen_untracked() && video => self.activate(Tool::Lock),
-            Shortcut::Pip if self.shell.pip && video => self.activate(Tool::Picture),
+            Shortcut::Pip if self.shell.caps.pip && video => self.activate(Tool::Picture),
             Shortcut::Mute => self.activate(Tool::Sound),
             Shortcut::Stats => self.activate(Tool::Statistics),
             Shortcut::Rotate if video => self.rotate_picture(false),
             Shortcut::Repeat => self.toggle_repeat(),
-            Shortcut::CopyTimeLink if self.shell.clipboard => self.copy_position(),
+            Shortcut::CopyTimeLink if self.shell.caps.clipboard => self.copy_position(),
             Shortcut::Quality if self.offline.is_none() => self.activate(Tool::Video),
-            Shortcut::AudioOnly if self.shell.online_audio && self.offline.is_none() => {
+            Shortcut::AudioOnly if self.shell.caps.online_audio && self.offline.is_none() => {
                 self.toggle_audio()
             }
             Shortcut::Danmaku if video => self.activate(Tool::Danmaku),
@@ -103,12 +103,12 @@ impl Player {
     }
 
     pub(super) fn apply_rate(self, rate: u16) {
-        let formatted = mobile_client::preferences::format_rate(rate);
+        let formatted = nsh_client::preferences::format_rate(rate);
         let rate = f64::from(rate) / 100.;
         self.speed.set(rate);
         self.command("rate", json!(rate));
         if self.active_menu_untracked() != Some(Menu::Speed)
-            || self.popover_tool(Menu::Speed).is_none()
+            || self.shell.tv && self.popover_tool(Menu::Speed).is_none()
         {
             self.message(format!("播放速度 · {formatted}"));
         }

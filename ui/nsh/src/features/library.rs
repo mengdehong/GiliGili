@@ -1,5 +1,5 @@
 use super::*;
-use mobile_client::{blocks::Scope, creator};
+use nsh_client::{blocks::Scope, creator};
 use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, PartialEq)]

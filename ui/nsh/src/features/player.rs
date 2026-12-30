@@ -15,23 +15,26 @@ mod layers;
 mod levels;
 mod options;
 mod phone;
+mod phone_menu;
 mod picture;
 mod popover;
 mod recovery;
 mod sequence;
 pub(super) use sequence::Playlist;
 mod session;
+mod speed;
 mod story;
 mod time;
 mod timeline;
 mod transcript;
 
+use nsh_core::time::{Instant, now};
 use std::{
     cell::RefCell,
     num::NonZeroU32,
     rc::Rc,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use app_core::{offline::Kind, streams::PlaybackAccess};
@@ -39,7 +42,7 @@ use media_core::{
     playback::{Mode, Picture},
     playlist::{EndBehavior, Order},
 };
-use mobile_client::{
+use nsh_client::{
     captions::Selection as CaptionChoice,
     catalog::{Card, Clip, Detail},
     comments::{Comments, Control},
@@ -51,7 +54,7 @@ use nsh_core::{TouchEvent, TouchPhase};
 use serde_json::json;
 
 use super::*;
-use crate::policy::UiFamily;
+use crate::{policy::UiFamily, stage::MediaStage};
 
 #[derive(Default, Clone, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -216,6 +219,10 @@ impl NativeStatus {
             dropped_frames: 0,
             candidate: 0,
         }
+    }
+
+    fn playing_audio_in_foreground(&self) -> bool {
+        self.foreground && self.audio_ready && self.state == NativeState::Playing
     }
 
     fn output_ready(&self) -> bool {
@@ -823,7 +830,6 @@ enum Menu {
     Sound,
     AudioDelay,
     Fit,
-    Decode,
     SuperResolution,
     Caption(captions::Panel),
     Comments(Option<Control>),
@@ -845,7 +851,6 @@ impl Menu {
             Self::Sound => "播放器音量",
             Self::AudioDelay => "音画同步",
             Self::Fit => "画面比例与方向",
-            Self::Decode => "本次播放 · 解码方式",
             Self::SuperResolution => "本次播放 · 超分辨率",
             Self::Caption(panel) => panel.title(),
             Self::Comments(None) => "本次播放 · 弹幕",
@@ -876,19 +881,24 @@ impl FullscreenDrawerTab {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::features) enum MoreToolAction {
+    Lock,
+    Rotate,
+    OrientationLock,
+    Picture,
+    Episodes,
     Video,
+    AudioOnly,
+    AutoQuality,
+    AudioTracks,
     VideoRoutes,
     AudioRoutes,
     Translation,
-    AudioOnly,
     Speed,
     Captions,
     Danmaku,
     DanmakuList,
-    Sound,
     AudioDelay,
     Fit,
-    Decode,
     SuperResolution,
     Screenshot,
     Cast,
@@ -897,10 +907,6 @@ pub(in crate::features) enum MoreToolAction {
     Markers,
     Timer,
     Statistics,
-    RotateScreen,
-    OrientationLock,
-    Lock,
-    Fullscreen,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -922,7 +928,6 @@ enum Tool {
     More,
     Fullscreen,
     Picture,
-    Background,
     Statistics,
     Timer,
     Rotate,
@@ -931,7 +936,7 @@ enum Tool {
 }
 
 impl Tool {
-    const ALL: [Tool; 23] = [
+    const ALL: [Tool; 22] = [
         Self::Play,
         Self::Next,
         Self::Rewind,
@@ -949,7 +954,6 @@ impl Tool {
         Self::More,
         Self::Fullscreen,
         Self::Picture,
-        Self::Background,
         Self::Statistics,
         Self::Timer,
         Self::Rotate,
@@ -963,18 +967,19 @@ const QUALITY_WIDTH: f32 = 72.;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Toolbar {
+    portrait: bool,
     compact: bool,
     quality_in_more: bool,
+    episodes_in_more: bool,
     tv: bool,
-    pointer: bool,
     phone: bool,
     small: bool,
     offline: bool,
     audio_only: bool,
-    background_audio: bool,
     pip: bool,
     rotate: bool,
     full: bool,
+    floating_player_only: bool,
     has_next: bool,
     wide: bool,
     has_captions: bool,
@@ -985,8 +990,19 @@ struct Toolbar {
 
 impl Toolbar {
     fn visible(self, tool: Tool) -> bool {
+        if self.portrait {
+            return matches!(
+                tool,
+                Tool::Play
+                    | Tool::More
+                    | Tool::Fullscreen
+                    | Tool::Rate
+                    | Tool::Danmaku
+                    | Tool::Sound
+            );
+        }
         match tool {
-            Tool::Episodes => return self.full && self.has_episodes,
+            Tool::Episodes => return self.full && self.has_episodes && !self.episodes_in_more,
             Tool::Related => {
                 return self.full && !self.phone && !self.has_episodes && self.has_related;
             }
@@ -994,8 +1010,10 @@ impl Toolbar {
             _ => {}
         }
         match tool {
-            Tool::Play | Tool::More => true,
-            Tool::Fullscreen => !self.tv && !self.audio_only,
+            Tool::Play | Tool::More | Tool::Sound => true,
+            Tool::Fullscreen => {
+                !self.tv && !self.audio_only && (!self.floating_player_only || self.full)
+            }
             Tool::Next => self.has_next && !self.phone && !self.compact,
             Tool::DanmakuList => {
                 !self.tv
@@ -1004,7 +1022,6 @@ impl Toolbar {
                     && (!self.offline || !self.audio_only)
             }
             Tool::DanmakuSettings => self.wide && !self.phone && !self.audio_only,
-            Tool::Sound => self.audio_only || (!self.compact && (self.tv || self.pointer)),
             Tool::Rate => !self.compact || self.offline || self.audio_only || self.tv,
             Tool::Rewind | Tool::Forward => {
                 !self.tv && !self.phone && !self.small && (self.full || self.audio_only)
@@ -1013,7 +1030,6 @@ impl Toolbar {
             Tool::Danmaku => !self.audio_only,
             Tool::Subtitles => !self.audio_only && !self.compact && (self.tv || self.has_captions),
             Tool::Picture => !self.tv && self.pip && !self.audio_only,
-            Tool::Background => !self.tv && self.background_audio && self.audio_only,
             Tool::Rotate | Tool::OrientationLock => {
                 !self.tv && self.rotate && self.full && !self.audio_only
             }
@@ -1064,7 +1080,7 @@ pub(super) struct Transfer {
     locked: bool,
     intent: Intent,
     // While the new page loads, neither player may own the alarm.
-    pause_by: Option<Instant>,
+    pause_by: Option<crate::MediaInstant>,
 }
 
 impl Transfer {
@@ -1090,7 +1106,6 @@ pub(super) struct Checkpoint {
     story: story::Bookmark,
     position: Duration,
     muted: bool,
-    volume: media_core::playback::Volume,
     light: Option<u8>,
     speed: f64,
     picture: Picture,
@@ -1122,7 +1137,7 @@ pub(super) struct Launch {
 
 type ExitCallback = Stored<Option<Rc<dyn Fn()>>>;
 type WatchLaterCompleteCallback = Stored<Option<Rc<dyn Fn(bool)>>>;
-type ReplaceCallback = Stored<Rc<dyn Fn(mobile_client::catalog::Target, Option<Transfer>)>>;
+type ReplaceCallback = Stored<Rc<dyn Fn(nsh_client::catalog::Target, Option<Transfer>)>>;
 
 #[derive(Clone, Copy)]
 pub(super) struct Player {
@@ -1154,6 +1169,7 @@ pub(super) struct Player {
     stall: Task,
     request: Task,
     source: Signal<Value>,
+    artwork: Task,
     quality: Signal<String>,
     access: Signal<PlaybackAccess>,
     progress: Stored<Option<(u64, bool)>>,
@@ -1162,13 +1178,13 @@ pub(super) struct Player {
     reviewing: Stored<bool>,
     resume_notice: Signal<Option<u64>>,
     notice_timer: Task,
-    watch: Stored<Option<mobile_client::watch::Tracker>>,
+    watch: Stored<Option<nsh_client::watch::Tracker>>,
     rates: Stored<Vec<u16>>,
     speed: Signal<f64>,
     picture: Signal<Picture>,
-    decode_override: Signal<Option<media_core::playback::HardwareDecode>>,
-    sr_override: Signal<Option<mobile_client::preferences::SuperResolutionMode>>,
+    sr_override: Signal<Option<nsh_client::preferences::SuperResolutionMode>>,
     source_aspect: Signal<f32>,
+    portrait: phone::Portrait,
     hold: hold::Hold,
     video: ElementRef,
     pub part: Signal<NonZeroU32>,
@@ -1375,7 +1391,7 @@ impl Player {
         self.surface.get() == PlayerSurface::LockShield
     }
 
-    fn is_locked_untracked(self) -> bool {
+    pub(in crate::features) fn is_locked_untracked(self) -> bool {
         self.surface.get_untracked() == PlayerSurface::LockShield
     }
 
@@ -1410,7 +1426,7 @@ impl Player {
         self.session.with(SessionState::is_failed)
     }
 
-    fn has_error_untracked(self) -> bool {
+    pub(in crate::features) fn has_error_untracked(self) -> bool {
         self.session.with_untracked(SessionState::is_failed)
     }
 
@@ -1493,19 +1509,16 @@ impl Player {
         )
     }
 
-    pub fn stage(self) -> View {
+    pub fn stage(self, reactions: impl Fn() -> View + Copy + 'static) -> View {
         let width = self.width;
         let height = signal(1.0_f32);
         let ctx = self.shell.ui_ctx;
+        let video = self.video_insets(height);
         view()
             .size_full()
             .bg(rgb(tokens::player::CANVAS))
             .overflow_hidden()
             .test_id("player")
-            .when(ctx.get_untracked().is_tablet(), |v| {
-                v.on_mouse_enter(move |_: &MouseEvent| self.triggers.pointer_inside.set(true))
-                    .on_mouse_leave(move |_: &MouseEvent| self.triggers.pointer_inside.set(false))
-            })
             .on_layout(move |bounds: &Bounds<Points>| {
                 width.set(bounds.size.width.0);
                 height.set(bounds.size.height.0.max(1.));
@@ -1516,23 +1529,20 @@ impl Player {
                 }
             })
             .child(
-                native("giligili.video")
-                    .test_id("native-player")
-                    .prop("prepareSurface", move || json!(!self.audio_only()))
-                    .element_ref(&self.video)
-                    .absolute()
-                    .inset_0()
-                    .prop("volume", move || {
+                MediaStage::new("native-player")
+                    .prepare_surface(move || json!(!self.audio_only()))
+                    .handle(&self.video)
+                    .volume(move || {
                         if self.credits.muted.get() {
                             json!(0.)
                         } else {
                             json!(self.levels.volume.get().fraction())
                         }
                     })
-                    .prop("audioDelayMs", move || {
+                    .audio_delay_ms(move || {
                         json!(self.shell.preferences.with(|p| p.audio_delay_ms))
                     })
-                    .prop("windowBrightness", move || {
+                    .window_brightness(move || {
                         let override_level =
                             !ctx.get().is_tv() && !self.audio_only() && !self.shell.in_pip.get();
                         json!(if override_level {
@@ -1541,14 +1551,12 @@ impl Player {
                             0
                         })
                     })
-                    .prop("source", self.source)
-                    .prop("pictureFit", move || json!(self.active_fit()))
-                    .prop("pictureTransform", move || {
-                        json!(self.active_picture().matrix())
-                    })
-                    .prop("overlay", self.layers.data)
-                    .prop("subjects", self.layers.subjects.key)
-                    .prop("danmaku", move || {
+                    .source(self.source)
+                    .picture_fit(move || json!(self.active_fit()))
+                    .picture_transform(move || json!(self.active_picture().matrix()))
+                    .overlay(self.layers.data)
+                    .subjects(self.layers.subjects.key)
+                    .danmaku(move || {
                         Value::Bool(
                             !self.audio_only()
                                 && self.danmaku.get().enabled()
@@ -1556,11 +1564,10 @@ impl Player {
                                 && !self.showing_story(),
                         )
                     })
-                    .prop("subtitles", move || {
-                        Value::Bool(self.captions.active.get().is_some())
-                    })
-                    .prop("captionLayout", move || {
+                    .subtitles(move || Value::Bool(self.captions.active.get().is_some()))
+                    .caption_layout(move || {
                         let shown = self.chrome.is_visible()
+                            && !self.portrait_fullscreen()
                             && self.drawer_tab().is_none()
                             && !self.shell.in_pip.get()
                             && !self.showing_story();
@@ -1576,7 +1583,8 @@ impl Player {
                         } else {
                             0.
                         };
-                        let h = height.get().max(1.);
+                        let (above, below) = video.get();
+                        let h = (height.get() - above - below).max(1.);
                         let position = self.captions.position.get();
                         let custom = self
                             .caption_preview
@@ -1592,7 +1600,13 @@ impl Player {
                             "bottom": bottom / h,
                         })
                     })
-                    .on_native_event(move |e: &NativeEvent| self.status(e)),
+                    .on_event(move |e: &NativeEvent| self.status(e))
+                    .build()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(move || px(video.get().0))
+                    .bottom(move || px(video.get().1)),
             )
             .child(when(
                 move || self.audio_only(),
@@ -1606,7 +1620,7 @@ impl Player {
                         move || self.lock.layer(self.shell, move || self.set_locked(false)),
                     )
                     .otherwise(move || match self.shell.family {
-                        UiFamily::Phone => self.phone(height),
+                        UiFamily::Phone => self.phone(height, reactions),
                         UiFamily::LargeScreen => self.large_screen(height),
                     })
                 },
@@ -1628,7 +1642,10 @@ impl Player {
         })
     }
 
-    pub(super) fn menu_layer(self) -> impl IntoElement {
+    pub(super) fn menu_layer(
+        self,
+        layout: Memo<crate::layouts::detail::Layout>,
+    ) -> impl IntoElement {
         let ctx = self.shell.ui_ctx;
         dynamic(move || {
             if self.shell.in_pip.get() {
@@ -1664,6 +1681,9 @@ impl Player {
                     move || self.hide_statistics(),
                 )),
                 PlayerSurface::Cast => Some(self.cast_panel()),
+                PlayerSurface::MoreTools if self.shell.family == UiFamily::Phone => {
+                    Some(self.phone_tools())
+                }
                 PlayerSurface::MoreTools => Some(kit::player_chrome::tools_menu(
                     ctx,
                     "更多播放工具",
@@ -1675,6 +1695,9 @@ impl Player {
                     move |index| self.choose_more_quick(index),
                     move |index| self.choose_more_tool(index),
                 )),
+                PlayerSurface::Menu {
+                    kind: Menu::Speed, ..
+                } if !self.shell.tv => Some(untracked(|| self.speed_panel(layout))),
                 PlayerSurface::Menu { kind: menu, .. } => {
                     if menu == Menu::Time
                         && let Some(layer) = self.time_overlay()
@@ -1685,6 +1708,15 @@ impl Player {
                         && let Some(layer) = self.markers_panel()
                     {
                         return Some(layer);
+                    }
+                    if self.phone_grid(menu) {
+                        self.width.get();
+                        ctx.get();
+                        if menu == Menu::Video {
+                            self.quality.get();
+                        } else if matches!(menu, Menu::Caption(_)) {
+                            self.captions_loading();
+                        }
                     }
                     let tool = self.popover_tool(menu);
                     Some(untracked(|| self.popup_sheet(menu, tool)))
@@ -1844,6 +1876,7 @@ mod tests {
         assert!(phone.visible(Tool::Play));
         assert!(phone.visible(Tool::Danmaku));
         assert!(phone.visible(Tool::Video));
+        assert!(phone.visible(Tool::Sound));
         assert!(phone.visible(Tool::More));
         assert!(!phone.visible(Tool::Rate));
         assert!(!phone.visible(Tool::Subtitles));
@@ -1853,6 +1886,34 @@ mod tests {
         assert!(!phone.visible(Tool::Statistics));
         assert!(!phone.visible(Tool::Timer));
         assert!(!phone.visible(Tool::Lock));
+    }
+
+    #[test]
+    fn floating_player_only_toolbar_hides_enter_fullscreen_until_fullscreen_active() {
+        let normal = Toolbar {
+            phone: true,
+            full: false,
+            floating_player_only: false,
+            ..Toolbar::default()
+        };
+        assert!(normal.visible(Tool::Fullscreen));
+
+        let floating = Toolbar {
+            phone: true,
+            full: false,
+            floating_player_only: true,
+            ..Toolbar::default()
+        };
+        assert!(!floating.visible(Tool::Fullscreen));
+        assert_eq!(floating.step(Some(Tool::More), true), None);
+
+        let floating_full = Toolbar {
+            phone: true,
+            full: true,
+            floating_player_only: true,
+            ..Toolbar::default()
+        };
+        assert!(floating_full.visible(Tool::Fullscreen));
     }
 
     #[test]
@@ -1901,7 +1962,6 @@ mod tests {
             offline: true,
             audio_only: true,
             pip: true,
-            background_audio: true,
             ..Toolbar::default()
         };
         let cached = Toolbar {
@@ -1922,7 +1982,6 @@ mod tests {
         assert!(!audio.visible(Danmaku));
         assert!(!audio.visible(Picture));
         assert!(audio.visible(Sound));
-        assert!(audio.visible(Background));
     }
 
     #[test]
@@ -2114,7 +2173,7 @@ mod tests {
             native: NativeStatus::initial(42, 12_000, true),
             pending_seek: Some(PendingSeek {
                 target: 12_000,
-                requested: Instant::now(),
+                requested: now(),
             }),
         };
         assert_eq!(state.session_id(), Some(42));
@@ -2172,7 +2231,7 @@ mod tests {
         assert!(state.is_requested());
         assert!(!state.pause_on_open());
 
-        let now = Instant::now();
+        let now = now();
         let mut seek = PendingSeek {
             target: 30_000,
             requested: now,

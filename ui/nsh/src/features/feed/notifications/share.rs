@@ -6,7 +6,7 @@ use crate::kit::{
     sheet::{SheetConfig, adaptive_sheet},
 };
 use app_core::messages::{ConversationId, ShareCard};
-use mobile_client::messages::{self, Contact, ContactCursor, ContactFilter};
+use nsh_client::messages::{self, Contact, ContactCursor, ContactFilter};
 use nsh_core::element::ImageSrc;
 use ui_nsh_widgets::relations::selection_badge;
 
@@ -116,7 +116,7 @@ fn contact_browser(
         dismiss();
         true
     });
-    on_host_event("giligili.key", move |e| {
+    crate::host::on_event(crate::host::KEY, move |e| {
         if e.as_str() == Some("back") {
             dismiss();
         }
@@ -187,7 +187,7 @@ fn contact_browser(
     };
 
     let card_preview = share_card.map(|card| {
-        let cover = mobile_client::catalog::cover_url(card.cover.as_deref(), 200, false);
+        let cover = nsh_client::catalog::cover_url(card.cover.as_deref(), 200, false);
         view()
             .test_id("share-dm-preview")
             .w_full()
@@ -327,7 +327,7 @@ fn contact_browser(
                     let avatar = contact
                         .avatar
                         .as_deref()
-                        .and_then(|url| mobile_client::rich::thumbnail(url, 96));
+                        .and_then(|url| nsh_client::rich::thumbnail(url, 96));
                     let name = contact.name.clone();
                     let subtitle = contact.subtitle.clone();
                     let picked = contact.clone();

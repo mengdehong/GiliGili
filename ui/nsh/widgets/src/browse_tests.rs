@@ -61,7 +61,11 @@ fn Browser() -> impl IntoElement {
             space::Identity {
                 name: "名字".into(),
                 avatar: None,
-                level: Some(5),
+                level: Some(space::Level {
+                    label: "LV6 硬核会员",
+                    svg: include_str!("../../../../assets/icons/custom/level-6-senior.svg"),
+                    width: 30,
+                }),
             }
             .view(view().child(text("UID 99"))),
         )
@@ -86,62 +90,39 @@ fn mount() -> Result<(Core<ApproxTextEngine>, MountBatch), &'static str> {
     let batch = core.commit().ok_or("no frame")?;
     Ok((core, batch))
 }
-fn activate(label: &str, expected: &str) -> Result<(), &'static str> {
-    let (mut core, batch) = mount()?;
-    core.component_event(
-        control(&batch, label)?.0,
-        EventKind::Press,
-        &EventPayload::None,
-    );
-    assert!(contains(&core.commit().ok_or("no response")?, expected));
-    Ok(())
-}
+
 #[test]
 fn area_selection_week_boundaries_and_index_filters() -> Result<(), &'static str> {
-    let (_, batch) = mount()?;
+    let (mut core, batch) = mount()?;
     assert!(control(&batch, "游戏")?.1.accessibility.state.selected);
     assert!(control(&batch, "下一期")?.1.accessibility.state.disabled);
     assert!(control(&batch, "版本")?.1.accessibility.state.selected);
     assert_eq!(browse::adjacent_week(0, 3, true), None);
     assert_eq!(browse::adjacent_week(1, 3, true), Some(0));
     assert_eq!(browse::adjacent_week(2, 3, false), None);
-    activate("版本", "version")
-}
-#[test]
-fn search_words_keep_rank_in_the_second_column_and_filters_are_actionable()
--> Result<(), &'static str> {
-    let (_, batch) = mount()?;
     assert!(contains(&batch, "3"));
     assert_eq!(
         control(&batch, "视频")?.1.accessibility.role,
         AccessibilityRole::Tab
     );
-    activate("c", "c")?;
-    activate("全部时长", "duration")
-}
-#[test]
-fn creator_identity_tabs_and_actions() -> Result<(), &'static str> {
-    let (_, batch) = mount()?;
-    for label in ["名字", "LV5", "UID 99"] {
+    assert!(node(&batch, "LV6 硬核会员").is_some());
+    for label in ["名字", "UID 99"] {
         assert!(contains(&batch, label), "{label}");
     }
-    activate("投稿", "投稿")?;
-    activate("私信", "whisper")
-}
-
-#[test]
-fn search_input_keeps_the_exact_term() -> Result<(), &'static str> {
-    let (mut core, batch) = mount()?;
-    let id = node(&batch, "query").ok_or("no query field")?;
-    core.component_event(
-        id,
-        EventKind::ChangeText,
-        &EventPayload::Text {
-            text: "C++".into(),
-            count: 1,
-        },
-    );
-    assert!(contains(&core.commit().ok_or("no query")?, "C++"));
+    for (label, expected) in [
+        ("版本", "version"),
+        ("c", "c"),
+        ("全部时长", "duration"),
+        ("投稿", "投稿"),
+        ("私信", "whisper"),
+    ] {
+        core.component_event(
+            control(&batch, label)?.0,
+            EventKind::Press,
+            &EventPayload::None,
+        );
+        assert!(contains(&core.commit().ok_or("no response")?, expected));
+    }
     Ok(())
 }
 

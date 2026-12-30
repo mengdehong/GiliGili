@@ -235,13 +235,18 @@ pub(super) fn tray_content(frontmost: bool, cx: &App) -> TrayContent<ShellAction
         TrayItem::Item { label: label.into(), command, checked: None },
         TrayItem::Submenu {
             label: "快速前往".into(),
-            items: vec![
-                item("首页", ShellAction::Go(Destination::Home), None),
-                item("动态", ShellAction::Go(Destination::Dynamics), None),
-                item("直播", ShellAction::Go(Destination::Live), None),
-                item("稍后再看", ShellAction::Library(Library::WatchLater), None),
-                item("离线缓存", ShellAction::Library(Library::Offline), None),
-            ],
+            items: {
+                let mut quick = vec![
+                    item("首页", ShellAction::Go(Destination::Home), None),
+                    item("动态", ShellAction::Go(Destination::Dynamics), None),
+                    item("直播", ShellAction::Go(Destination::Live), None),
+                    item("稍后再看", ShellAction::Library(Library::WatchLater), None),
+                ];
+                if ui_core::capabilities().offline_downloads {
+                    quick.push(item("离线缓存", ShellAction::Library(Library::Offline), None));
+                }
+                quick
+            },
         },
     ]);
     if let Some(guest) = cx.global::<Shell>().accounts.guest {

@@ -1,6 +1,6 @@
 use super::*;
 use crate::picker::{choice_header, choice_panel};
-use mobile_client::preferences::keyboard;
+use nsh_client::preferences::keyboard;
 use ui_model::shortcuts::{self, SecondaryModifier, Shortcut, ShortcutSpec};
 use ui_nsh_widgets::{
     sheet::sheet_key,
@@ -15,22 +15,22 @@ fn label((action, name, _): ShortcutSpec) -> &'static str {
     }
 }
 
-fn secondary_modifier() -> SecondaryModifier {
-    if try_os() == Some(nsh_core::platform::Os::Ios) {
+fn secondary_modifier(command_modifier: bool) -> SecondaryModifier {
+    if command_modifier {
         SecondaryModifier::Command
     } else {
         SecondaryModifier::Control
     }
 }
 
-fn modifier() -> &'static str {
-    match secondary_modifier() {
+fn modifier(command_modifier: bool) -> &'static str {
+    match secondary_modifier(command_modifier) {
         SecondaryModifier::Command => "Cmd",
         SecondaryModifier::Control => "Ctrl",
     }
 }
 
-fn display(key: &str) -> String {
+fn display(key: &str, command_modifier: bool) -> String {
     match key {
         "space" => "空格".into(),
         "right" => "→".into(),
@@ -38,7 +38,7 @@ fn display(key: &str) -> String {
         "shift-right" => "Shift + →".into(),
         _ => key
             .to_ascii_uppercase()
-            .replace("SECONDARY-", &format!("{} + ", modifier()))
+            .replace("SECONDARY-", &format!("{} + ", modifier(command_modifier)))
             .replace("CTRL-", "Ctrl + ")
             .replace("CMD-", "Cmd + ")
             .replace("SHIFT-", "Shift + "),
@@ -56,19 +56,23 @@ fn available(shell: Shell, action: Shortcut) -> bool {
         | Shortcut::Favorite
         | Shortcut::ToggleOwnerFollow
         | Shortcut::WatchLater => shell.policy_untracked().is_tablet(),
-        Shortcut::Pip => shell.pip,
-        Shortcut::AudioOnly => shell.online_audio,
-        Shortcut::CopyTimeLink => shell.clipboard,
+        Shortcut::Pip => shell.caps.pip,
+        Shortcut::AudioOnly => shell.caps.online_audio,
+        Shortcut::CopyTimeLink => shell.caps.clipboard,
         _ => keyboard::spec(action).is_some(),
     }
 }
 
 pub(super) fn help(shell: Shell, close: impl Fn() + Copy + 'static) -> View {
     use shortcuts::app;
+    let command_modifier = shell.command_modifier();
     let add = |group: &mut Group, spec: ShortcutSpec| {
         group.add(
             label(spec),
-            spec.2.iter().map(|key| vec![display(key)]).collect(),
+            spec.2
+                .iter()
+                .map(|key| vec![display(key, command_modifier)])
+                .collect(),
         );
     };
     let mut navigation = Group::new("应用与导航");
@@ -80,7 +84,7 @@ pub(super) fn help(shell: Shell, close: impl Fn() + Copy + 'static) -> View {
     }
     navigation.add(
         "切换前五个侧栏入口",
-        vec![vec![format!("{} + 1–5", modifier())]],
+        vec![vec![format!("{} + 1–5", modifier(command_modifier))]],
     );
     navigation.add("打开投稿菜单", vec![vec!["长按 Enter".into()]]);
     navigation.add("逐层返回", vec![vec!["Esc".into()], vec!["Alt + ←".into()]]);

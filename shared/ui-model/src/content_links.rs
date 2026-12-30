@@ -411,4 +411,215 @@ mod tests {
             assert_eq!(room_from_url(&url), None, "{invalid}");
         }
     }
+
+    mod property_tests {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn arb_token() -> impl Strategy<Value = String> {
+            prop_oneof![
+                Just(" ".into()),
+                Just("\n".into()),
+                Just("，".into()),
+                Just("。".into()),
+                Just("：".into()),
+                Just(":".into()),
+                Just("(".into()),
+                Just(")".into()),
+                Just("[".into()),
+                Just("]".into()),
+                Just("<>&\"".into()),
+                Just("😀中文".into()),
+                Just("http://example.org/a(b)".into()),
+                Just("https://example.org/?x=1&y=2".into()),
+                Just("https://user:pass@example.org/secret".into()),
+                Just("bilibili://video/123?p=2&t=37".into()),
+                Just("bilibili://unsupported/123".into()),
+                Just("//b23.tv/abc_1".into()),
+                Just("b23.tv/ep250435".into()),
+                Just("www.bilibili.com/video/BV1gciBYWE8H".into()),
+                Just("BV1gciBYWE8H".into()),
+                Just("bv1xx411c7mD".into()),
+                Just("av12345".into()),
+                Just("ep250435".into()),
+                Just("ss1512".into()),
+                Just("cv98765".into()),
+                Just("0:15".into()),
+                Just("1:02:03".into()),
+                Just("1：23".into()),
+                Just("1：02：03".into()),
+                Just("1:60".into()),
+                Just("12:34:56:78".into()),
+                Just("file:///etc/passwd".into()),
+                Just("javascript:alert(1)".into()),
+                "\\PC{0,10}",
+            ]
+        }
+
+        fn arb_prose_text() -> impl Strategy<Value = String> {
+            prop_oneof![
+                3 => prop::collection::vec(arb_token(), 0..=10).prop_map(|parts| parts.concat()),
+                1 => "\\PC{0,64}",
+            ]
+        }
+
+        fn has_only_escaped_entities(segment: &str) -> bool {
+            if segment.contains(['<', '>', '"']) {
+                return false;
+            }
+            let bytes = segment.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'&' {
+                    let rest = &segment[i..];
+                    let ok = rest.starts_with("&amp;")
+                        || rest.starts_with("&lt;")
+                        || rest.starts_with("&gt;")
+                        || rest.starts_with("&quot;");
+                    if !ok {
+                        return false;
+                    }
+                }
+                i += 1;
+            }
+            true
+        }
+
+        fn is_well_escaped_markup(html: &str) -> bool {
+            let Some(mut rest) = html.strip_prefix("<p>").and_then(|s| s.strip_suffix("</p>")) else {
+                return false;
+            };
+            while let Some(pos) = rest.find('<') {
+                if !has_only_escaped_entities(&rest[..pos]) {
+                    return false;
+                }
+                rest = &rest[pos..];
+                if let Some(after) = rest.strip_prefix("<br>") {
+                    rest = after;
+                } else if let Some(after_open) = rest.strip_prefix("<a href=\"") {
+                    let Some((href, after_href)) = after_open.split_once("\">") else {
+                        return false;
+                    };
+                    let Some((label, after_close)) = after_href.split_once("</a>") else {
+                        return false;
+                    };
+                    if !has_only_escaped_entities(href) || !has_only_escaped_entities(label) {
+                        return false;
+                    }
+                    rest = after_close;
+                } else {
+                    return false;
+                }
+            }
+            has_only_escaped_entities(rest)
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 96,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn prose_and_timecode_spans_are_valid_monotonic_and_openable(text in arb_prose_text()) {
+                for spans in [
+                    in_prose(&text).collect::<Vec<_>>(),
+                    in_prose_with_video_ids(&text).collect::<Vec<_>>(),
+                ] {
+                    let mut prev_end = 0;
+                    for (range, url) in spans {
+                        prop_assert!(range.start < range.end);
+                        prop_assert!(range.end <= text.len());
+                        prop_assert!(text.is_char_boundary(range.start));
+                        prop_assert!(text.is_char_boundary(range.end));
+                        prop_assert!(prev_end <= range.start);
+                        prev_end = range.end;
+                        if url.scheme() == "bilibili" {
+                            prop_assert!(LinkTarget::parse_app_url(url.as_str()).is_some());
+                        } else {
+                            prop_assert!(can_open(&url));
+                        }
+                    }
+                }
+
+                let mut prev_end = 0;
+                for (range, _) in timecodes(&text) {
+                    prop_assert!(range.start < range.end);
+                    prop_assert!(range.end <= text.len());
+                    prop_assert!(text.is_char_boundary(range.start));
+                    prop_assert!(text.is_char_boundary(range.end));
+                    prop_assert!(prev_end <= range.start);
+                    prev_end = range.end;
+                }
+            }
+
+            #[test]
+            fn parse_only_yields_openable_or_valid_bilibili_urls(input in arb_prose_text()) {
+                if let Some(url) = parse(&input) {
+                    if url.scheme() == "bilibili" {
+                        prop_assert!(LinkTarget::parse_app_url(&input).is_some());
+                    } else {
+                        prop_assert!(can_open(&url));
+                    }
+                }
+            }
+
+            #[test]
+            fn danmaku_timecode_is_safe_and_matches_single_ascii_timecode(text in arb_prose_text()) {
+                if let Some((range, _)) = danmaku_timecode(&text) {
+                    prop_assert!(range.start < range.end);
+                    prop_assert!(range.end <= text.len());
+                    prop_assert!(text.is_char_boundary(range.start));
+                    prop_assert!(text.is_char_boundary(range.end));
+                }
+
+                let ascii_colons = text.replace('：', ":");
+                let all: Vec<_> = timecodes(&ascii_colons).collect();
+                let expected = (all.len() == 1).then(|| all[0].clone());
+                prop_assert_eq!(danmaku_timecode(&ascii_colons), expected);
+            }
+
+            #[test]
+            fn description_markup_escapes_all_non_markup_content(text in arb_prose_text()) {
+                if let Some(html) = description_markup(&text) {
+                    prop_assert!(is_well_escaped_markup(&html));
+                }
+            }
+
+            #[test]
+            fn room_from_url_enforces_host_port_and_positive_room_id(
+                host in prop_oneof![
+                    Just("live.bilibili.com"),
+                    Just("www.bilibili.com"),
+                    Just("evil.live.bilibili.com"),
+                ],
+                port in prop_oneof![Just(""), Just(":8443"), Just(":443")],
+                blanc in any::<bool>(),
+                id in prop_oneof![
+                    (1u64..=999_999).prop_map(|n| n.to_string()),
+                    Just("0".into()),
+                    Just("+42".into()),
+                    Just("-1".into()),
+                    Just("42/43".into()),
+                    Just("abc".into()),
+                ],
+            ) {
+                let prefix = if blanc { "blanc/" } else { "" };
+                let raw = format!("https://{host}{port}/{prefix}{id}");
+                if let Ok(url) = Url::parse(&raw) {
+                    let expected = if host == "live.bilibili.com"
+                        && url.port().is_none()
+                        && !id.is_empty()
+                        && id.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        id.parse::<NonZeroU64>().ok()
+                    } else {
+                        None
+                    };
+                    prop_assert_eq!(room_from_url(&url), expected);
+                }
+            }
+        }
+    }
 }

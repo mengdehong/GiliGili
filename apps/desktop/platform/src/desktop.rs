@@ -1,6 +1,8 @@
 #[cfg(target_os = "linux")]
 mod entry;
 mod geometry;
+#[cfg(unix)]
+pub mod launchers;
 pub mod links;
 mod native_window;
 #[cfg(all(target_os = "macos", feature = "screenshots"))]
@@ -17,14 +19,18 @@ pub use wayland::{WaylandCapabilities, WaylandOwner};
 
 use std::{collections::HashMap, time::Duration};
 
+#[cfg(not(target_arch = "wasm32"))]
+use gpui_kit::WindowDecorations;
 use gpui_kit::{
     AnyWindowHandle, App, Context, Decorations, Entity, Global, Result, Subscription, Task, WeakEntity,
-    Window, WindowBackgroundAppearance, WindowDecorations, WindowOptions, component::TitleBar,
-    prelude::*,
+    Window, WindowOptions, component::TitleBar, prelude::*,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{APP_NAME, desktop_id};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::APP_NAME;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::desktop_id;
 #[cfg(target_os = "linux")]
 use entry::{desktop_entry_path, write_desktop_entry};
 pub use geometry::{PipZoom, Placement, WindowMode};
@@ -66,129 +72,6 @@ const TRAY_START_TIMEOUT: Duration = Duration::from_secs(3);
 const GEOMETRY_SETTLE: Duration = Duration::from_millis(120);
 #[cfg(target_os = "linux")]
 static MIME_ASSOCIATIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WindowMaterial {
-    #[default]
-    Solid,
-    Mica,
-    MicaAlt,
-    Acrylic,
-    AcrylicThin,
-}
-
-impl WindowMaterial {
-    pub const ALL: [(Self, &'static str); 5] = [
-        (Self::Solid, "纯色"),
-        (Self::Mica, "Mica"),
-        (Self::MicaAlt, "Mica Alt"),
-        (Self::Acrylic, "Acrylic"),
-        (Self::AcrylicThin, "Acrylic Thin"),
-    ];
-
-    pub fn is_solid(&self) -> bool {
-        *self == Self::Solid
-    }
-
-    pub(super) fn supports_mica() -> bool {
-        #[cfg(windows)]
-        {
-            use std::sync::OnceLock;
-            use windows::Wdk::System::SystemServices::RtlGetVersion;
-
-            static SUPPORTED: OnceLock<bool> = OnceLock::new();
-            *SUPPORTED.get_or_init(|| {
-                let mut version = unsafe { std::mem::zeroed() };
-                let status = unsafe { RtlGetVersion(&mut version) };
-                status.is_ok() && version.dwBuildNumber >= 22621
-            })
-        }
-        #[cfg(not(windows))]
-        {
-            false
-        }
-    }
-
-    #[cfg(windows)]
-    fn high_contrast() -> bool {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW};
-
-        #[repr(C)]
-        struct HighContrastW {
-            cb_size: u32,
-            dw_flags: u32,
-            lpsz_default_scheme: *mut u16,
-        }
-
-        const HCF_HIGHCONTRASTON: u32 = 0x0000_0001;
-        let mut data = HighContrastW {
-            cb_size: std::mem::size_of::<HighContrastW>() as u32,
-            dw_flags: 0,
-            lpsz_default_scheme: std::ptr::null_mut(),
-        };
-        unsafe {
-            SystemParametersInfoW(SPI_GETHIGHCONTRAST, data.cb_size, (&raw mut data).cast(), 0) != 0
-                && data.dw_flags & HCF_HIGHCONTRASTON != 0
-        }
-    }
-
-    pub fn default_effect(self, dark: bool) -> u8 {
-        match (self, dark) {
-            (Self::Solid, _) => 0,
-            (Self::Mica, true) => 22,
-            (Self::Mica, false) => 14,
-            (Self::MicaAlt, true) => 45,
-            (Self::MicaAlt, false) => 35,
-            (Self::Acrylic, true) => 78,
-            (Self::Acrylic, false) => 82,
-            (Self::AcrylicThin, true) => 86,
-            (Self::AcrylicThin, false) => 88,
-        }
-    }
-
-    pub fn default_opacity(self, dark: bool) -> u8 {
-        match (self, dark) {
-            (Self::Solid, _) => 100,
-            (Self::Mica, true) => 62,
-            (Self::Mica, false) => 70,
-            (Self::MicaAlt, true) => 48,
-            (Self::MicaAlt, false) => 60,
-            (Self::Acrylic, true) => 28,
-            (Self::Acrylic, false) => 38,
-            (Self::AcrylicThin, true) => 32,
-            (Self::AcrylicThin, false) => 42,
-        }
-    }
-
-    pub fn effective(self) -> Self {
-        #[cfg(not(windows))]
-        {
-            let _ = self;
-            Self::Solid
-        }
-        #[cfg(windows)]
-        {
-            if Self::high_contrast() {
-                Self::Solid
-            } else if matches!(self, Self::Mica | Self::MicaAlt) && !Self::supports_mica() {
-                Self::Acrylic
-            } else {
-                self
-            }
-        }
-    }
-
-    pub fn background_appearance(self) -> WindowBackgroundAppearance {
-        match self.effective() {
-            Self::Solid => WindowBackgroundAppearance::Opaque,
-            Self::Mica => WindowBackgroundAppearance::MicaBackdrop,
-            Self::MicaAlt => WindowBackgroundAppearance::MicaAltBackdrop,
-            Self::Acrylic if Self::supports_mica() => WindowBackgroundAppearance::MicaBackdrop,
-            Self::Acrylic | Self::AcrylicThin => WindowBackgroundAppearance::Blurred,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(default)]
@@ -265,7 +148,9 @@ impl WindowPrefs {
     pub const TOOLBAR_RANGE: std::ops::RangeInclusive<u8> = 36..=56;
 
     pub fn titlebar(self) -> TitleBar {
-        TitleBar::new().window_controls(self.controls == WindowControls::Auto)
+        TitleBar::new().window_controls(
+            crate::capabilities().window_controls && self.controls == WindowControls::Auto,
+        )
     }
 
     fn uses_system_titlebar(self, cx: &App) -> bool {
@@ -403,7 +288,6 @@ type WindowRequest = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 pub struct Desktop<T: DesktopView> {
     prefs: WindowPrefs,
-    material: WindowMaterial,
     placement: Option<Placement>,
     screens: Vec<Screen>,
     view: Option<Entity<T>>,
@@ -460,7 +344,6 @@ impl<T: DesktopView> Desktop<T> {
     pub fn open(
         cx: &mut App,
         prefs: WindowPrefs,
-        material: WindowMaterial,
         placement: Option<Placement>,
         background: bool,
         build: impl FnOnce(&mut Window, &mut App) -> Entity<T> + 'static,
@@ -469,7 +352,6 @@ impl<T: DesktopView> Desktop<T> {
         WaylandCapabilities::init(cx);
         cx.set_global(Self {
             prefs,
-            material,
             placement,
             screens: Screen::all(cx),
             view: None,
@@ -653,26 +535,37 @@ impl<T: DesktopView> Desktop<T> {
     ) -> WindowOptions {
         let (bounds, display_id, min_size) =
             geometry::restore(&desktop.screens, placement, mode, display);
-        let wayland = cfg!(target_os = "linux") && cx.compositor_name() == "Wayland";
-        let system = desktop.prefs.uses_system_titlebar(cx);
-        let (defaults, decorations) = if system {
-            (WindowOptions::default(), WindowDecorations::Server)
-        } else if wayland {
-            (TitleBar::window_options(), WindowDecorations::Client)
-        } else {
-            (TitleBar::window_options(), WindowDecorations::Automatic)
-        };
-        let mut options = WindowOptions {
-            window_bounds: Some(bounds),
-            display_id,
-            window_min_size: Some(min_size),
-            window_decorations: Some(decorations),
-            app_id: Some(desktop_id()),
-            window_background: desktop.material.background_appearance(),
-            ..defaults
-        };
-        options.titlebar.get_or_insert_default().title = Some(APP_NAME.into());
-        options
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (min_size, cx);
+            return WindowOptions {
+                window_bounds: Some(bounds),
+                display_id,
+                ..WindowOptions::default()
+            };
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let wayland = cfg!(target_os = "linux") && cx.compositor_name() == "Wayland";
+            let system = desktop.prefs.uses_system_titlebar(cx);
+            let (defaults, decorations) = if system {
+                (WindowOptions::default(), WindowDecorations::Server)
+            } else if wayland {
+                (TitleBar::window_options(), WindowDecorations::Client)
+            } else {
+                (TitleBar::window_options(), WindowDecorations::Automatic)
+            };
+            let mut options = WindowOptions {
+                window_bounds: Some(bounds),
+                display_id,
+                window_min_size: Some(min_size),
+                window_decorations: Some(decorations),
+                app_id: Some(desktop_id()),
+                ..defaults
+            };
+            options.titlebar.get_or_insert_default().title = Some(APP_NAME.into());
+            options
+        }
     }
 
     pub fn open_browser(
@@ -736,44 +629,6 @@ impl<T: DesktopView> Desktop<T> {
             }
             cx.refresh_windows();
         });
-    }
-
-    pub fn apply_window_material(window: &mut Window, material: WindowMaterial, dark: bool) {
-        #[cfg(windows)]
-        {
-            if native_window::material_style_changed(window, material) {
-                window.set_background_appearance(material.background_appearance());
-            }
-            native_window::apply_window_material(window, material, dark);
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (window, material, dark);
-        }
-    }
-
-    pub fn set_window_material(material: WindowMaterial, dark: bool, cx: &mut App) {
-        if !cfg!(windows) {
-            return;
-        }
-        let handles = {
-            let desktop = cx.global_mut::<Self>();
-            desktop.material = material;
-            desktop
-                .main
-                .handle()
-                .into_iter()
-                .chain(desktop.browsers.keys().copied())
-                .collect::<Vec<_>>()
-        };
-        for handle in handles {
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |_, window, _| {
-                    Self::apply_window_material(window, material, dark);
-                });
-            });
-        }
-        cx.refresh_windows();
     }
 
     pub fn set_window_behavior(prefs: WindowPrefs, cx: &mut App) {

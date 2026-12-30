@@ -46,12 +46,16 @@ enum Handoff {
 }
 
 pub(super) fn load(target: Target, cx: &mut App) -> Entity<Uninstall> {
+    let managed = target.removal() == Removal::Homebrew;
     let state = cx.new(|_| Uninstall {
         target,
         scope: UninstallScope::default(),
         sizes: None,
         handoff: Handoff::Ready,
     });
+    if managed {
+        return state;
+    }
     let loading = state.downgrade();
     let local = local_data(cx);
     let sizes = cx.background_executor().spawn(async move {
@@ -85,6 +89,18 @@ impl Render for Uninstall {
         let state = cx.entity();
         let submit = state.downgrade();
         let (intro, action, removal_label) = match model.target.removal() {
+            Removal::Homebrew => {
+                const COMMAND: &str = "brew uninstall --cask mengdehong/tap/giligili";
+                return div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(div().text_sm().child("此安装由 Homebrew 管理。请退出 GiliGili 后在终端运行以下命令，移除应用和终端入口。账号、设置和下载会保留。"))
+                    .child(div().text_sm().child(COMMAND))
+                    .child(crate::controls::secondary_button("copy-brew-uninstall")
+                        .label("复制卸载命令")
+                        .on_click(|_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(COMMAND.to_owned()))));
+            }
             Removal::Trash => (
                 format!("退出后将 {} 移至废纸篓，并清理勾选的数据。", model.target.name()),
                 "卸载并退出",
@@ -106,7 +122,7 @@ impl Render for Uninstall {
                 "由 Windows 移除",
             ),
             Removal::AppImage => (
-                "退出后会清理勾选的数据，以及 GiliGili 为此镜像创建的桌面关联。随后可在文件管理器中手动移除 AppImage。".to_owned(),
+                "退出后会清理勾选的数据，以及 GiliGili 为此镜像创建的桌面关联和终端命令。随后可在文件管理器中手动移除 AppImage。".to_owned(),
                 "退出并定位 AppImage",
                 "手动移除",
             ),

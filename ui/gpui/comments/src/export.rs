@@ -184,8 +184,9 @@ impl CommentsView {
             prefs: self.prefs.clone(),
             blocked: self
                 .blocked
+                .uids()
                 .iter()
-                .map(|author| author.uid)
+                .copied()
                 .chain(self.platform.0.iter().copied())
                 .collect(),
             description: self.content.source().is_none().then(|| content.description.clone()),
@@ -359,31 +360,17 @@ fn offer_save(result: Exported, name: String, window: &mut Window, cx: &mut App)
 }
 
 fn save_as(image: Arc<Image>, name: &str, window: &mut Window, cx: &mut App) {
-    let dir = export::prompt_directory(export::ExportKind::Card);
-    let prompt = cx.prompt_for_new_path(&dir, Some(name));
+    use std::io::Write;
+    let name = name.to_owned();
     window
         .spawn(cx, async move |cx| {
-            let result = match prompt.await {
-                Ok(Ok(Some(mut path))) => {
-                    if path.extension().is_none() {
-                        path.set_extension("png");
-                    }
-                    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
-                        cx.background_executor()
-                            .spawn(async move {
-                                export::save_png_bytes(&path, &image.bytes)?;
-                                Ok(format!("评论长图已保存到 {}", export::display_path(&path)))
-                            })
-                            .await
-                    } else {
-                        Err("文件名需以 .png 结尾。".into())
-                    }
-                }
-                Ok(Err(error)) => Err(error.to_string()),
-                _ => return,
-            };
+            let result = export::save_file(export::ExportKind::Png, name, true, cx, move |file| {
+                file.write_all(image.bytes()).map_err(|error| error.to_string())
+            })
+            .await;
             let _ = cx.update(|window, cx| match result {
-                Ok(message) => window.push_notification(message, cx),
+                Ok(Some(path)) => export::notify_saved("评论长图", &path, window, cx),
+                Ok(None) => {}
                 Err(error) => window.push_notification(
                     Notification::error(format!("无法保存评论长图。{error}"))
                         .delivery(NotificationDelivery::InApp),

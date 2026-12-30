@@ -189,7 +189,7 @@ impl Authorizer {
             .child(div().min_w_0().truncate().child(self.account.name.clone()))
             .children(
                 self.main
-                    .then(|| ui::badge(palette, "主账号", Some(palette.info), true)),
+                    .then(|| ui::badge(palette, "主账号", Some(palette.author_badge), true)),
             )
     }
 }

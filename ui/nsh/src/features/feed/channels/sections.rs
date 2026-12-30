@@ -5,8 +5,8 @@ use crate::kit::{
     sheet::{Popover, option_row, sheet_key},
 };
 use app_core::{feed::WeeklyIssue, pgc_browse::IndexField};
-use mobile_client::catalog::channels::FollowQuery;
-use mobile_client::live::{self, LiveArea};
+use nsh_client::catalog::channels::FollowQuery;
+use nsh_client::live::{self, LiveArea};
 use ui_model::navigation::AreaSelection;
 use ui_nsh_widgets::browse;
 
@@ -23,6 +23,12 @@ pub(in crate::features::feed) struct Sections {
 }
 
 const FILMS: [FilmCategory; 4] = FilmTab::CATEGORIES;
+pub(in crate::features::feed) const FOLLOW_STATUSES: [Option<FollowStatus>; 4] = [
+    None,
+    Some(FollowStatus::Plan),
+    Some(FollowStatus::Watching),
+    Some(FollowStatus::Finished),
+];
 
 #[derive(Clone, Copy)]
 enum Entry {
@@ -77,36 +83,77 @@ impl Sections {
                 {
                     return;
                 }
-                b.shell.load(
-                    self.request,
-                    Priority::Interactive,
-                    move |app| series::index_filters(app, category),
-                    move |response| {
-                        if let Ok(filters) = response {
+                let mode = if refresh {
+                    app_core::snapshots::SnapshotLoad::Refresh
+                } else {
+                    app_core::snapshots::SnapshotLoad::Open
+                };
+                let client = b.shell.client.get();
+                self.request.start(async move {
+                    match client
+                        .read(Priority::Interactive, move |app| {
+                            series::index_filters_with_mode(app, category, mode)
+                        })
+                        .await
+                    {
+                        Ok((filters, stale)) => {
                             self.filters.replace(Some((category, filters)));
                             self.version.update(|n| *n += 1);
-                        } else {
-                            self.failed.set(true);
+                            if stale
+                                && let Ok((fresh, _)) = client
+                                    .read(Priority::Background, move |app| {
+                                        series::index_filters_with_mode(
+                                            app,
+                                            category,
+                                            app_core::snapshots::SnapshotLoad::Refresh,
+                                        )
+                                    })
+                                    .await
+                            {
+                                self.filters.replace(Some((category, fresh)));
+                                self.version.update(|n| *n += 1);
+                            }
                         }
-                    },
-                );
+                        Err(_) => self.failed.set(true),
+                    }
+                });
             }
             Browse::Channel(Channel::Weekly(_))
                 if refresh || self.issues.with(|v| v.is_empty()) =>
             {
-                b.shell.load(
-                    self.request,
-                    Priority::Interactive,
-                    directory::issues,
-                    move |response| {
-                        if let Ok(issues) = response {
+                let mode = if refresh {
+                    app_core::snapshots::SnapshotLoad::Refresh
+                } else {
+                    app_core::snapshots::SnapshotLoad::Open
+                };
+                let client = b.shell.client.get();
+                self.request.start(async move {
+                    match client
+                        .read(Priority::Interactive, move |app| {
+                            directory::issues_with_mode(app, mode)
+                        })
+                        .await
+                    {
+                        Ok((issues, stale)) => {
                             self.issues.replace(issues);
                             self.version.update(|n| *n += 1);
-                        } else {
-                            self.failed.set(true);
+                            if stale
+                                && let Ok((fresh, _)) = client
+                                    .read(Priority::Background, move |app| {
+                                        directory::issues_with_mode(
+                                            app,
+                                            app_core::snapshots::SnapshotLoad::Refresh,
+                                        )
+                                    })
+                                    .await
+                            {
+                                self.issues.replace(fresh);
+                                self.version.update(|n| *n += 1);
+                            }
                         }
-                    },
-                );
+                        Err(_) => self.failed.set(true),
+                    }
+                });
             }
             _ => {}
         }
@@ -131,9 +178,32 @@ impl Sections {
         refresh: bool,
     ) -> Result<Browse, RequestError> {
         if refresh || self.areas.with(|areas| areas.is_empty()) {
-            let areas = client.read(Priority::Interactive, live::areas).await?;
+            let mode = if refresh {
+                app_core::snapshots::SnapshotLoad::Refresh
+            } else {
+                app_core::snapshots::SnapshotLoad::Open
+            };
+            let (areas, stale) = client
+                .read(Priority::Interactive, move |app| {
+                    live::areas_with_mode(app, mode)
+                })
+                .await?;
             self.areas.replace(areas);
             self.version.update(|n| *n += 1);
+            if stale {
+                let bg_client = client.clone();
+                self.request.start(async move {
+                    if let Ok((fresh, _)) = bg_client
+                        .read(Priority::Background, |app| {
+                            live::areas_with_mode(app, app_core::snapshots::SnapshotLoad::Refresh)
+                        })
+                        .await
+                    {
+                        self.areas.replace(fresh);
+                        self.version.update(|n| *n += 1);
+                    }
+                });
+            }
         }
         let previous = match section {
             LiveSection::Area { parent, child } => Some(AreaSelection { parent, child }),
@@ -223,8 +293,8 @@ impl Sections {
                 entries
             }),
             Browse::Channel(Channel::Following(query)) => {
-                let mut entries: Vec<_> = std::iter::once(None)
-                    .chain(FollowStatus::FOLLOWING.into_iter().map(Some))
+                let mut entries: Vec<_> = FOLLOW_STATUSES
+                    .into_iter()
                     .map(|status| Entry::Follow(FollowQuery { status, ..*query }))
                     .collect();
                 entries.push(Entry::FollowUpdates);
@@ -269,8 +339,7 @@ impl Sections {
 
     fn active(self, entry: Entry, route: &Browse) -> bool {
         match (entry, route) {
-            (Entry::Rank(rank), Browse::Home(Home::Ranking)) => rank == RankCategory::All,
-            (Entry::Rank(rank), Browse::Channel(Channel::Rank(current))) => rank == *current,
+            (Entry::Rank(rank), _) => ranking::category(route) == Some(rank),
             (Entry::Follow(query), Browse::Channel(Channel::Following(current))) => {
                 query == *current
             }
@@ -321,14 +390,7 @@ impl Sections {
             return;
         };
         match entry {
-            Entry::Rank(rank) => self.go(
-                b,
-                if rank == RankCategory::All {
-                    Browse::Home(Home::Ranking)
-                } else {
-                    Browse::Channel(Channel::Rank(rank))
-                },
-            ),
+            Entry::Rank(rank) => ranking::visit(b, rank),
             Entry::Follow(query) => self.go(b, Browse::Channel(Channel::Following(query))),
             Entry::FollowUpdates => {
                 if let Browse::Channel(Channel::Following(query)) = route {

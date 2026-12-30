@@ -460,10 +460,7 @@ impl Details {
         let tab = tabs.iter().copied().find(|t| {
             matches!(t, Tab::Queue | Tab::Parts | Tab::Collection) && self.count_for(*t) > 1
         })?;
-        Some((
-            tab,
-            self.count_for(tab) - usize::from(tab == Tab::Collection),
-        ))
+        Some((tab, self.count_for(tab) - self.episode_offset(tab)))
     }
 
     pub(super) fn sidebar_episode(self, tab: Tab, index: usize) -> Option<widgets::Episode> {
@@ -512,6 +509,8 @@ impl Details {
                 }
             }
             Tab::Collection => {
+                let index = self.collection_position(index);
+                number = format!("{:02}", index + 1);
                 let entry = data.video.collection.as_ref()?.episodes.get(index)?;
                 (
                     entry.title.clone(),
@@ -707,6 +706,6 @@ impl Details {
     }
 
     pub(super) fn choose_preview(self, tab: Tab, index: usize) {
-        self.choose_in(tab, index + usize::from(tab == Tab::Collection));
+        self.choose_in(tab, index + self.episode_offset(tab));
     }
 }

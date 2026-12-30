@@ -3,7 +3,7 @@ use crate::picker::{Choice, Picker};
 use app_core::danmaku::{Draft, SendColor, SendMode, SendSize};
 use app_core::pgc_reviews::{OwnShortReview, ReviewScore, SHORT_REVIEW_LIMIT, ShortReviewAction};
 use app_core::{pgc::FollowStatus, video::CoinAmount};
-use mobile_client::catalog::engagement::{self, Edit, Follow, Status};
+use nsh_client::catalog::engagement::{self, Edit, Follow, Status};
 use reviews::Reviews;
 
 pub(super) fn season_verb(data: &Detail) -> &'static str {
@@ -44,6 +44,13 @@ struct DanmakuKey {
 }
 
 #[derive(Clone)]
+struct Triple {
+    status: Status,
+    target: app_core::video::VideoTarget,
+    episode: Option<std::num::NonZeroU64>,
+}
+
+#[derive(Clone)]
 enum Action {
     CopyRow(String),
     RowVote(DanmakuKey, bool),
@@ -51,7 +58,6 @@ enum Action {
     ConfirmRecall(DanmakuKey),
     Report(DanmakuKey),
     Reason(DanmakuKey, i32),
-    ConfirmReport(DanmakuKey, i32, String),
     Cancel,
     React(Button),
     Send(Draft, std::num::NonZeroU64, std::num::NonZeroU64),
@@ -61,13 +67,13 @@ enum Action {
     Qr,
     Compose,
     DanmakuList,
-    Login,
-    Unfollow(Follow),
     Watch,
-    Triple(Status),
+    Triple(Triple),
     Folders,
     Dislike,
     Notes,
+    NoteEditor(String),
+    ReportVideo(String),
     Web(String),
     Subscribe(engagement::Subscription, FollowStatus),
     Edit(Status, Edit),
@@ -80,9 +86,10 @@ impl Action {
         use crate::theme::icons::*;
         match self {
             Self::CopyRow(_) => COPY,
-            Self::RowVote(..) | Self::Edit(_, Edit::Like) | Self::Triple(_) => THUMB,
+            Self::RowVote(..) | Self::Edit(_, Edit::Like) => THUMB,
+            Self::Triple(_) => triple_icon(),
             Self::Recall(..) | Self::ConfirmRecall(_) => UNDO,
-            Self::Report(_) | Self::Reason(..) | Self::ConfirmReport(..) => FLAG,
+            Self::Report(_) | Self::ReportVideo(_) | Self::Reason(..) => FLAG,
             Self::Cancel => CLOSE,
             Self::React(button) => button.info().2,
             Self::Send(..) | Self::ShareDm(_) => SEND,
@@ -91,12 +98,11 @@ impl Action {
             Self::Qr => QR_CODE,
             Self::Compose => COMPOSE,
             Self::DanmakuList => DANMAKU_ON,
-            Self::Login => LOG_IN,
-            Self::Unfollow(_) => REMOVE,
             Self::Watch => WATCH_LATER,
             Self::Folders => STAR,
             Self::Dislike | Self::Edit(_, Edit::Dislike) => DISLIKE,
             Self::Notes => NOTES,
+            Self::NoteEditor(_) => EDIT,
             Self::Web(_) => EXTERNAL,
             Self::Subscribe(..) => HEART,
             Self::Edit(_, Edit::Coin(CoinAmount::Two) | Edit::CoinLike(CoinAmount::Two)) => {
@@ -110,9 +116,30 @@ impl Action {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum BalanceLoad {
+    Loading,
+    Ready(Option<app_core::space::account::CoinBalance>),
+    Failed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CoinOrigin {
+    Detail,
+    Theater,
+    Centered,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CoinSheet {
+    status: Status,
+    origin: CoinOrigin,
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::features::detail) struct Panel {
     status: Signal<State<Status>>,
+    pub(super) triple_motion: widgets::TripleMotion,
     follow: Signal<State<Follow>>,
     subscription: Signal<State<engagement::Subscription>>,
     watch_later: Signal<Option<bool>>,
@@ -123,11 +150,18 @@ pub(in crate::features::detail) struct Panel {
     read: Task,
     owner_read: Task,
     folders: Task,
+    coin_balance_task: Task,
     write: Task,
     busy: Signal<bool>,
     menu: Picker,
     actions: Stored<Vec<Action>>,
     open: Signal<bool>,
+    coin_anchor: ElementRef,
+    theater_coin_anchor: ElementRef,
+    coin_picker: Signal<Option<CoinSheet>>,
+    coin_balance: Signal<BalanceLoad>,
+    coin_also_like: Signal<bool>,
+    coin_focus: Signal<usize>,
     reviews: Reviews,
     share_card: Signal<Option<app_core::messages::ShareCard>>,
     own_review: Signal<Option<OwnShortReview>>,
@@ -151,6 +185,7 @@ impl Panel {
     pub(in crate::features::detail) fn new(shell: Shell) -> Self {
         Self {
             status: signal(State::Loading),
+            triple_motion: widgets::TripleMotion::default(),
             follow: signal(State::Loading),
             subscription: signal(State::Loading),
             watch_later: signal(None),
@@ -161,11 +196,18 @@ impl Panel {
             read: Task::new(),
             owner_read: Task::new(),
             folders: Task::new(),
+            coin_balance_task: Task::new(),
             write: Task::new(),
             busy: signal(false),
             menu: Picker::for_shell(shell),
             actions: stored(Vec::new()),
             open: signal(false),
+            coin_anchor: element_ref(),
+            theater_coin_anchor: element_ref(),
+            coin_picker: signal(None),
+            coin_balance: signal(BalanceLoad::Loading),
+            coin_also_like: signal(true),
+            coin_focus: signal(0),
             reviews: Reviews::new(),
             share_card: signal_with(None, SignalEquals::Never),
             own_review: signal_with(None, SignalEquals::Never),
@@ -186,13 +228,25 @@ impl Panel {
         }
     }
 
+    pub(super) fn coin_anchor(self) -> ElementRef {
+        self.coin_anchor
+    }
+
+    pub(super) fn theater_coin_anchor(self) -> ElementRef {
+        self.theater_coin_anchor
+    }
+
     pub(in crate::features::detail) fn bind(self, d: Details) {
         let tags = Task::new();
         let fans = Task::new();
         effect(move || {
             let epoch = d.shell.identity_epoch.get();
             untracked(|| {
+                self.triple_motion.reset();
                 self.folders.cancel();
+                self.coin_balance_task.cancel();
+                self.coin_picker.set(None);
+                self.coin_balance.set(BalanceLoad::Loading);
                 self.reviews.reset();
                 self.own_review.set(None);
                 self.review_editor.set(false);
@@ -273,6 +327,15 @@ impl Panel {
     pub(super) fn set_ready_for_test(self, status: Status) {
         self.read.cancel();
         self.status.set(State::Ready(status));
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_coin_balance_for_test(
+        self,
+        balance: Option<app_core::space::account::CoinBalance>,
+    ) {
+        self.coin_balance_task.cancel();
+        self.coin_balance.set(BalanceLoad::Ready(balance));
     }
 
     #[cfg(test)]
@@ -424,22 +487,14 @@ impl Panel {
     }
 
     fn account_needed(self, d: Details) {
-        let mut rows = vec![];
-        if d.shell.secure_storage {
-            rows.push((Choice::new("登录主账号", "", false), Action::Login));
-        }
-        if rows.is_empty() {
-            d.player.message("当前设备不支持账号登录");
-            return;
-        }
-        self.present("需要登录主账号", rows);
+        d.action_login();
     }
 
     pub(super) fn row_menu(self, d: Details, index: usize) {
         let rows = d.player.danmaku_rows();
         let Some(row) = rows.get(index) else { return };
         let mut items = Vec::new();
-        if d.shell.clipboard {
+        if d.shell.caps.clipboard {
             items.push((
                 Choice::new("复制弹幕", row.text.clone(), false),
                 Action::CopyRow(row.text.clone()),
@@ -505,13 +560,7 @@ impl Panel {
         self.commit(
             d,
             move |app| {
-                mobile_client::comments::recall_danmaku(
-                    app,
-                    &data.video.bvid,
-                    key.cid,
-                    key.id,
-                    actor,
-                )
+                nsh_client::comments::recall_danmaku(app, &data.video.bvid, key.cid, key.id, actor)
             },
             move |_| {
                 d.player.recall_danmaku_local(key.id);
@@ -562,16 +611,12 @@ impl Panel {
         );
     }
 
-    fn confirm_report(self, key: DanmakuKey, reason: i32, detail: String) {
-        self.present(
-            "确认举报这条弹幕？",
-            vec![
-                (Choice::new("取消", "", false), Action::Cancel),
-                (
-                    Choice::new("提交举报", detail.clone(), false),
-                    Action::ConfirmReport(key, reason, detail),
-                ),
-            ],
+    fn submit_report(self, d: Details, key: DanmakuKey, reason: i32, detail: String) {
+        self.row_action(
+            d,
+            key,
+            app_core::danmaku::Action::Report { reason, detail },
+            "举报已提交",
         );
     }
 
@@ -582,7 +627,14 @@ impl Panel {
         }
         match action {
             Shortcut::Like => self.tap(d, Button::Like),
-            Shortcut::Coin => self.tap(d, Button::Coin),
+            Shortcut::Coin => self.tap_coin(
+                d,
+                if d.theater_sidebar_visible() {
+                    CoinOrigin::Theater
+                } else {
+                    CoinOrigin::Detail
+                },
+            ),
             Shortcut::Favorite => self.tap(d, Button::Favorite),
             Shortcut::ToggleOwnerFollow if d.data.get().series().is_some() => {
                 self.tap(d, Button::Subscribe)
@@ -628,7 +680,7 @@ impl Panel {
         };
         let mut rows = vec![];
         if !d.shell.tv
-            && d.shell.secure_storage
+            && d.shell.caps.secure_storage
             && let Some(card) = Self::share_card_for_detail(d, &address)
         {
             rows.push((
@@ -636,7 +688,7 @@ impl Panel {
                 Action::ShareDm(card),
             ));
         }
-        if d.shell.clipboard {
+        if d.shell.caps.clipboard {
             rows.push((
                 Choice::new("复制链接", "", false),
                 Action::Copy(address.clone()),
@@ -1140,13 +1192,13 @@ impl Panel {
         }
     }
 
-    fn note_editor_choice_for_video(
+    pub(super) fn note_editor_choice_for_video(
         supported: bool,
         is_upload: bool,
         video: &app_core::VideoDetail,
     ) -> Option<(Choice, String)> {
         notes::editor_url_for_video(supported, is_upload, video)
-            .map(|url| (Choice::new("新建/编辑笔记", "在浏览器打开", false), url))
+            .map(|url| (Choice::new("新建/编辑笔记", "", false), url))
     }
 
     fn note_editor_choice(supported: bool, detail: &Detail) -> Option<(Choice, String)> {
@@ -1171,7 +1223,7 @@ impl Panel {
         if let Some((choice, url)) =
             Self::note_editor_choice(!d.shell.policy_untracked().is_tv(), &d.data.get())
         {
-            items.push((choice, Action::Web(url)));
+            items.push((choice, Action::NoteEditor(url)));
         }
         if let State::Ready(status) = self.status.get_untracked() {
             items.push((
@@ -1191,20 +1243,46 @@ impl Panel {
         }
         if let Some(target) = d.data.get().video.target() {
             items.push((
-                Choice::new("举报视频", "在浏览器打开", false),
-                Action::Web(target.report_url()),
+                Choice::new("举报视频", "", false),
+                Action::ReportVideo(target.report_url()),
             ));
         }
         self.present("更多操作", items);
     }
 
-    pub(super) fn prepare_triple(self, d: Details) -> Option<Status> {
+    pub(super) fn hold_to_triple(self, d: Details, target: View) -> View {
+        self.triple_motion.hold(
+            target,
+            move || {
+                d.shell.note_touch_input();
+                let request = self.prepare_triple(d)?;
+                crate::kit::trigger_haptic(
+                    d.shell.policy_untracked(),
+                    Haptic::Impact(HapticImpact::Light),
+                );
+                Some(request)
+            },
+            move |request| self.submit_triple(d, request),
+        )
+    }
+
+    fn prepare_triple(self, d: Details) -> Option<Triple> {
+        if self.busy.get_untracked() {
+            return None;
+        }
         match self.status.get_untracked() {
             State::Ready(s) if s.liked && s.coins > 0 && s.favorited => {
                 d.player.message("已完成三连");
                 None
             }
-            State::Ready(s) => Some(s),
+            State::Ready(status) => {
+                let data = d.data.get();
+                Some(Triple {
+                    status,
+                    target: data.video.target()?,
+                    episode: data.series().map(|s| s.selected),
+                })
+            }
             State::Guest => {
                 self.account_needed(d);
                 None
@@ -1217,16 +1295,31 @@ impl Panel {
         }
     }
 
-    pub(super) fn submit_triple(self, d: Details, s: Status) {
+    fn submit_triple(self, d: Details, request: Triple) {
+        let Triple {
+            status: s,
+            target,
+            episode,
+        } = request;
         let data = d.data.get();
-        let Some(target) = data.video.target() else {
+        if self.busy.get_untracked()
+            || self.status.get_untracked() != State::Ready(s)
+            || data.video.target().as_ref() != Some(&target)
+            || data.series().map(|s| s.selected) != episode
+        {
+            self.triple_motion.reset();
             return;
-        };
-        let episode = data.series().map(|s| s.selected);
+        }
+        self.triple_motion.pending();
         self.commit(
             d,
             move |app| engagement::triple(app, &target, episode, s),
             move |(updated, confirmed)| {
+                self.triple_motion.finish(
+                    updated.liked && !s.liked,
+                    updated.coins.saturating_sub(s.coins),
+                    updated.favorited && !s.favorited,
+                );
                 self.record(updated);
                 if confirmed && updated.liked && updated.coins > 0 && updated.favorited {
                     crate::kit::trigger_haptic(
@@ -1238,7 +1331,11 @@ impl Panel {
                     self.read_status(d);
                     "已提交三连，正在核对投币状态"
                 } else if updated.liked && updated.coins > 0 && updated.favorited {
-                    "三连成功"
+                    if s.liked || s.coins > 0 || s.favorited {
+                        "已补齐三连"
+                    } else {
+                        "三连成功"
+                    }
                 } else {
                     "三连未全部完成，请检查互动状态"
                 });
@@ -1284,6 +1381,104 @@ impl Panel {
         );
     }
 
+    pub(super) fn tap_theater_coin(self, d: Details) {
+        self.tap_coin(d, CoinOrigin::Theater);
+    }
+
+    fn tap_coin(self, d: Details, origin: CoinOrigin) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        let status = match self.status.get_untracked() {
+            State::Ready(s) => s,
+            State::Guest => return self.account_needed(d),
+            State::Loading => return d.player.message("正在读取互动状态"),
+            State::Failed => {
+                self.read_status(d);
+                return d.player.message("互动状态读取失败，正在重试");
+            }
+        };
+        self.open_coin(d, status, origin);
+    }
+
+    fn open_coin(self, d: Details, status: Status, origin: CoinOrigin) {
+        if !CoinAmount::One.fits(status.coins) {
+            d.player.message("已达投币上限");
+            return;
+        }
+        self.open.set(false);
+        self.coin_also_like.set(true);
+        self.coin_focus.set(0);
+        self.coin_balance.set(BalanceLoad::Loading);
+        self.coin_picker.set(Some(CoinSheet { status, origin }));
+        let epoch = d.shell.identity_epoch.get_untracked();
+        let actor = status.actor;
+        d.shell.load(
+            self.coin_balance_task,
+            Priority::Interactive,
+            move |app| engagement::coin_balance(app, actor),
+            move |result| {
+                if epoch != d.shell.identity_epoch.get_untracked()
+                    || self.coin_picker.get_untracked().is_none()
+                {
+                    return;
+                }
+                self.coin_balance.set(match result {
+                    Ok(balance) => BalanceLoad::Ready(balance),
+                    Err(_) => BalanceLoad::Failed,
+                });
+            },
+        );
+    }
+
+    fn close_coin(self) {
+        self.coin_balance_task.cancel();
+        self.coin_picker.set(None);
+    }
+
+    fn coin_choice(self, status: Status, amount: CoinAmount) -> ui_model::detail::CoinChoice {
+        let balance = match self.coin_balance.get() {
+            BalanceLoad::Ready(balance) => balance,
+            _ => None,
+        };
+        ui_model::detail::CoinChoice::evaluate(Some(status.coins), balance, amount)
+    }
+
+    fn submit_coin(self, d: Details, amount: CoinAmount) {
+        let Some(sheet) = self.coin_picker.get_untracked() else {
+            return;
+        };
+        if self.busy.get_untracked() {
+            return;
+        }
+        let balance = match self.coin_balance.get_untracked() {
+            BalanceLoad::Ready(balance) => balance,
+            _ => None,
+        };
+        match ui_model::detail::CoinChoice::evaluate(Some(sheet.status.coins), balance, amount) {
+            ui_model::detail::CoinChoice::Waiting => return,
+            ui_model::detail::CoinChoice::Available => {}
+            ui_model::detail::CoinChoice::Insufficient => {
+                d.player.message("硬币余额不足。");
+                return;
+            }
+            ui_model::detail::CoinChoice::Limit { remaining: 0 } => {
+                self.close_coin();
+                d.player.message("已达投币上限");
+                return;
+            }
+            ui_model::detail::CoinChoice::Limit { .. } => return,
+        }
+        let also_like = !sheet.status.liked && self.coin_also_like.get_untracked();
+        self.close_coin();
+        let edit = if also_like {
+            Edit::CoinLike(amount)
+        } else {
+            Edit::Coin(amount)
+        };
+        self.edit_video(d, sheet.status, edit);
+    }
+
     pub(super) fn tap(self, d: Details, button: Button) {
         if self.busy.get_untracked() {
             return;
@@ -1324,15 +1519,6 @@ impl Panel {
             Button::Download => return d.player.request_download(),
             Button::Share => return d.player.share_video(),
             Button::Follow => match self.follow.get_untracked() {
-                State::Ready(s) if s.following => {
-                    return self.present(
-                        "取消关注这位 UP 主？",
-                        vec![
-                            (Choice::new("取消", "", false), Action::Cancel),
-                            (Choice::new("取消关注", "", false), Action::Unfollow(s)),
-                        ],
-                    );
-                }
                 State::Ready(s) => return self.edit_follow(d, s),
                 State::Guest => return self.account_needed(d),
                 State::Loading => return d.player.message("正在读取关注状态"),
@@ -1354,37 +1540,7 @@ impl Panel {
         };
         match button {
             Button::Like => self.edit_video(d, status, Edit::Like),
-            Button::Coin => {
-                let mut rows = vec![(Choice::new("取消", "", false), Action::Cancel)];
-                for amount in [CoinAmount::One, CoinAmount::Two] {
-                    if amount.fits(status.coins) {
-                        rows.push((
-                            Choice::new(
-                                format!("确认投 {} 枚硬币", amount.count()),
-                                ui_model::detail::CoinChoice::Available.subtitle(amount.count()),
-                                false,
-                            ),
-                            Action::Edit(status, Edit::Coin(amount)),
-                        ));
-                        if !status.liked {
-                            rows.push((
-                                Choice::new(
-                                    format!("投 {} 枚并点赞", amount.count()),
-                                    ui_model::detail::CoinChoice::Available
-                                        .subtitle(amount.count()),
-                                    false,
-                                ),
-                                Action::Edit(status, Edit::CoinLike(amount)),
-                            ));
-                        }
-                    }
-                }
-                if rows.len() == 1 {
-                    d.player.message("已达投币上限");
-                } else {
-                    self.present("投币后不可撤回", rows);
-                }
-            }
+            Button::Coin => self.open_coin(d, status, CoinOrigin::Detail),
             Button::Favorite => {
                 if let Some(folder) = d
                     .shell
@@ -1541,6 +1697,9 @@ impl Panel {
                 return;
             }
             self.busy.set(false);
+            if result.is_err() {
+                self.triple_motion.reset();
+            }
             match result {
                 Ok(value) => done(value),
                 Err(RequestError::SignIn(_)) => self.account_needed(d),
@@ -1597,17 +1756,12 @@ impl Panel {
                 self.reason.set(String::new());
                 self.report.set(Some(key));
             }
-            Some(Action::Reason(key, reason)) => self.confirm_report(key, reason, String::new()),
-            Some(Action::ConfirmReport(key, reason, detail)) => self.row_action(
-                d,
-                key,
-                app_core::danmaku::Action::Report { reason, detail },
-                "举报已提交",
-            ),
+            Some(Action::Reason(key, reason)) => self.submit_report(d, key, reason, String::new()),
             Some(Action::Copy(address)) => d.player.copy_address(address, false),
             Some(Action::ShareDm(card)) => self.share_card.set(Some(card)),
             Some(Action::Qr) => d.player.share_video(),
             Some(Action::React(Button::Share)) => self.share(d),
+            Some(Action::React(Button::Coin)) => self.tap_coin(d, CoinOrigin::Centered),
             Some(Action::React(button)) => self.tap(d, button),
             Some(Action::Compose) => self.compose(d),
             Some(Action::DanmakuList) => {
@@ -1628,14 +1782,28 @@ impl Panel {
                     }
                 }
             }
+            Some(Action::NoteEditor(url)) => {
+                d.shell.open_web(
+                    crate::features::web::WebRequest::bilibili(url)
+                        .title("新建/编辑笔记")
+                        .on_close(move || d.refresh_notes())
+                        .on_error(move |msg| d.player.message(msg.to_owned())),
+                );
+            }
+            Some(Action::ReportVideo(url)) => {
+                d.shell.open_web(
+                    crate::features::web::WebRequest::bilibili(url)
+                        .title("举报视频")
+                        .on_error(move |msg| d.player.message(msg.to_owned())),
+                );
+            }
             Some(Action::Web(url)) => {
-                self.write.owner.run(|| {
-                    spawn(async move {
-                        if !open_url(url).await {
-                            d.player.message("无法打开链接");
-                        }
-                    });
-                });
+                d.shell.open_external_url(
+                    url,
+                    Some(std::rc::Rc::new(move |msg| {
+                        d.player.message(msg.to_owned())
+                    })),
+                );
             }
             Some(Action::Subscribe(old, next)) if old.status != next => {
                 self.submit_subscribe(d, old, next);
@@ -1651,13 +1819,11 @@ impl Panel {
                     d.player.message("正在读取互动状态");
                 }
             },
-            Some(Action::Login) => d.action_login(),
             Some(Action::Edit(status, edit)) => self.edit_video(d, status, edit),
-            Some(Action::Unfollow(s)) => self.edit_follow(d, s),
-            Some(Action::Play(target)) => d.text_action(mobile_client::rich::Action::Open(target)),
-            Some(Action::Author(id)) => d.text_action(mobile_client::rich::Action::Open(
-                Target::Creator(id.into()),
-            )),
+            Some(Action::Play(target)) => d.text_action(nsh_client::rich::Action::Open(target)),
+            Some(Action::Author(id)) => {
+                d.text_action(nsh_client::rich::Action::Open(Target::Creator(id.into())))
+            }
             _ => {}
         }
     }
@@ -1693,6 +1859,7 @@ impl Panel {
         old: FollowStatus,
         updated: engagement::Subscription,
     ) {
+        self.owner_read.cancel();
         self.apply_subscription(d, old, updated);
     }
 
@@ -1707,19 +1874,23 @@ impl Panel {
     }
 
     #[cfg(test)]
-    pub(super) fn test_menu_open(self) -> bool {
-        self.open.get_untracked()
+    pub(super) fn test_login_open(self) -> bool {
+        self.login.get_untracked()
     }
 
     #[cfg(test)]
     pub(super) fn test_clear_busy(self) {
         self.write.cancel();
+        self.coin_balance_task.cancel();
         self.busy.set(false);
         self.open.set(false);
+        self.coin_picker.set(None);
+        self.login.set(false);
     }
 
     pub(in crate::features::detail) fn visible(self) -> bool {
         self.open.get()
+            || self.coin_picker.get().is_some()
             || self.reviews.visible()
             || self.share_card.get().is_some()
             || self.report.get().is_some()
@@ -1764,6 +1935,71 @@ impl Panel {
         if self.login.get_untracked() {
             return true;
         }
+        if let Some(sheet) = self.coin_picker.get_untracked() {
+            let has_like_toggle = !sheet.status.liked;
+            let two_available = CoinAmount::Two.fits(sheet.status.coins);
+            let at = self.coin_focus.get_untracked();
+            match key {
+                "back" => self.close_coin(),
+                "left" => {
+                    d.shell.note_key_event(key);
+                    if at == 1 {
+                        self.coin_focus.set(0);
+                    }
+                }
+                "right" => {
+                    d.shell.note_key_event(key);
+                    if at == 0 && two_available {
+                        self.coin_focus.set(1);
+                    }
+                }
+                "down" => {
+                    d.shell.note_key_event(key);
+                    if has_like_toggle && at < 2 {
+                        self.coin_focus.set(2);
+                    }
+                }
+                "up" => {
+                    d.shell.note_key_event(key);
+                    if at == 2 {
+                        self.coin_focus.set(0);
+                    }
+                }
+                "tab" => {
+                    d.shell.note_key_event(key);
+                    let next = match at {
+                        0 if two_available => 1,
+                        0 | 1 if has_like_toggle => 2,
+                        _ => 0,
+                    };
+                    self.coin_focus.set(next);
+                }
+                "shiftTab" => {
+                    d.shell.note_key_event(key);
+                    let next = match at {
+                        2 if two_available => 1,
+                        2 | 1 => 0,
+                        0 if has_like_toggle => 2,
+                        0 if two_available => 1,
+                        _ => 0,
+                    };
+                    self.coin_focus.set(next);
+                }
+                "ok" => {
+                    d.shell.note_key_event(key);
+                    match at {
+                        0 => self.submit_coin(d, CoinAmount::One),
+                        1 => self.submit_coin(d, CoinAmount::Two),
+                        2 if has_like_toggle => self.coin_also_like.update(|v| *v = !*v),
+                        _ => {}
+                    }
+                }
+                "1" => self.submit_coin(d, CoinAmount::One),
+                "2" => self.submit_coin(d, CoinAmount::Two),
+                _ => {}
+            }
+            return true;
+        }
         if !self.open.get_untracked() {
             return false;
         }
@@ -1783,6 +2019,10 @@ impl Panel {
                 self.menu
                     .view(move || self.open.set(false), move |i| self.choose(d, i))
                     .test_id("detail-actions-menu")
+            }))
+            .child(dynamic(move || {
+                let sheet = self.coin_picker.get()?;
+                Some(untracked(move || self.coin_popover(d, sheet)))
             }))
             .child(self.reviews.layer(d))
             .child(dynamic(move || {
@@ -1818,7 +2058,7 @@ impl Panel {
                             {
                                 self.report.set(None);
                                 dismiss_keyboard();
-                                self.confirm_report(key, 11, text.trim().into());
+                                self.submit_report(d, key, 11, text.trim().into());
                             }
                         },
                     )
@@ -1851,6 +2091,332 @@ impl Panel {
             }))
     }
 
+    fn coin_popover(self, d: Details, sheet: CoinSheet) -> View {
+        use ui_model::detail::CoinChoice;
+        let ctx = d.shell.ui_ctx;
+        let tv = d.shell.tv;
+        let status = sheet.status;
+        let dismiss = move || self.close_coin();
+        let hairline = move || px(1. / pixel_ratio().max(1.));
+        let pad = if tv { 18. } else { 14. };
+        let gap = if tv { 14. } else { 12. };
+
+        let anchor = if tv {
+            None
+        } else {
+            match sheet.origin {
+                CoinOrigin::Detail
+                    if !d.player_fills_window() && self.coin_anchor.node().is_some() =>
+                {
+                    Some(self.coin_anchor)
+                }
+                CoinOrigin::Theater if self.theater_coin_anchor.node().is_some() => {
+                    Some(self.theater_coin_anchor)
+                }
+                _ => None,
+            }
+        };
+
+        let width = move || {
+            let policy = ctx.get();
+            let target: f32 = if policy.is_tv() { 360. } else { 264. };
+            let margin = if policy.is_tv() { 48. } else { 24. };
+            px(target.min((policy.safe_width() - margin).max(220.)))
+        };
+
+        let header = view()
+            .w_full()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                text("投币支持 UP 主")
+                    .text_size(move || px(TypeScale::for_distance(ctx.get().distance).card_title))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(tokens::INK)
+                    .number_of_lines(1),
+            )
+            .child(
+                text(move || match self.coin_balance.get() {
+                    BalanceLoad::Ready(Some(balance)) => format!("余额 {balance}"),
+                    BalanceLoad::Loading => "余额查询中…".to_owned(),
+                    BalanceLoad::Ready(None) | BalanceLoad::Failed => "余额暂不可用".to_owned(),
+                })
+                .test_id("coin-balance")
+                .text_size(move || px(TypeScale::for_distance(ctx.get().distance).meta))
+                .text_color(tokens::MUTED)
+                .number_of_lines(1),
+            );
+
+        let options = view()
+            .w_full()
+            .flex_row()
+            .gap(px(if tv { 12. } else { 10. }))
+            .children(
+                [(0usize, CoinAmount::One), (1usize, CoinAmount::Two)]
+                    .into_iter()
+                    .map(move |(slot, amount)| {
+                        let count = amount.count();
+                        let choice = move || self.coin_choice(status, amount);
+                        let enabled = move || {
+                            !self.busy.get()
+                                && matches!(
+                                    choice(),
+                                    CoinChoice::Available | CoinChoice::Insufficient
+                                )
+                        };
+                        let dimmed = move || !enabled() || choice() == CoinChoice::Insufficient;
+                        let focused = move || self.coin_focus.get() == slot;
+                        let ring = move || shows_focus(ctx.get(), focused());
+                        let glyph = if count == 2 { COINS_DOUBLE } else { COINS };
+                        let tint = move || {
+                            if ring() {
+                                tokens::ACCENT.rgba()
+                            } else {
+                                tokens::INK.rgba()
+                            }
+                        };
+                        view()
+                            .test_id(if count == 1 {
+                                "coin-amount-1"
+                            } else {
+                                "coin-amount-2"
+                            })
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(if tv { 96. } else { 78. }))
+                            .px(px(8.))
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(if tv { 6. } else { 4. }))
+                            .rounded(px(tokens::radius::MD))
+                            .border(move || {
+                                px(if ring() {
+                                    focus_border_width(ctx.get())
+                                } else {
+                                    1.
+                                })
+                            })
+                            .border_color(move || {
+                                if ring() {
+                                    tokens::FOCUS_RING.rgba()
+                                } else {
+                                    tokens::BORDER.rgba()
+                                }
+                            })
+                            .bg(move || {
+                                if ring() {
+                                    tokens::FOCUS_SURFACE.rgba()
+                                } else {
+                                    tokens::SURFACE.rgba()
+                                }
+                            })
+                            .hover(move |s| {
+                                s.border_color(tokens::ACCENT.rgba())
+                                    .bg(tokens::ACCENT.rgba().opacity(0.10))
+                            })
+                            .active(|s| s.bg(tokens::PRESSED))
+                            .disabled(move || !enabled())
+                            .opacity(move || if dimmed() { 0.5_f32 } else { 1. })
+                            .role(AccessibilityRole::Button)
+                            .label(move || {
+                                format!("投 {count} 枚硬币，{}", choice().subtitle(count))
+                            })
+                            .accessibility_state(move || AccessibilityState {
+                                disabled: !enabled(),
+                                ..selection(ring())
+                            })
+                            .on_press(move || {
+                                d.shell.note_touch_input();
+                                self.submit_coin(d, amount);
+                            })
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .child(icon(glyph, if tv { 22. } else { 18. }, tint))
+                                    .child(
+                                        text(format!("{count} 枚"))
+                                            .text_size(move || {
+                                                px(TypeScale::for_distance(ctx.get().distance).body)
+                                            })
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(tint)
+                                            .number_of_lines(1),
+                                    ),
+                            )
+                            .child(
+                                text(move || choice().subtitle(count))
+                                    .text_size(move || {
+                                        px(if tv {
+                                            TypeScale::for_distance(ctx.get().distance).meta
+                                        } else {
+                                            11.5
+                                        })
+                                    })
+                                    .text_color(tokens::MUTED)
+                                    .number_of_lines(1),
+                            )
+                    }),
+            );
+
+        let also_like = (!status.liked).then(|| {
+            let checked = move || self.coin_also_like.get();
+            let focused = move || self.coin_focus.get() == 2;
+            let ring = move || shows_focus(ctx.get(), focused());
+            let box_size = if tv { 20. } else { 17. };
+            view()
+                .w_full()
+                .border_t(hairline)
+                .border_color(tokens::hairline)
+                .pt(px(if tv { 12. } else { 10. }))
+                .child(
+                    view()
+                        .test_id("coin-also-like")
+                        .w_full()
+                        .min_h(px(if tv { 44. } else { 32. }))
+                        .px(px(6.))
+                        .hit_slop(EdgeInsets {
+                            top: px(6.),
+                            bottom: px(6.),
+                            ..Default::default()
+                        })
+                        .rounded(px(tokens::radius::SM))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .border(move || {
+                            px(if ring() {
+                                focus_border_width(ctx.get())
+                            } else {
+                                0.
+                            })
+                        })
+                        .border_color(move || {
+                            if ring() {
+                                tokens::FOCUS_RING.rgba()
+                            } else {
+                                tokens::transparent()
+                            }
+                        })
+                        .bg(move || {
+                            if ring() {
+                                tokens::FOCUS_SURFACE.rgba()
+                            } else {
+                                tokens::transparent()
+                            }
+                        })
+                        .hover(|s| s.bg(tokens::HOVER))
+                        .active(|s| s.bg(tokens::PRESSED))
+                        .role(AccessibilityRole::Switch)
+                        .label("同时点赞视频")
+                        .accessibility_state(move || {
+                            crate::kit::controls::switch_state(checked(), ring(), true)
+                        })
+                        .on_press(move || {
+                            d.shell.note_touch_input();
+                            self.coin_also_like.update(|v| *v = !*v);
+                        })
+                        .child(
+                            view()
+                                .flex_none()
+                                .size(px(box_size))
+                                .rounded(px(4.))
+                                .items_center()
+                                .justify_center()
+                                .border(px(1.5))
+                                .border_color(move || {
+                                    if checked() {
+                                        tokens::ACCENT.rgba()
+                                    } else {
+                                        tokens::MUTED.rgba().opacity(0.6)
+                                    }
+                                })
+                                .bg(move || {
+                                    if checked() {
+                                        tokens::ACCENT.rgba()
+                                    } else {
+                                        tokens::transparent()
+                                    }
+                                })
+                                .child(when(checked, move || {
+                                    icon(DONE, if tv { 14. } else { 12. }, || {
+                                        tokens::ON_ACCENT.rgba()
+                                    })
+                                })),
+                        )
+                        .child(
+                            text("同时点赞视频")
+                                .text_size(move || {
+                                    px(TypeScale::for_distance(ctx.get().distance).label)
+                                })
+                                .text_color(tokens::INK)
+                                .number_of_lines(1),
+                        ),
+                )
+        });
+
+        let card = ui_nsh_widgets::sheet::popover_surface(
+            view()
+                .map(crate::kit::transition::dialog(ctx))
+                .test_id("video-coin-popover")
+                .w(width)
+                .p(px(pad))
+                .gap(px(gap))
+                .child(header)
+                .child(options)
+                .children(also_like),
+        );
+
+        if let Some(anchor) = anchor {
+            view()
+                .absolute()
+                .inset_0()
+                .child(
+                    overlay()
+                        .inset_0()
+                        .test_id("video-coin-backdrop")
+                        .bg(rgb(tokens::player::SCRIM).opacity(0.16))
+                        .focusable(false)
+                        .accessibility_elements_hidden(true)
+                        .on_wheel(|_: &WheelEvent| {})
+                        .on_press(move || {
+                            d.shell.note_touch_input();
+                            dismiss();
+                        }),
+                )
+                .child(
+                    overlay()
+                        .anchor(&anchor)
+                        .placement(Placement::Bottom)
+                        .align(Align::Center)
+                        .offset(px(8.))
+                        .margin(px(12.))
+                        .on_cancel(dismiss)
+                        .child(card),
+                )
+        } else {
+            ui_nsh_widgets::sheet::modal_backdrop(
+                rgb(tokens::player::SCRIM).opacity(0.52),
+                move || {
+                    d.shell.note_touch_input();
+                    dismiss();
+                },
+            )
+            .test_id("video-coin-backdrop")
+            .pt(move || px(ctx.get().overscan_padding().top))
+            .pb(move || px(ctx.get().overscan_padding().bottom))
+            .pl(move || px(ctx.get().overscan_padding().left))
+            .pr(move || px(ctx.get().overscan_padding().right))
+            .items_center()
+            .justify_center()
+            .child(card)
+        }
+    }
+
     pub(super) fn open_review_editor(self, d: Details) {
         let Some(media) = d.data.get().series().and_then(|s| s.info.media_id) else {
             return;
@@ -1863,7 +2429,7 @@ impl Panel {
         d.shell.load(
             self.folders,
             Priority::Interactive,
-            move |app| mobile_client::series::own_short_review(app, media),
+            move |app| nsh_client::series::own_short_review(app, media),
             move |result| {
                 if epoch != d.shell.identity_epoch.get_untracked() {
                     return;
@@ -1924,7 +2490,7 @@ impl Panel {
         self.write.start(async move {
             let result = client
                 .write(move |app| {
-                    mobile_client::series::submit_short_review(app, media, action, score, content)
+                    nsh_client::series::submit_short_review(app, media, action, score, content)
                 })
                 .await;
             if epoch != d.shell.identity_epoch.get_untracked() {
@@ -2162,7 +2728,7 @@ impl Panel {
                         .justify_center()
                         .bg(move || {
                             if self.review_score.get().is_some() && !self.busy.get() {
-                                tokens::ACCENT.rgba()
+                                tokens::ACCENT_FILL.rgba()
                             } else {
                                 tokens::RAISED.rgba()
                             }
@@ -2215,7 +2781,7 @@ impl Panel {
 impl Details {
     pub(in crate::features::detail) fn action_login(self) {
         if let Some(panel) = self.workspace.actions() {
-            if !self.shell.secure_storage {
+            if !self.shell.caps.secure_storage {
                 return self.player.message("当前设备不支持账号登录");
             }
             self.player.key("pause");
@@ -2244,36 +2810,6 @@ mod tests {
         assert_eq!(removed.label, "加入稍后再看");
         assert_eq!(removed.detail, "");
         assert!(!removed.selected);
-    }
-
-    #[test]
-    fn detail_note_editor_menu_choice_only_appears_on_supported_uploads() {
-        let video = app_core::VideoDetail {
-            bvid: app_core::links::Bvid::parse("BV17x411w7KC").unwrap(),
-            aid: std::num::NonZeroU64::new(42),
-            title: "视频".into(),
-            description: String::new(),
-            owner: "作者".into(),
-            owner_id: None,
-            owner_avatar: None,
-            cover: None,
-            stats: None,
-            published_at: None,
-            staff: vec![],
-            supporter: Default::default(),
-            warning: None,
-            collection: None,
-            interactive: false,
-            redirected_episode: None,
-            parts: vec![],
-            playback: Ok(()),
-        };
-        let (choice, url) = Panel::note_editor_choice_for_video(true, true, &video).unwrap();
-        assert_eq!(choice.label, "新建/编辑笔记");
-        assert_eq!(choice.detail, "在浏览器打开");
-        assert!(url.contains("oid=42"));
-        assert!(Panel::note_editor_choice_for_video(false, true, &video).is_none());
-        assert!(Panel::note_editor_choice_for_video(true, false, &video).is_none());
     }
 
     #[test]

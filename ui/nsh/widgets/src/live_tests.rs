@@ -39,13 +39,13 @@ fn follow_press_updates_anchor() -> Result<(), &'static str> {
     core.mount_root(&Root::of::<Fixture>());
     let batch = core.commit().ok_or("initial render")?;
     assert!(batch.items.iter().any(|item| match item {
-        nsh_core::MountItem::Text { text, .. } if text.text == "＋ 关注" =>
+        nsh_core::MountItem::Text { text, .. } if text.text == "+ 关注" =>
             text.spans.first().is_some_and(
                 |span| span.style.color == crate::tokens::UiPalette::default().ink.to_packed()
             ),
         _ => false,
     }));
-    let id = node(&batch, "＋ 关注").ok_or("follow")?;
+    let id = node(&batch, "+ 关注").ok_or("follow")?;
     let before = core.measure(id).ok_or("follow bounds")?;
     core.component_event(id, EventKind::Press, &EventPayload::None);
     let update = core.commit().ok_or("update")?;
@@ -249,6 +249,8 @@ fn mounted_chat_expands_highlight_and_sends_emote_draft() -> Result<(), &'static
     let batch = core.commit().ok_or("initial render")?;
     assert!(!has_text(&batch, "星 7"));
     node(&batch, "[花]").ok_or("[花]")?;
+    let selected = crate::test_support::press(&mut core, &batch, "live-row-7")?;
+    assert!(has_text(&selected, "selected:7"));
     core.component_event(
         node(&batch, "live-super-chat").ok_or("live-super-chat")?,
         EventKind::Press,
@@ -411,17 +413,62 @@ fn anchor_bar_toggles_collapsible_details() -> Result<(), &'static str> {
 }
 
 #[test]
-fn pressing_chat_row_emits_message_action() -> Result<(), &'static str> {
+fn chat_feed_ring_buffer_shift_reuses_unchanged_rows() -> Result<(), &'static str> {
+    #[component]
+    fn RingBufferFixture() -> impl IntoElement {
+        let draft = crate::composer::Draft::new();
+        let make = |k: u64| {
+            std::sync::Arc::new(Message {
+                key: k,
+                sender: std::num::NonZeroU64::new(100 + (k % 13)),
+                author: format!("观众{k}"),
+                medal: None,
+                parts: vec![Run::Plain(format!("第 {k} 条消息"))],
+            })
+        };
+        let state = signal(Chat {
+            rows: (1..=128).map(make).collect(),
+            ..Default::default()
+        });
+        let next = stored(129u64);
+        on_host_event("batch", move |_| {
+            let start = next.get();
+            next.replace(start + 4);
+            state.update(|chat| {
+                let mut rows = chat.rows.clone();
+                rows.drain(..4);
+                rows.extend((start..start + 4).map(make));
+                chat.rows = rows;
+            });
+        });
+        view().size_full().child(chat_panel(
+            computed(ControlStyle::default),
+            computed(move || state.get()),
+            draft,
+            |_| {},
+        ))
+    }
+
     let mut core = Core::new(
         ApproxTextEngine,
         Size {
-            width: px(340.),
-            height: px(620.),
+            width: px(390.),
+            height: px(500.),
         },
     );
-    core.mount_root(&Root::of::<ChatFixture>());
-    let batch = core.commit().ok_or("chat")?;
-    let updated = crate::test_support::press(&mut core, &batch, "live-row-7")?;
-    assert!(has_text(&updated, "selected:7"));
+    core.mount_root(&Root::of::<RingBufferFixture>());
+    let _ = core.commit().ok_or("initial")?;
+    let _ = core.commit();
+    let before = core.work_counts();
+    for _ in 0..20 {
+        core.host_event("batch", &nsh_core::JsonValue::Null);
+        let _ = core.commit();
+    }
+    let delta = core.work_counts().since(before);
+    assert!(
+        delta.text_prepares <= 120,
+        "expected keyed reuse on ring-buffer shift, got text_prepares={}",
+        delta.text_prepares
+    );
     Ok(())
 }

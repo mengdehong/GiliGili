@@ -1,7 +1,7 @@
 use super::*;
 use crate::kit::sheet::{SheetConfig, adaptive_sheet, confirmation_dialog, confirmation_key};
 use crate::theme::icons;
-use mobile_client::catalog::engagement;
+use nsh_client::catalog::engagement;
 
 #[derive(Clone, Copy)]
 enum FolderMenuAction {
@@ -168,7 +168,7 @@ impl Directory {
                     Choice::new("分享收藏夹", "分享到动态或复制链接", false).icon(icons::SHARE),
                 );
             }
-            if b.shell.clipboard {
+            if b.shell.caps.clipboard {
                 actions.push(FolderMenuAction::CopyLink);
                 choices.push(Choice::new("复制收藏夹链接", "", false).icon(icons::LINK));
             }
@@ -197,7 +197,7 @@ impl Directory {
                 choices.push(
                     Choice::new("分享收藏夹", "分享到动态或复制链接", false).icon(icons::SHARE),
                 );
-                if b.shell.clipboard {
+                if b.shell.caps.clipboard {
                     actions.push(FolderMenuAction::CopyLink);
                     choices.push(Choice::new("复制收藏夹链接", "", false).icon(icons::LINK));
                 }
@@ -249,7 +249,7 @@ impl Directory {
             close();
             true
         });
-        on_host_event("giligili.key", move |e| {
+        crate::host::on_event(crate::host::KEY, move |e| {
             if let Some(key) = e.as_str() {
                 picker.key(key, close, choose);
             }
@@ -269,7 +269,7 @@ impl Directory {
             close();
             true
         });
-        on_host_event("giligili.key", move |e| {
+        crate::host::on_event(crate::host::KEY, move |e| {
             if e.as_str() == Some("back") {
                 close();
             }
@@ -362,7 +362,7 @@ impl Directory {
                     .flex_row()
                     .gap(px(10.))
                     .child(when(
-                        move || b.shell.clipboard,
+                        move || b.shell.caps.clipboard,
                         move || {
                             let link_to_copy = copy_link.clone();
                             crate::kit::controls::button(
@@ -502,7 +502,7 @@ impl Directory {
             respond(false);
             true
         });
-        on_host_event("giligili.key", move |e| {
+        crate::host::on_event(crate::host::KEY, move |e| {
             if let Some(key) = e.as_str() {
                 confirmation_key(key, confirm_action, respond);
             }

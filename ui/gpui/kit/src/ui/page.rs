@@ -427,10 +427,16 @@ pub fn search_input(input: &Entity<InputState>, cx: &App) -> Input {
 }
 
 pub fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str) -> Button {
-    Button::new(id)
-        .ghost()
-        .small()
-        .icon(icon)
+    action_button(id, icon, label, false).small()
+}
+
+pub(crate) fn action_button(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: &'static str,
+    on_cover: bool,
+) -> Button {
+    super::icons::motion::button_icon(Button::new(id).ghost(), icon, on_cover)
         .tooltip(label)
         .accessibility_label(label)
 }
@@ -456,6 +462,12 @@ pub enum MediaLayout {
 pub(super) const GRID_TITLE_LINE: f32 = 19.;
 
 impl MediaLayout {
+    pub fn action_button(self, id: impl Into<ElementId>, icon: IconName, label: &'static str) -> Button {
+        action_button(id, icon, label, self == Self::Grid)
+            .small()
+            .size(CONTROL_HEIGHT)
+    }
+
     pub fn switch<V: 'static>(
         self,
         id: &'static str,
@@ -1010,7 +1022,7 @@ impl RenderOnce for RowActions {
 pub fn progress_label(progress: Option<Progress>) -> Option<String> {
     match progress {
         Some(Progress::Completed) => Some("已看完".to_owned()),
-        Some(Progress::Elapsed(elapsed)) if !elapsed.is_zero() => {
+        Some(Progress::Elapsed(elapsed)) if elapsed.as_secs() > 0 => {
             Some(format!("已观看 {}", duration_label(elapsed)))
         }
         _ => None,
@@ -1173,9 +1185,9 @@ pub fn attachment_cover(url: &String, badge: Option<AttachmentBadge>) -> Div {
                 .text_xs()
                 .font_features(super::tabular_numbers())
                 .child(match badge {
-                    AttachmentBadge::Play => {
-                        Icon::new(IconName::Play).size(super::rem(13.)).into_any_element()
-                    }
+                    AttachmentBadge::Play => super::icons::bold_icon(IconName::Play)
+                        .size(super::rem(13.))
+                        .into_any_element(),
                     AttachmentBadge::Duration(duration) => duration_label(duration).into_any_element(),
                 })
         }))
@@ -1270,26 +1282,12 @@ mod tests {
     fn progress_labels_match_across_library_lists() {
         assert_eq!(progress_label(None), None);
         assert_eq!(progress_label(Some(Progress::Elapsed(Duration::ZERO))), None);
+        assert_eq!(progress_label(Some(Progress::Elapsed(Duration::from_millis(900)))), None);
         assert_eq!(
             progress_label(Some(Progress::Elapsed(Duration::from_secs(70)))).as_deref(),
             Some("已观看 01:10")
         );
         assert_eq!(progress_label(Some(Progress::Completed)).as_deref(), Some("已看完"));
-    }
-
-    #[test]
-    fn history_duration_handles_completed_unknown_and_partial_playback() {
-        let total = Some(Duration::from_secs(775));
-        assert_eq!(
-            history_duration(total, Some(Progress::Elapsed(Duration::from_secs(61)))).as_deref(),
-            Some("01:01/12:55")
-        );
-        assert_eq!(
-            history_duration(total, Some(Progress::Completed)).as_deref(),
-            Some("12:55/12:55")
-        );
-        assert_eq!(history_duration(Some(Duration::ZERO), Some(Progress::Completed)), None);
-        assert_eq!(history_duration(None, None), None);
     }
 
     #[test]

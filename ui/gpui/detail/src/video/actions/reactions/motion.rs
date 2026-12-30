@@ -9,23 +9,23 @@ use gpui_kit::{
     base::{POPUP_PRIORITY, Placement, Positioner},
     canvas,
     component::ActiveTheme,
-    div, point,
+    div, point, radians, size, rgb,
     prelude::*,
-    px, radians, size,
+    px,
 };
 
+use ui_core::motion::{
+    glyph,
+    triple::{self, LABEL as COIN_LABEL, WAVE_STEP},
+};
 use ui_kit::ui;
 
-use super::{BUTTON_HEIGHT, BUTTON_PAD, ICON_SIZE, Reaction, TripleFeedback, hold::ChargeFrame};
+use super::{ICON_SIZE, Reaction, TripleFeedback, hold::ChargeFrame};
 
 const COUNT_ROLL: Duration = ui::motion::PAGE;
-const LIKE_PULSE: Duration = Duration::from_millis(280);
 const FADE: Duration = ui::motion::MENU;
-const COIN_FLIP: Duration = Duration::from_millis(320);
-const COIN_LABEL: Duration = Duration::from_millis(400);
 const SHAKE: Duration = Duration::from_millis(220);
 const COIN_LIMIT_SHAKE: Duration = Duration::from_millis(200);
-const WAVE_STEP: Duration = Duration::from_millis(56);
 pub(super) const NOTICE_HOLD: Duration = Duration::from_millis(1200);
 pub(super) const NOTICE_FADE: Duration = FADE;
 
@@ -41,7 +41,7 @@ pub(in crate::video::actions) enum ReactionEffect {
 impl ReactionEffect {
     pub(super) fn is_running(self, age: Duration) -> bool {
         age < match self {
-            Self::Like { selected: true, .. } => LIKE_PULSE,
+            Self::Like { selected: true, .. } => Duration::from_millis(glyph::LIKE.duration_ms),
             Self::Like { selected: false, .. } => FADE,
             Self::Coin(_) => COIN_LABEL,
             Self::Triple(_) => COIN_LABEL + 2 * WAVE_STEP,
@@ -64,6 +64,7 @@ impl Reaction {
 pub(super) struct EffectFrame {
     pub(super) before_wave: bool,
     pulse: Option<f32>,
+    triple: bool,
     coin_label: Option<(u8, f32)>,
     count_roll: Option<(u64, f32)>,
     pub(super) fade: f32,
@@ -76,24 +77,20 @@ impl EffectFrame {
         match effect {
             ReactionEffect::Like { selected, previous_count } if reaction == Reaction::Like => {
                 if selected {
-                    frame.pulse = running(age, LIKE_PULSE);
+                    frame.pulse = running(age, Duration::from_millis(glyph::LIKE.duration_ms));
                     frame.count_roll = previous_count.zip(running(age, COUNT_ROLL));
                 } else {
                     frame.fade = running(age, FADE).map_or(0., |t| 1. - t);
                 }
             }
             ReactionEffect::Coin(added) if reaction == Reaction::Coin => {
-                frame.pulse = running(age, COIN_FLIP);
+                frame.pulse = running(age, Duration::from_millis(glyph::COIN.duration_ms));
                 frame.coin_label = running(age, COIN_LABEL).map(|t| (added, t));
             }
             ReactionEffect::Triple(result) if result.added(reaction) => {
                 if let Some(age) = age.checked_sub(reaction.wave_delay()) {
-                    let duration = if reaction == Reaction::Coin {
-                        COIN_FLIP
-                    } else {
-                        LIKE_PULSE
-                    };
-                    frame.pulse = running(age, duration);
+                    frame.triple = true;
+                    frame.pulse = running(age, Duration::from_millis(reaction.glyph().duration_ms));
                     if reaction == Reaction::Coin {
                         frame.coin_label = running(age, COIN_LABEL).map(|t| (result.coins_added(), t));
                     }
@@ -115,22 +112,80 @@ impl EffectFrame {
         }
         frame
     }
+}
 
-    pub(super) fn transform(&self, reaction: Reaction, tense: f32) -> Transformation {
-        let mut transform = Transformation::default();
-        let mut y = 0.;
-        if let Some(t) = self.pulse {
-            if reaction == Reaction::Coin {
-                transform = transform.with_scaling(size(1. - 0.88 * (PI * t).sin(), 1.));
-                y = -4. * (PI * t).sin();
-            } else {
-                let scale = interpolate(t, &[(0., 1.), (0.29, 1.26), (0.58, 0.95), (1., 1.)]);
-                transform = transform
-                    .with_scaling(size(scale, scale))
-                    .with_rotation(radians(-10_f32.to_radians() * (1. - t).powi(2)));
-            }
+impl Reaction {
+    fn glyph(self) -> &'static glyph::Glyph {
+        match self {
+            Reaction::Like => &glyph::LIKE,
+            Reaction::Coin => &glyph::COIN,
+            Reaction::Favorite => &glyph::FAVORITES,
         }
-        transform.with_translation(point(px(tense), px(y)))
+    }
+}
+
+impl ReactionVisual {
+    pub(super) fn artwork(&self, accent: Hsla, dark: bool, reduce_motion: bool) -> gpui_kit::AnyElement {
+        let glyph = self.reaction.glyph();
+        if let Some(t) = self.effect.pulse {
+            let primary = self
+                .effect
+                .triple
+                .then(|| super::video_icon(self.reaction.selected_icon(), ICON_SIZE));
+            return ui::icons::motion::frame_with_icon(glyph, px(ICON_SIZE), false, t, primary);
+        }
+        let charge = self.charging;
+        let transform = if let Some(frame) = charge
+            && self.reaction == Reaction::Like
+            && !reduce_motion
+        {
+            let scale = triple::thumb_scale(frame.progress);
+            let angle = if frame.rocking {
+                triple::thumb_degrees(frame.progress)
+            } else {
+                0.
+            };
+            Transformation::scale(size(scale, scale)).with_rotation(radians(angle.to_radians()))
+        } else {
+            Transformation::default()
+        };
+        let solid = || super::video_icon(self.reaction.selected_icon(), ICON_SIZE).transform(transform);
+        if self.selected {
+            return solid().into_any_element();
+        }
+        let outline = gpui_kit::component::Icon::empty()
+            .data(glyph.svg(false).as_bytes())
+            .size(px(ICON_SIZE))
+            .transform(transform);
+        let Some(frame) = charge else {
+            return outline.into_any_element();
+        };
+        let split = px(ICON_SIZE * (1. - triple::fill_height(frame.progress)));
+        let tint = Hsla::from(rgb(triple::tint_base(dark)))
+            .blend(accent.opacity(triple::tint_strength(frame.progress)));
+        div()
+            .relative()
+            .flex_none()
+            .size(px(ICON_SIZE))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .w_full()
+                    .h(split)
+                    .overflow_hidden()
+                    .child(outline.absolute().top_0().left_0()),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(split)
+                    .bottom_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(solid().absolute().bottom_0().left_0().text_color(tint)),
+            )
+            .into_any_element()
     }
 }
 
@@ -193,62 +248,62 @@ pub(super) struct ReactionVisual {
 }
 
 impl ReactionVisual {
-    pub(super) fn overlay(&self, accent: Hsla) -> Option<gpui_kit::Div> {
+    pub(super) fn decorated(&self, icon: gpui_kit::AnyElement, accent: Hsla) -> gpui_kit::AnyElement {
         let pulse = self.effect.pulse;
         let charge = self.charging;
         let amount = self.effect.coin_label;
         if pulse.is_none() && charge.is_none() && amount.is_none() {
-            return None;
+            return icon;
         }
-        Some(
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .w(px(ICON_SIZE + 2. * BUTTON_PAD))
-                .h(px(BUTTON_HEIGHT))
-                .when(pulse.is_some() || charge.is_some(), |layer| {
-                    layer.child(
-                        canvas(
-                            |_, _, _| {},
-                            move |bounds, _, window, _| {
-                                if let Some(frame) = charge {
-                                    paint_arc(
-                                        bounds,
-                                        11.,
-                                        frame.progress,
-                                        accent.opacity(0.72 * frame.opacity),
-                                        window,
-                                    );
-                                }
-                                if let Some(t) = pulse {
-                                    paint_arc(
-                                        bounds,
-                                        8. + 7. * t,
-                                        1.,
-                                        accent.opacity(0.55 * (1. - t)),
-                                        window,
-                                    );
-                                }
-                            },
-                        )
-                        .size_full(),
+        div()
+            .relative()
+            .flex_none()
+            .size(px(ICON_SIZE))
+            .child(icon)
+            .when(pulse.is_some() || charge.is_some(), |layer| {
+                layer.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            if let Some(frame) = charge {
+                                paint_arc(
+                                    bounds,
+                                    triple::radius(ICON_SIZE),
+                                    frame.progress,
+                                    accent.opacity(frame.opacity),
+                                    window,
+                                );
+                            }
+                            if let Some(t) = pulse {
+                                paint_arc(
+                                    bounds,
+                                    8. + 7. * t,
+                                    1.,
+                                    accent.opacity(0.55 * (1. - t)),
+                                    window,
+                                );
+                            }
+                        },
                     )
-                })
-                .children(amount.map(|(count, t)| {
-                    div()
-                        .absolute()
-                        .bottom_full()
-                        .mb(px(t * 10.))
-                        .left_0()
-                        .right_0()
-                        .text_center()
-                        .text_xs()
-                        .font_features(ui::tabular_numbers())
-                        .text_color(accent.opacity(0.72 * (1. - t)))
-                        .child(format!("+{count}"))
-                })),
-        )
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+                )
+            })
+            .children(amount.map(|(count, t)| {
+                div()
+                    .absolute()
+                    .bottom_full()
+                    .mb(px(t * 10.))
+                    .left(px(-6.))
+                    .right(px(-6.))
+                    .text_center()
+                    .text_xs()
+                    .font_features(ui::tabular_numbers())
+                    .text_color(accent.opacity(0.72 * (1. - t)))
+                    .child(format!("+{count}"))
+            }))
+            .into_any_element()
     }
 }
 
@@ -287,13 +342,13 @@ fn paint_arc(bounds: Bounds<Pixels>, radius: f32, progress: f32, color: Hsla, wi
     }
     let center = bounds.center();
     let mut path = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
-        line_width: 1.,
+        line_width: triple::stroke(ICON_SIZE),
         line_cap: LineCap::Round,
         ..StrokeOptions::default()
     }));
     let steps = (48. * progress).ceil() as usize;
     for step in 0..=steps {
-        let theta = TAU * progress * step as f32 / steps as f32 - PI / 2.;
+        let theta = -PI / 2. - TAU * progress * step as f32 / steps as f32;
         let p = center + point(px(theta.cos() * radius), px(theta.sin() * radius));
         if step == 0 {
             path.move_to(p);

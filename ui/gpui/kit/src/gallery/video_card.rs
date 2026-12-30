@@ -12,11 +12,11 @@ use app_core::{
     video::{VideoAccount, VideoTarget},
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, ClickEvent, Context, Div, Element, FocusHandle, IntoElement, RenderOnce,
-    Stateful, WeakEntity, Window,
+    Anchor, AnyElement, App, ClickEvent, Context, Div, Element, ElementId, FocusHandle, IntoElement,
+    RenderOnce, Stateful, WeakEntity, Window,
     assets::IconName,
     component::{
-        Disableable,
+        Disableable, Sizable, Size,
         button::Button,
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     },
@@ -33,7 +33,7 @@ use ui_core::{
     network::{Priority, ReadExecutor, ReadTask},
 };
 
-use crate::ui::{self, feedback::Feedback, icons::menu_icon, page::RowActions};
+use crate::ui::{self, feedback::Feedback, icons::menu_icon, page::MediaLayout};
 
 use super::{CoverActivation, VideoCover};
 
@@ -68,9 +68,10 @@ impl CardRemoval {
         Self { label, disabled, click: Rc::new(click) }
     }
 
-    pub fn button(&self) -> Button {
+    pub fn button(&self, layout: MediaLayout) -> Button {
         let click = self.click.clone();
-        RowActions::icon_button("card-remove", IconName::Trash, self.label)
+        layout
+            .action_button("card-remove", IconName::Trash, self.label)
             .disabled(self.disabled)
             .on_click(move |event, window, cx| {
                 cx.stop_propagation();
@@ -268,6 +269,16 @@ impl CardMenu {
 
     pub fn more(&self) -> Stateful<Div> {
         self.trigger(ui::page::more_button("card-more").size(ui::rem(20.)).p_0())
+    }
+
+    pub fn metadata_row(&self, label: Div) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .gap_1()
+            .child(label.flex_1().min_w_0().truncate())
+            .child(self.more())
     }
 
     pub fn attach(self, card: Stateful<Div>) -> AnyElement {
@@ -550,11 +561,12 @@ impl VideoCardMenu {
 
     pub fn favorite_button(
         &self,
+        layout: MediaLayout,
         quick_folder: Option<NonZeroU64>,
         disabled: bool,
         cx: &App,
     ) -> AnyElement {
-        let button = RowActions::icon_button("card-favorite", IconName::Bookmark, "收藏");
+        let button = layout.action_button("card-favorite", IconName::Bookmark, "收藏");
         if disabled {
             return button.disabled(true).into_any_element();
         }
@@ -829,7 +841,10 @@ impl LaterAction {
     }
 
     pub fn overlay(self, scale: f32) -> CardOverlay {
-        CardOverlay::new(self.button(), scale)
+        CardOverlay {
+            background_alpha: Some(ui_core::design::WATCH_LATER_BG_ALPHA),
+            ..CardOverlay::new(self.button(), scale)
+        }
     }
 
     fn label(&self) -> &'static str {
@@ -841,12 +856,22 @@ impl LaterAction {
     }
 
     pub fn button(self) -> Button {
+        self.action_button(true)
+    }
+
+    pub fn inline_button(self) -> Button {
+        self.action_button(false)
+    }
+
+    fn action_button(self, on_cover: bool) -> Button {
         let icon = if self.added {
             IconName::Check
         } else {
             IconName::SquarePlay
         };
-        RowActions::icon_button("watch-later", icon, self.label())
+        ui::page::action_button("watch-later", icon, self.label(), on_cover)
+            .small()
+            .size(ui::CONTROL_HEIGHT)
             .disabled(self.pending)
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
@@ -865,6 +890,7 @@ impl LaterAction {
 #[derive(IntoElement)]
 pub struct CardOverlay {
     button: Button,
+    background_alpha: Option<f32>,
     selected: bool,
     scale: f32,
     focus: Option<(FocusHandle, FocusHandle)>,
@@ -873,8 +899,23 @@ pub struct CardOverlay {
 impl CardOverlay {
     pub const GROUP: &'static str = "card-overlay";
 
+    pub fn icon_button(
+        id: impl Into<ElementId>,
+        icon: IconName,
+        label: &'static str,
+        scale: f32,
+    ) -> Button {
+        ui::page::action_button(id, icon, label, true).with_size(Size::Size(px(28. * scale)))
+    }
+
     pub fn new(button: Button, scale: f32) -> Self {
-        Self { button, scale, selected: false, focus: None }
+        Self {
+            button,
+            scale,
+            background_alpha: None,
+            selected: false,
+            focus: None,
+        }
     }
 
     pub fn selected(mut self, selected: bool) -> Self {
@@ -907,12 +948,13 @@ impl RenderOnce for CardOverlay {
             .when(window.last_input_was_touch(), |button| button.min_w(px(36.)).min_h(px(36.)))
             .track_focus(&focus);
         let inset = px(6. * self.scale);
+        let fill = palette.card_action_fill();
         div()
             .absolute()
             .top(inset)
             .right(inset)
             .rounded_md()
-            .bg(palette.card_action_fill())
+            .bg(self.background_alpha.map_or(fill, |alpha| fill.alpha(alpha)))
             .when(!visible, |overlay| {
                 overlay
                     .opacity(0.)
@@ -925,13 +967,10 @@ impl RenderOnce for CardOverlay {
 }
 
 #[test]
-fn cover_gap_and_title_open_video_but_watch_later_and_metadata_do_not() {
-    check_watch_later_overlay(false);
-}
-
-#[test]
-fn watch_later_does_not_open_enclosing_video_or_post() {
-    check_watch_later_overlay(true);
+fn watch_later_and_metadata_do_not_open_video_or_enclosing_post() {
+    for nested in [false, true] {
+        check_watch_later_overlay(nested);
+    }
 }
 
 #[cfg(test)]
@@ -1025,7 +1064,8 @@ fn check_watch_later_overlay(nested: bool) {
             let bounds = gpui_kit::Bounds::new(point(px(66.), px(6.)), gpui_kit::size(px(28.), px(28.)))
                 .scale(window.scale_factor());
             window.painted_quads().iter().any(|quad| {
-                quad.bounds == bounds && quad.background == ui::Palette::LIGHT.card_action_fill().into()
+                quad.bounds == bounds
+                    && quad.background == ui::Palette::LIGHT.card_action_fill().alpha(0.18).into()
             })
         })
     };

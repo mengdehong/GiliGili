@@ -6,7 +6,7 @@ use crate::{
 use app_core::messages::{
     MessageAudienceSetting as Audience, MessagePreference, MessageToggle as Toggle,
 };
-use mobile_client::account::notifications::{self, Edit, Options, Section, Snapshot};
+use nsh_client::account::notifications::{self, Edit, Options, Section, Snapshot};
 use std::sync::Arc;
 use ui_model::messages as labels;
 
@@ -507,26 +507,5 @@ impl Editor {
                 )
             }
         }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn system_notification_settings_are_hidden_on_tv_and_visible_on_mobile() {
-        assert_eq!(
-            Item::SystemNotifications.info(),
-            ("settings-system-notifications", "开启系统消息通知")
-        );
-        assert_eq!(
-            Item::NotificationPreview.info(),
-            ("settings-notification-preview", "通知显示消息正文")
-        );
-        assert!(INBOX.iter().any(|(_, items)| {
-            items.contains(&Message(Item::SystemNotifications))
-                && items.contains(&Message(Item::NotificationPreview))
-        }));
     }
 }

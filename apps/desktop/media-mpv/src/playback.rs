@@ -40,6 +40,8 @@ pub struct MpvBackend {
     component_download: Option<Box<ComponentDownload>>,
     sessions: Sessions,
     previews: Sessions,
+    #[cfg(test)]
+    hidden_disable_delay: Option<Duration>,
 }
 
 type Job = media_mpv::Job<Target, Frame, media_output::Capture>;
@@ -53,6 +55,8 @@ struct WorkerConfig {
     online: bool,
     preview: bool,
     trace: Option<StartupTrace>,
+    #[cfg(test)]
+    hidden_disable_delay: Option<Duration>,
 }
 
 impl WorkerConfig {
@@ -65,6 +69,8 @@ impl WorkerConfig {
             online: true,
             preview: false,
             trace: options.startup_trace,
+            #[cfg(test)]
+            hidden_disable_delay: None,
         }
     }
 
@@ -73,12 +79,18 @@ impl WorkerConfig {
         if self.target.is_some() {
             return false;
         }
-        matches!(self.mode, Mode::Video | Mode::Audio) && !self.preview
+        true
+    }
+
+    fn is_live(&self) -> bool {
+        matches!(self.mode, Mode::Live { .. })
     }
 
     fn compatible(&self, other: &Self) -> bool {
         self.reusable()
             && other.reusable()
+            && self.preview == other.preview
+            && self.is_live() == other.is_live()
             && self.online == other.online
             && self.output.hardware == other.output.hardware
             && self.output.hardware_frames == other.output.hardware_frames
@@ -127,6 +139,12 @@ impl MpvBackend {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_hidden_disable_delay(mut self, delay: Duration) -> Self {
+        self.hidden_disable_delay = Some(delay);
+        self
+    }
+
     fn start_in(
         &self,
         preview: bool,
@@ -151,6 +169,8 @@ impl MpvBackend {
         let config = WorkerConfig {
             online: matches!(media, Source::Online(_)),
             preview,
+            #[cfg(test)]
+            hidden_disable_delay: self.hidden_disable_delay,
             ..WorkerConfig::online(&options, user_agent)
         };
         let can_switch = !preview && options.mode == Mode::Video && media.can_switch_audio_only();
@@ -295,6 +315,8 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         user_agent,
         online,
         trace: startup_trace,
+        #[cfg(test)]
+        hidden_disable_delay,
         ..
     } = config;
     if let Some(trace) = startup_trace {
@@ -308,12 +330,8 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
     let mut collect = CollectAfterPlayback::default();
     let (mpv, configured) = initialize_mpv(|init| {
         media_mpv::configure(&init, &output, user_agent, online, live, 0.)?;
-        if live && audio_only {
-            init.set_option("vid", "no")?;
-        } else {
-            init.set_property("vo", "libmpv")?;
-            init.set_option("hwdec-codecs", "all")?;
-        }
+        init.set_property("vo", "libmpv")?;
+        init.set_option("hwdec-codecs", "all")?;
         #[cfg(target_os = "macos")]
         if online {
             if let Some(file) = ["SSL_CERT_FILE", "CURL_CA_BUNDLE"]
@@ -332,18 +350,16 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         if let Some(ca) = tests::network::TEST_CA.get() {
             init.set_option("tls-ca-file", ca.as_str())?;
         }
-        if !live || !audio_only {
-            let lead = VIDEO_RENDER_LEAD;
-            #[cfg(target_os = "macos")]
-            let lead = if matches!(target, Some(Target::CoreVideo))
-                && output.hardware == media_core::playback::HardwareDecode::Auto
-            {
-                Duration::from_millis(8)
-            } else {
-                lead
-            };
-            init.set_option("video-timing-offset", lead.as_secs_f64())?;
-        }
+        let lead = VIDEO_RENDER_LEAD;
+        #[cfg(target_os = "macos")]
+        let lead = if matches!(target, Some(Target::CoreVideo))
+            && output.hardware == media_core::playback::HardwareDecode::Auto
+        {
+            Duration::from_millis(8)
+        } else {
+            lead
+        };
+        init.set_option("video-timing-offset", lead.as_secs_f64())?;
         Ok(())
     })?;
     collect.initialized = true;
@@ -352,6 +368,10 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         trace.mark(StartupStage::MpvConfigured);
     }
     let mut session = media_mpv::Session::new(&mpv, 0.)?;
+    #[cfg(test)]
+    if let Some(delay) = hidden_disable_delay {
+        session.set_hidden_disable_delay(delay);
+    }
     let mut renderer = (!audio_only)
         .then(|| Renderer::new(&mpv, output.hardware, output.super_resolution, target.as_ref()))
         .transpose()
@@ -388,7 +408,7 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
             Ok(DesktopVideo::new(&mpv, renderer, wake, options))
         })?;
         #[cfg(test)]
-        slot.record_last_gain(mpv.get_property::<f64>("volume-gain").ok());
+        slot.record_last_gain(tests::applied_gain(&mpv));
         if !reusable {
             break;
         }

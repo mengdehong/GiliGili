@@ -557,4 +557,169 @@ mod tests {
         }
         assert!(allowed(&Url::parse("https://animenz.taobao.com/").unwrap()));
     }
+
+    mod property_tests {
+        use super::*;
+        use proptest::prelude::*;
+        use std::net::{Ipv4Addr, Ipv6Addr};
+
+        fn non_public_ip_strategy() -> impl Strategy<Value = IpAddr> {
+            let v4 = prop_oneof![
+                (any::<u8>(), any::<u8>(), any::<u8>()).prop_map(|(b, c, d)| Ipv4Addr::new(0, b, c, d)),
+                (any::<u8>(), any::<u8>(), any::<u8>()).prop_map(|(b, c, d)| Ipv4Addr::new(10, b, c, d)),
+                (64u8..=127u8, any::<u8>(), any::<u8>())
+                    .prop_map(|(b, c, d)| Ipv4Addr::new(100, b, c, d)),
+                (any::<u8>(), any::<u8>(), any::<u8>())
+                    .prop_map(|(b, c, d)| Ipv4Addr::new(127, b, c, d)),
+                (any::<u8>(), any::<u8>()).prop_map(|(c, d)| Ipv4Addr::new(169, 254, c, d)),
+                (16u8..=31u8, any::<u8>(), any::<u8>())
+                    .prop_map(|(b, c, d)| Ipv4Addr::new(172, b, c, d)),
+                any::<u8>().prop_map(|d| Ipv4Addr::new(192, 0, 0, d)),
+                any::<u8>().prop_map(|d| Ipv4Addr::new(192, 0, 2, d)),
+                any::<u8>().prop_map(|d| Ipv4Addr::new(192, 88, 99, d)),
+                (any::<u8>(), any::<u8>()).prop_map(|(c, d)| Ipv4Addr::new(192, 168, c, d)),
+                (18u8..=19u8, any::<u8>(), any::<u8>())
+                    .prop_map(|(b, c, d)| Ipv4Addr::new(198, b, c, d)),
+                any::<u8>().prop_map(|d| Ipv4Addr::new(198, 51, 100, d)),
+                any::<u8>().prop_map(|d| Ipv4Addr::new(203, 0, 113, d)),
+                (224u8..=255u8, any::<u8>(), any::<u8>(), any::<u8>())
+                    .prop_map(|(a, b, c, d)| Ipv4Addr::new(a, b, c, d)),
+            ]
+            .prop_map(IpAddr::V4);
+
+            let v6 = prop_oneof![
+                Just(Ipv6Addr::UNSPECIFIED),
+                Just(Ipv6Addr::LOCALHOST),
+                any::<[u8; 4]>().prop_map(|[a, b, c, d]| Ipv4Addr::new(a, b, c, d).to_ipv6_mapped()),
+                (0x0000u16..0x2000u16, any::<[u16; 7]>())
+                    .prop_map(|(s0, r)| { Ipv6Addr::new(s0, r[0], r[1], r[2], r[3], r[4], r[5], r[6]) }),
+                (0x4000u16..=0xffffu16, any::<[u16; 7]>())
+                    .prop_map(|(s0, r)| { Ipv6Addr::new(s0, r[0], r[1], r[2], r[3], r[4], r[5], r[6]) }),
+                (0xfc00u16..=0xfdffu16, any::<[u16; 7]>())
+                    .prop_map(|(s0, r)| { Ipv6Addr::new(s0, r[0], r[1], r[2], r[3], r[4], r[5], r[6]) }),
+                (0xfe80u16..=0xfebfu16, any::<[u16; 7]>())
+                    .prop_map(|(s0, r)| { Ipv6Addr::new(s0, r[0], r[1], r[2], r[3], r[4], r[5], r[6]) }),
+                (0u16..=0x01ffu16, any::<[u16; 6]>()).prop_map(|(s1, r)| {
+                    Ipv6Addr::new(0x2001, s1, r[0], r[1], r[2], r[3], r[4], r[5])
+                }),
+                any::<[u16; 6]>()
+                    .prop_map(|r| { Ipv6Addr::new(0x2001, 0x0db8, r[0], r[1], r[2], r[3], r[4], r[5]) }),
+                any::<[u16; 7]>()
+                    .prop_map(|r| { Ipv6Addr::new(0x2002, r[0], r[1], r[2], r[3], r[4], r[5], r[6]) }),
+                any::<[u16; 7]>()
+                    .prop_map(|r| { Ipv6Addr::new(0x3fff, r[0], r[1], r[2], r[3], r[4], r[5], r[6]) }),
+            ]
+            .prop_map(IpAddr::V6);
+
+            prop_oneof![v4, v6]
+        }
+
+        fn html_fragment_strategy() -> impl Strategy<Value = String> {
+            let chunk = prop_oneof![
+                Just(r#"<title>Title</title>"#.to_owned()),
+                Just(r#"<meta property="og:title" content="OG">"#.to_owned()),
+                Just(r#"<meta property="og:image" content="http://127.0.0.1/bad.png">"#.to_owned()),
+                Just(r#"<meta property="og:image" content="../good.png">"#.to_owned()),
+                Just(r#"<meta name="author" content="Alice">"#.to_owned()),
+                Just(r#"<meta name="date" content="2026-01-02">"#.to_owned()),
+                Just(r#"<article><h1>H</h1><p>Paragraph with twenty plus characters here.</p><img src="/img.png"></article>"#.to_owned()),
+                Just(r#"<main><h2>Sub</h2><blockquote>Quote</blockquote><li>Item</li></main>"#.to_owned()),
+                Just(r#"<script>window.g_config = {"seller":{"shopName":"Shop","shopIcon":"http://127.0.0.1/x.png"}};</script>"#.to_owned()),
+                Just(r#"<script>window.g_config = {"seller":{"shopName":"Shop","shopIcon":"//img.alicdn.com/ok.jpg","evaluates":[{"title":"描述","score":"4.9"}]}};</script>"#.to_owned()),
+                ".{0,48}",
+            ];
+            prop::collection::vec(chunk, 0..=8).prop_map(|v| v.concat())
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 128,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn non_public_ipv4_and_ipv6_ranges_are_never_considered_public(
+                ip in non_public_ip_strategy(),
+            ) {
+                prop_assert!(!public(ip));
+            }
+
+            #[test]
+            fn allowed_rejects_unsafe_schemes_ports_credentials_local_and_private_ips(
+                scheme in prop_oneof![Just("http"), Just("https"), Just("file"), Just("ftp"), Just("ws")],
+                userinfo in prop_oneof![Just(""), Just("user@"), Just("u:p@")],
+                host in prop_oneof![
+                    Just("example.com".to_owned()),
+                    Just("localhost".to_owned()),
+                    Just("intranet.".to_owned()),
+                    Just("printer.local".to_owned()),
+                    Just("printer.local.".to_owned()),
+                    Just("1.1.1.1".to_owned()),
+                    Just("[2606:4700::1111]".to_owned()),
+                    non_public_ip_strategy().prop_map(|ip| match ip {
+                        IpAddr::V4(v4) => v4.to_string(),
+                        IpAddr::V6(v6) => format!("[{v6}]"),
+                    }),
+                ],
+                port in prop_oneof![Just(""), Just(":8080"), Just(":8443")],
+            ) {
+                if let Ok(url) = Url::parse(&format!("{scheme}://{userinfo}{host}{port}/path"))
+                    && allowed(&url)
+                {
+                    prop_assert!(matches!(url.scheme(), "http" | "https"));
+                    prop_assert!(url.port().is_none());
+                    prop_assert!(url.username().is_empty());
+                    prop_assert!(url.password().is_none());
+                    match url.host() {
+                        Some(Host::Domain(d)) => {
+                            let trimmed = d.trim_end_matches('.');
+                            prop_assert!(trimmed.contains('.'));
+                            prop_assert!(!trimmed.ends_with(".local"));
+                        }
+                        Some(Host::Ipv4(ip)) => prop_assert!(public(ip.into())),
+                        Some(Host::Ipv6(ip)) => prop_assert!(public(ip.into())),
+                        None => prop_assert!(false),
+                    }
+                }
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 64,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn html_and_shop_preview_parsers_bound_blocks_and_filter_covers(
+                html in html_fragment_strategy(),
+                ct in prop_oneof![
+                    Just("text/html; charset=utf-8".to_owned()),
+                    Just("text/html; Charset=\"GBK\"".to_owned()),
+                    ".{0,48}",
+                ],
+            ) {
+                let _ = encoding(&ct);
+                let dest = Url::parse("https://example.org/post/1").unwrap();
+                let page = metadata(&dest, &html);
+                prop_assert!(page.blocks.len() <= 7);
+                if let Some(cover) = &page.cover {
+                    prop_assert!(allowed(cover));
+                }
+                if page.title.is_some() {
+                    prop_assert_ne!(page.description, page.title);
+                }
+
+                let shop_url = Url::parse("https://store.taobao.com/").unwrap();
+                if let Some(shop_page) = shop(&shop_url, &html) {
+                    prop_assert!(shop_page.blocks.len() <= 7);
+                    if let Some(cover) = &shop_page.cover {
+                        prop_assert!(allowed(cover));
+                    }
+                }
+            }
+        }
+    }
 }

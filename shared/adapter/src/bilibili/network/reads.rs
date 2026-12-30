@@ -573,4 +573,134 @@ mod tests {
             Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset),
         }
     }
+
+    mod property_tests {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn priority_strategy() -> impl Strategy<Value = Priority> {
+            prop_oneof![
+                Just(Priority::Background),
+                Just(Priority::Cover),
+                Just(Priority::Interactive),
+                Just(Priority::Playback),
+            ]
+        }
+
+        #[derive(Clone, Debug)]
+        struct JobSpec {
+            priority: Priority,
+            cancelled: bool,
+            retry_offset_ms: Option<u64>,
+        }
+
+        fn job_spec_strategy() -> impl Strategy<Value = JobSpec> {
+            (priority_strategy(), any::<bool>(), prop::option::of(0u64..=500u64)).prop_map(
+                |(priority, cancelled, retry_offset_ms)| JobSpec {
+                    priority,
+                    cancelled,
+                    retry_offset_ms,
+                },
+            )
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 128,
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn queue_next_matches_priority_fifo_and_injected_instant_schedule(
+                specs in prop::collection::vec(job_spec_strategy(), 1..=14),
+                next_retry_ms in 0u64..=300u64,
+                query_ms in 0u64..=600u64,
+                extra_ms in 0u64..=300u64,
+                active_a in 0usize..=14usize,
+                active_b in 0usize..=14usize,
+            ) {
+                let base = Instant::now();
+                let mut queue = queue();
+                queue.next_retry = base + Duration::from_millis(next_retry_ms);
+                let mut scopes = Vec::new();
+                for (i, spec) in specs.iter().enumerate() {
+                    let (mut item, _rx) =
+                        submission(&format!("https://example.org/{i}"), spec.priority);
+                    let scope = ReadScope::default();
+                    item.reader.context = scope.context(spec.priority);
+                    if spec.cancelled {
+                        scope.cancel();
+                    }
+                    scopes.push(scope);
+                    queue.submit(item);
+                    if let Some(offset) = spec.retry_offset_ms {
+                        queue.jobs[i].state = JobState::WaitingRetry {
+                            attempts: 1,
+                            ready_at: base + Duration::from_millis(offset),
+                        };
+                    }
+                }
+
+                let now = base + Duration::from_millis(query_ms);
+                let later = now + Duration::from_millis(extra_ms);
+                let (lo_active, hi_active) = if active_a <= active_b {
+                    (active_a, active_b)
+                } else {
+                    (active_b, active_a)
+                };
+
+                let expected = specs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, spec)| {
+                        if spec.cancelled {
+                            return None;
+                        }
+                        if let Some(offset) = spec.retry_offset_ms {
+                            let ready_at = base + Duration::from_millis(offset);
+                            if now < ready_at || now < queue.next_retry {
+                                return None;
+                            }
+                        }
+                        (lo_active < spec.priority.concurrency())
+                            .then_some((spec.priority, std::cmp::Reverse(index)))
+                    })
+                    .max()
+                    .map(|(_, rev)| rev.0);
+
+                let actual = queue.next(now, lo_active);
+                prop_assert_eq!(actual, expected);
+
+                if queue.next(now, hi_active).is_some() {
+                    prop_assert!(actual.is_some());
+                }
+                if actual.is_some() {
+                    prop_assert!(queue.next(later, lo_active).is_some());
+                }
+            }
+
+            #[test]
+            fn matching_pending_submissions_coalesce_and_keep_max_limit(
+                limits in prop::collection::vec(1u64..=10_000u64, 1..=8),
+                priorities in prop::collection::vec(priority_strategy(), 1..=8),
+            ) {
+                let mut queue = queue();
+                let mut max_limit = 0u64;
+                let mut max_priority = Priority::Background;
+                let count = limits.len().min(priorities.len());
+                for i in 0..count {
+                    let (mut item, _rx) = submission("https://example.org/shared", priorities[i]);
+                    item.query.limit = limits[i];
+                    item.reader.limit = limits[i];
+                    max_limit = max_limit.max(limits[i]);
+                    max_priority = max_priority.max(priorities[i]);
+                    queue.submit(item);
+                }
+                prop_assert_eq!(queue.jobs.len(), 1);
+                prop_assert_eq!(queue.jobs[0].query.limit, max_limit);
+                prop_assert_eq!(queue.jobs[0].priority(), Some(max_priority));
+            }
+        }
+    }
 }

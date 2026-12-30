@@ -6,6 +6,7 @@ mod channels;
 mod confirm;
 mod continue_watching;
 mod creator;
+mod discovery;
 mod filters;
 mod following;
 mod grid_width;
@@ -19,13 +20,17 @@ mod library;
 #[cfg(test)]
 mod listen_test;
 mod live_following;
+mod live_preview;
 #[cfg(test)]
 mod live_test;
 mod mine;
+mod modular;
 mod navigation;
 pub(in crate::features) mod notifications;
+mod pgc_home;
 mod phone;
 mod phone_tabs;
+mod ranking;
 #[cfg(test)]
 mod space_dm_test;
 mod travel;
@@ -44,9 +49,9 @@ use std::{
 };
 
 use app_core::{feed::preferences::FeedPrefs, snapshots::SnapshotLoad};
-use mobile_client::catalog::{self, Browse, Card, Channel, Cursor, Home, Target};
-use mobile_client::preferences::CardDensity;
-use mobile_client::snapshots;
+use nsh_client::catalog::{self, Browse, Card, Channel, Cursor, Home, Target};
+use nsh_client::preferences::CardDensity;
+use nsh_client::snapshots;
 use nsh_core::element::ImageSrc;
 
 use super::*;
@@ -92,15 +97,15 @@ enum Sheet {
         std::num::NonZeroU64,
         ui_nsh_widgets::relations::RelationBatchAction,
     ),
-    RelationUser(std::num::NonZeroU64, mobile_client::creator::Shelf),
+    RelationUser(std::num::NonZeroU64, nsh_client::creator::Shelf),
     RemoveFan(std::num::NonZeroU64),
     ReportUser(std::num::NonZeroU64),
     Space,
-    Unfollow(std::num::NonZeroU64),
     Social,
     Post(usize),
     Find,
-    Channels(channels::Directory),
+    Ranks,
+    Weeks,
     Section(usize),
     Playlist(Option<usize>),
     Card(usize),
@@ -141,16 +146,18 @@ enum Focus {
 
 #[derive(Clone, Default)]
 struct Rows {
-    history: Option<std::sync::Arc<mobile_client::library::HistoryPage>>,
-    bios: mobile_client::search::Bios,
-    favorite_ids: mobile_client::library::ResourceIds,
-    watch_later_aids: mobile_client::library::WatchLaterIds,
-    follows: mobile_client::series::FollowMap,
+    discovery: Option<discovery::Snapshot>,
+    pgc_discovery: Option<pgc_home::Snapshot>,
+    history: Option<std::sync::Arc<nsh_client::library::HistoryPage>>,
+    bios: nsh_client::search::Bios,
+    favorite_ids: nsh_client::library::ResourceIds,
+    watch_later_aids: nsh_client::library::WatchLaterIds,
+    follows: nsh_client::series::FollowMap,
     follow_total: Option<usize>,
     favorite_overlap_until: Option<std::num::NonZeroU32>,
     issue: Option<app_core::feed::WeeklyIssue>,
-    order: Option<mobile_client::social::Order>,
-    documents: mobile_client::article::PostCache,
+    order: Option<nsh_client::social::Order>,
+    documents: nsh_client::article::PostCache,
     items: Vec<Rc<Card>>,
     related: Option<Rc<Card>>,
     header_focus: Option<Focus>,
@@ -269,15 +276,18 @@ fn chart(route: &Browse) -> bool {
 
 fn phone_subpage(route: &Browse) -> bool {
     chart(route)
+        || discovery::subpage(route)
+        || discovery::personal(route)
         || matches!(
             route,
             Browse::Channel(Channel::Following(_) | Channel::Index(..))
-                | Browse::Live(mobile_client::live::Browse::Following, _)
         )
 }
 
 fn same_phone_subpage(a: &Browse, b: &Browse) -> bool {
     (chart(a) && chart(b))
+        || (discovery::subpage(a) && discovery::subpage(b))
+        || (discovery::personal(a) && discovery::personal(b))
         || matches!(
             (a, b),
             (
@@ -292,6 +302,31 @@ fn same_phone_subpage(a: &Browse, b: &Browse) -> bool {
                 Browse::Channel(Channel::Index(..))
             )
         )
+}
+
+fn subpage_slide(old: &Browse, new: &Browse) -> Option<f32> {
+    match (old, new) {
+        (Browse::Live(..), Browse::Live(..)) => {
+            let from = discovery::personal_index(old)?;
+            let to = discovery::personal_index(new)?;
+            (from != to).then(|| crate::kit::transition::ordered(&from, &to))
+        }
+        (Browse::Search(a), Browse::Search(b)) => {
+            let delta = filters::slide(a, b);
+            (delta != 0.).then_some(delta)
+        }
+        (Browse::Channel(Channel::Following(a)), Browse::Channel(Channel::Following(b))) => {
+            channels::follow_slide(a, b)
+        }
+        (
+            Browse::Library(nsh_client::library::Query::Category(a), _),
+            Browse::Library(nsh_client::library::Query::Category(b), _),
+        ) => library::favorites::category_slide(*a, *b),
+        (Browse::Creator(a), Browse::Creator(b)) if a.mine && b.mine && a.at.uid == b.at.uid => {
+            mine::space::secondary_slide(a.at.shelf, b.at.shelf)
+        }
+        _ => library::history_slide(old, new),
+    }
 }
 
 fn tv_home_grid(ctx: UiContext, route: &Browse) -> bool {
@@ -323,7 +358,7 @@ impl Tab {
     fn root(self) -> Browse {
         match self {
             Self::Feed(tab) => Browse::Home(tab),
-            Self::Live => Browse::Live(mobile_client::live::Browse::Hot, "热门".into()),
+            Self::Live => Browse::Live(nsh_client::live::Browse::Hot, "热门".into()),
         }
     }
 }
@@ -338,7 +373,7 @@ impl Default for Tab {
 struct Tabs {
     active: Tab,
     last_feed: Home,
-    social: Option<mobile_client::social::Filter>,
+    social: Option<nsh_client::social::Filter>,
     last_search: Option<Browse>,
     last_watch_later: Option<Browse>,
     last_favorites: Option<Browse>,
@@ -546,10 +581,12 @@ impl FeedLoad {
 
 #[derive(Clone, Copy)]
 pub(in crate::features) struct Browser {
+    pasted_link: Signal<Option<nsh_client::incoming::Incoming>>,
     shell: Shell,
     route: Signal<Browse>,
     rows: Stored<Rows>,
     tabs: Stored<Tabs>,
+    prepared_home: Stored<Option<Recent<(FeedPrefs, snapshots::Opening)>>>,
     home_tabs: ScrollableTabs,
     sections: channels::Sections,
     search_tabs: ScrollableTabs,
@@ -563,6 +600,9 @@ pub(in crate::features) struct Browser {
     follows: relations::Follows,
     following: following::Following,
     live_following: live_following::Following,
+    live_home: discovery::Home,
+    live_preview: live_preview::Preview,
+    pgc_home: pgc_home::Home,
     anime: anime::Featured,
     continue_watching: continue_watching::ContinueWatching,
     offset: Stored<f32>,
@@ -574,13 +614,15 @@ pub(in crate::features) struct Browser {
     watch_later_pref: Task,
     watch_later_batch: library::WatchLaterBatch,
     cloud_history: library::CloudHistory,
-    dismissed: Signal<HashMap<String, Option<mobile_client::catalog::feed::FeedbackReceipt>>>,
+    dismissed: Signal<HashMap<String, Option<nsh_client::catalog::feed::FeedbackReceipt>>>,
     undo_request: Task,
     confirm: confirm::Confirm,
     count: Signal<usize>,
     revision: Signal<u64>,
     list: ElementRef,
     visible: Stored<Option<(usize, usize)>>,
+    viewable_lines: Stored<Option<(usize, usize)>>,
+    grid_reveal: crate::kit::reveal::CoverReveal,
     geometry: Memo<Geometry>,
     grid_width: grid_width::GridResize,
     chrome: Memo<Rc<Chrome>>,
@@ -682,7 +724,8 @@ fn browser(shell: Shell) -> Browser {
         if ctx.is_phone() && route.get() == Browse::Home(Home::Recommended) {
             geometry.feature_first(ctx, count.get());
         }
-        let history_rows = route.with(|r| library::uses_rows(ctx, r)) && history.list_mode.get();
+        let history_rows = route.with(discovery::is_history)
+            || (route.with(|r| library::uses_rows(ctx, r)) && history.list_mode.get());
         let follow_rows = !ctx.is_tv()
             && route.with(|r| matches!(r, Browse::Channel(Channel::Following(_))))
             && anime.list_mode.get();
@@ -758,9 +801,11 @@ fn browser(shell: Shell) -> Browser {
     let rows = stored(Rows::default());
     let revision = signal(0);
     Browser {
+        pasted_link: signal_with(None, SignalEquals::Never),
         shell,
         route,
         rows,
+        prepared_home: stored(None),
         tabs: stored(Tabs {
             active: Tab::Feed(home),
             last_feed: home,
@@ -782,6 +827,9 @@ fn browser(shell: Shell) -> Browser {
         follows: relations::Follows::new(),
         following: following::Following::new(),
         live_following: live_following::Following::new(),
+        live_home: discovery::Home::new(),
+        live_preview: live_preview::Preview::new(),
+        pgc_home: pgc_home::Home::new(),
         anime,
         continue_watching: continue_watching::ContinueWatching::new(),
         offset: stored(0.),
@@ -799,6 +847,8 @@ fn browser(shell: Shell) -> Browser {
         revision,
         list: element_ref(),
         visible: stored(None),
+        viewable_lines: stored(None),
+        grid_reveal: crate::kit::reveal::CoverReveal::new(6),
         grid_width,
         favorites,
         geometry,
@@ -840,6 +890,23 @@ fn browser(shell: Shell) -> Browser {
 pub(crate) fn page(shell: Shell) -> View {
     let b = browser(shell);
     let chrome = b.chrome;
+    shell.web.bind_handlers(
+        move |target| {
+            b.sheet.set(None);
+            b.open(target);
+        },
+        move |message| b.notify(message),
+    );
+    let root = view().size_full();
+    #[cfg(feature = "screenshots")]
+    let root = if let Some(route) = shell.screenshot_route.get() {
+        screenshots::open(root, b, &route)
+    } else {
+        b.fetch(Load::Open);
+        root
+    };
+    #[cfg(not(feature = "screenshots"))]
+    b.fetch(Load::Open);
     b.mine_state.observe_account(shell);
     if !shell.tv {
         b.follows.observe(b);
@@ -851,14 +918,14 @@ pub(crate) fn page(shell: Shell) -> View {
         spawn(async move {
             loop {
                 let id = next_notification_press().await;
-                let Some(target) = mobile_client::messages::NotificationTarget::decode(&id) else {
+                let Some(target) = nsh_client::messages::NotificationTarget::decode(&id) else {
                     continue;
                 };
                 match target {
-                    mobile_client::messages::NotificationTarget::Direct(uid) => {
+                    nsh_client::messages::NotificationTarget::Direct(uid) => {
                         b.sheet.set(Some(Sheet::Chat(uid)));
                     }
-                    mobile_client::messages::NotificationTarget::Notice(kind) => {
+                    nsh_client::messages::NotificationTarget::Notice(kind) => {
                         b.sheet.set(Some(Sheet::NotificationsFor(kind)));
                     }
                 }
@@ -873,16 +940,6 @@ pub(crate) fn page(shell: Shell) -> View {
     }
     b.history.listen(b);
     b.listen_for_shortcuts();
-    let root = view().size_full();
-    #[cfg(feature = "screenshots")]
-    let root = if let Some(route) = shell.screenshot_route.get() {
-        screenshots::open(root, b, &route)
-    } else {
-        b.fetch(Load::Open);
-        root
-    };
-    #[cfg(not(feature = "screenshots"))]
-    b.fetch(Load::Open);
     effect(move || {
         let ctx = shell.policy();
         let nav = b.chrome.get();
@@ -962,9 +1019,6 @@ pub(crate) fn page(shell: Shell) -> View {
             });
         }
     });
-    if shell.incoming {
-        incoming::listen(b);
-    }
     effect(move || {
         if b.detail.is_open() {
             if shell.policy_untracked().is_tablet()
@@ -987,21 +1041,22 @@ pub(crate) fn page(shell: Shell) -> View {
             });
         }
     });
-    if shell.system_menu {
-        let can_back = computed(move || {
-            b.detail.is_open()
-                || b.detail.audio_queue_open.get()
-                || b.gallery.visible()
-                || b.sheet.get().is_some()
-                || b.search.get()
-                || b.phone_downloads.get()
-                || b.away.get()
-                || (shell.tv && matches!(b.focus.get(), Focus::Rail(_)))
-                || (shell.family == UiFamily::Phone && b.route.with(chart))
-                || (shell.family == UiFamily::LargeScreen && b.can_travel(false))
-                || !matches!(b.route.get(), Browse::Home(_))
-        });
-        effect(move || host_post("giligili.canBack", Value::Bool(can_back.get())));
+    let can_back = computed(move || {
+        shell.web.visible()
+            || b.detail.is_open()
+            || b.detail.audio_queue_open.get()
+            || b.gallery.visible()
+            || b.sheet.get().is_some()
+            || b.search.get()
+            || b.phone_downloads.get()
+            || b.away.get()
+            || (shell.tv && matches!(b.focus.get(), Focus::Rail(_)))
+            || (shell.family == UiFamily::Phone && b.route.with(chart))
+            || (shell.family == UiFamily::LargeScreen && b.can_travel(false))
+            || !matches!(b.route.get(), Browse::Home(_))
+    });
+    if shell.caps.system_menu {
+        effect(move || crate::host::post(crate::host::CAN_BACK, Value::Bool(can_back.get())));
     }
     effect(move || {
         if shell.identity_epoch.get() > 0 {
@@ -1017,6 +1072,8 @@ pub(crate) fn page(shell: Shell) -> View {
                 b.follows.clear_management();
                 b.following.clear();
                 b.live_following.clear();
+                b.live_home.clear();
+                b.pgc_home.clear();
                 b.anime.clear();
                 b.continue_watching.clear();
                 b.favorites.clear();
@@ -1029,7 +1086,7 @@ pub(crate) fn page(shell: Shell) -> View {
                     if !shell.tv && library::history(r) {
                         return Some(Browser::initial_history(shell));
                     }
-                    social::reset_account(r, shell.secure_storage, shell.tv)
+                    social::reset_account(r, shell.caps.secure_storage, shell.tv)
                         .or_else(|| library::reset_account(r))
                         .or_else(|| mine::space::own(r).then_some(Browse::Mine))
                 }) {
@@ -1057,6 +1114,12 @@ pub(crate) fn page(shell: Shell) -> View {
         }
         b.key(key);
     });
+    let root = kit::back::root(
+        root,
+        shell.ui_ctx,
+        move || can_back.get(),
+        move || !can_back.get() || shell.web.visible() || b.gallery.visible(),
+    );
     on_back_press(move || b.back());
 
     // B12: Hide Browse container with `.invisible()` (View.INVISIBLE on Android)
@@ -1065,12 +1128,14 @@ pub(crate) fn page(shell: Shell) -> View {
     // visible behind translucent sheets and dialogs.
     let index_opaque = signal(false);
     let opaque_covered = move || {
-        b.detail.is_open()
+        shell.web.visible()
+            || b.detail.is_open()
             || b.gallery.visible()
             || b.page_open()
             || (shell.family == UiFamily::LargeScreen && !shell.tv && b.search.get())
     };
-    let wallpaper_covered = move || b.detail.is_open() || b.gallery.visible();
+    let wallpaper_covered =
+        move || shell.web.visible() || b.detail.is_open() || b.gallery.visible();
     let ctx = shell.ui_ctx;
     let rail_page = move || {
         ctx.get().is_tablet()
@@ -1130,24 +1195,16 @@ pub(crate) fn page(shell: Shell) -> View {
                     .items_center()
                     .justify_end()
                     .pointer_events(PointerEvents::None)
-                    .pb(move || px(ctx.get().overscan_padding().bottom + 74.))
-                    .child(
-                        view()
-                            .rounded(px(tokens::radius::LG))
-                            .px(px(18.))
-                            .py(px(tokens::space::MD))
-                            .bg(rgb(tokens::player::SCRIM).opacity(0.94))
-                            .border_1()
-                            .border_color(tokens::hairline)
-                            .child(
-                                text(message)
-                                    .text_size(move || {
-                                        px(TypeScale::for_distance(ctx.get().distance).body)
-                                    })
-                                    .text_color(tokens::INK)
-                                    .number_of_lines(2),
-                            ),
-                    ),
+                    .pb(move || {
+                        let policy = ctx.get();
+                        let nav = if b.geometry.get().bottom {
+                            policy.bottom_nav_height()
+                        } else {
+                            0.
+                        };
+                        px(policy.overscan_padding().bottom + nav + tokens::space::LG)
+                    })
+                    .child(ui_nsh_widgets::status::toast(ctx, message)),
             )
         }))
         .child(b.history.dialog(b))
@@ -1159,6 +1216,16 @@ pub(crate) fn page(shell: Shell) -> View {
             let close = move || b.sheet.set(None);
             b.sheet.get().map(|sheet| {
                 untracked(|| {
+                    let surface = if matches!(sheet, Sheet::Index(_)) {
+                        kit::back::page(index::surface(index_opaque))
+                    } else if b.page_open()
+                        && !rail_page()
+                        && !matches!(sheet, Sheet::Account | Sheet::AccountFor(_))
+                    {
+                        kit::back::page(kit::transition::page(ctx).bg(tokens::BG))
+                    } else {
+                        view()
+                    };
                     let content = match sheet {
                         Sheet::Find => b.find().into_element(),
                         Sheet::Library(mode) => library::page(b, mode).into_element(),
@@ -1208,19 +1275,19 @@ pub(crate) fn page(shell: Shell) -> View {
                             b.space.menu(b).into_element()
                         }
                         Sheet::Space => creator::more(b).into_element(),
-                        Sheet::Unfollow(uid) => b.follows.confirm(b, uid).into_element(),
                         Sheet::Social => social::more(b).into_element(),
                         Sheet::Post(i) => social::post_menu(b, i).into_element(),
                         Sheet::Index(page) => index::page(b, page).into_element(),
                         Sheet::Section(i) => b.sections.options(b, i).into_element(),
-                        Sheet::Channels(directory) => channels::page(b, directory).into_element(),
+                        Sheet::Ranks => ranking::sheet(b).into_element(),
+                        Sheet::Weeks => channels::weeks(b).into_element(),
                         Sheet::MineCard(rail, index) => b.mine_actions(rail, index).into_element(),
                         Sheet::Card(index) => actions::page(b, index).into_element(),
                         Sheet::Follow(index) => b.anime.follow_sheet(b, index).into_element(),
                         Sheet::FollowSort => b.anime.sort_sheet(b).into_element(),
                         Sheet::Playlist(index) => playlist::page(b, index).into_element(),
                         Sheet::Filters(group) => filters::page(b, group).into_element(),
-                        Sheet::Downloads if shell.offline => {
+                        Sheet::Downloads if shell.caps.offline => {
                             downloads::page(shell, b, move || b.detail.is_open(), b.detail, close)
                                 .into_element()
                         }
@@ -1253,19 +1320,7 @@ pub(crate) fn page(shell: Shell) -> View {
                         }
                         Sheet::Account => account::page(shell, Some(b), true, close).into_element(),
                     };
-                    if matches!(sheet, Sheet::Index(_)) {
-                        index::surface(index_opaque)
-                    } else if b.page_open()
-                        && !rail_page()
-                        && !matches!(sheet, Sheet::Account | Sheet::AccountFor(_))
-                    {
-                        crate::kit::transition::page(ctx).bg(tokens::BG)
-                    } else {
-                        view()
-                    }
-                    .absolute()
-                    .inset_0()
-                    .child(content)
+                    surface.absolute().inset_0().child(content)
                 })
             })
         }))
@@ -1300,6 +1355,8 @@ pub(crate) fn page(shell: Shell) -> View {
         .child(b.anime.undo_toast(b))
         .child(b.detail.audio_queue(shell))
         .child(b.gallery.view())
+        .child(shell.web.view(shell))
+        .child(shell.caps.incoming.then(|| incoming::listen(b)))
 }
 
 impl Browser {
@@ -1354,7 +1411,15 @@ impl Browser {
         if layout.featured && index == 0 {
             self.list.scroll_to_offset(px(0.), false);
         } else {
-            let list_pos = if self.route.with_untracked(social::posts) {
+            let list_pos = if self.shell.family == UiFamily::Phone
+                && self.route.with_untracked(discovery::active)
+            {
+                discovery::position(self, index)
+            } else if self.shell.family == UiFamily::Phone
+                && self.route.with_untracked(pgc_home::active)
+            {
+                pgc_home::position(self, index)
+            } else if self.route.with_untracked(social::posts) {
                 index / layout.columns.max(1)
             } else {
                 self.history_sections.with_untracked(|s| {
@@ -1368,8 +1433,34 @@ impl Browser {
     }
 
     fn scrolled(self, offset: f32) {
-        self.offset.replace(offset.max(0.));
+        let y = offset.max(0.);
+        self.offset.replace(y);
         self.away.set(offset > 4.);
+        if y > 1. {
+            self.grid_reveal.on_scroll();
+        }
+    }
+
+    fn prefetch_grid_range(self, start: usize, end: usize) {
+        if start >= end {
+            return;
+        }
+        let mut layout = self.geometry.get_untracked();
+        let ctx = self.shell.policy_untracked();
+        self.rows.with(|rows| {
+            if self
+                .route
+                .with_untracked(|route| matches!(route, Browse::Home(Home::Recommended)))
+            {
+                layout.feature_first(ctx, rows.items.len());
+            }
+            for (index, card) in rows.items.iter().enumerate().skip(start).take(end - start) {
+                let (width, portrait) = layout.card_metrics(ctx, index).cover_size();
+                if let Some(url) = catalog::cover_url(card.cover.as_deref(), width, portrait) {
+                    drop(prefetch_image(url));
+                }
+            }
+        });
     }
 
     fn reset(self) {
@@ -1390,7 +1481,9 @@ impl Browser {
         self.request.cancel();
         self.anime.cancel();
         self.continue_watching.cancel();
+        self.following.cancel();
         self.live_following.cancel();
+        self.live_preview.stop();
         self.restore.cancel();
     }
 
@@ -1399,6 +1492,8 @@ impl Browser {
         self.rows.replace(Rows::default());
         self.count.set(0);
         self.visible.replace(None);
+        modular::reset_viewable_to_top(self.viewable_lines);
+        self.grid_reveal.reset();
         self.anchor.replace(0);
         self.scrolled(0.);
         self.load.set(FeedLoad::Idle);
@@ -1453,20 +1548,41 @@ impl Browser {
         }
         match route {
             Browse::Live(section, _)
-                if matches!(section, mobile_client::live::Browse::Hot)
-                    || (self.shell.family == UiFamily::Phone
-                        && !matches!(section, mobile_client::live::Browse::Following)) =>
+                if matches!(section, nsh_client::live::Browse::Hot)
+                    || (self.shell.family == UiFamily::Phone && !discovery::personal(route)) =>
             {
-                self.live_following.load(self, refresh)
+                if self.shell.family != UiFamily::Phone
+                    || (!discovery::subpage(route)
+                        && self
+                            .shell
+                            .preferences
+                            .with_untracked(|p| p.live_home.following))
+                {
+                    self.live_following.load(self, refresh)
+                }
             }
             Browse::Home(Home::Recommended) => self.continue_watching.load(self, refresh),
             Browse::Home(Home::Anime) => {
-                self.anime
-                    .load(self, app_core::pgc_browse::BrowseKind::Anime, refresh)
+                if self.shell.family != UiFamily::Phone
+                    || self.shell.preferences.with_untracked(|p| {
+                        p.pgc_home(app_core::pgc_browse::BrowseKind::Anime)
+                            .continue_watching
+                    })
+                {
+                    self.anime
+                        .load(self, app_core::pgc_browse::BrowseKind::Anime, refresh)
+                }
             }
             Browse::Home(Home::Film) => {
-                self.anime
-                    .load(self, app_core::pgc_browse::BrowseKind::Film, refresh)
+                if self.shell.family != UiFamily::Phone
+                    || self.shell.preferences.with_untracked(|p| {
+                        p.pgc_home(app_core::pgc_browse::BrowseKind::Film)
+                            .continue_watching
+                    })
+                {
+                    self.anime
+                        .load(self, app_core::pgc_browse::BrowseKind::Film, refresh)
+                }
             }
             Browse::Creator(query) if query.mine => {
                 self.space.load(self, query.at.uid, refresh);
@@ -1474,10 +1590,15 @@ impl Browser {
                     self.follows.load_groups(self, query.at.uid, refresh);
                 }
             }
-            Browse::Creator(query) => self.creator.load(self.shell, query.at.uid, refresh),
+            Browse::Creator(query) => {
+                self.creator.load(self.shell, query.at.uid, refresh);
+                if refresh {
+                    self.follows.refresh_creator();
+                }
+            }
             Browse::Social(query) => {
-                if self.shell.secure_storage && social::timeline(route) {
-                    self.following.load(self.shell, refresh);
+                if self.shell.caps.secure_storage && social::timeline(route) {
+                    self.following.load(self, refresh);
                 }
                 self.social.load(self.shell, query, refresh);
             }
@@ -1518,9 +1639,12 @@ impl Browser {
                 && !self.shell.tv
                 && matches!(
                     query.at.shelf,
-                    mobile_client::creator::Shelf::Start | mobile_client::creator::Shelf::Overview
+                    nsh_client::creator::Shelf::Start | nsh_client::creator::Shelf::Overview
                 )
             {
+                if mode == Load::Refresh {
+                    self.follows.refresh_creator();
+                }
                 self.creator.enter(self, query.clone(), mode);
                 return;
             }
@@ -1536,6 +1660,27 @@ impl Browser {
                 }
                 return;
             }
+        }
+        if self.shell.family == UiFamily::Phone
+            && let Browse::Live(
+                section @ (nsh_client::live::Browse::Hot | nsh_client::live::Browse::Ranking),
+                _,
+            ) = &route
+        {
+            self.live_home
+                .load(self, mode, *section == nsh_client::live::Browse::Ranking);
+            return;
+        }
+        if self.shell.family == UiFamily::Phone
+            && let Browse::Home(tab @ (Home::Anime | Home::Film)) = &route
+        {
+            let kind = if *tab == Home::Anime {
+                app_core::pgc_browse::BrowseKind::Anime
+            } else {
+                app_core::pgc_browse::BrowseKind::Film
+            };
+            self.pgc_home.load(self, kind, mode);
+            return;
         }
         let retry_mode = if append { Load::More } else { Load::Refresh };
         let refreshing = !append
@@ -1567,25 +1712,75 @@ impl Browser {
                 Err(error) => Err(error),
                 Ok(Browse::Home(tab)) if !append => self.load_home(&client, tab, mode, prefs).await,
                 Ok(route) => {
-                    let result = if !self.shell.tv && library::cloud_history(&route) {
+                    let cloud = !self.shell.tv
+                        && (library::cloud_history(&route) || discovery::is_history(&route));
+                    let load_mode = if mode == Load::Refresh {
+                        SnapshotLoad::Refresh
+                    } else {
+                        SnapshotLoad::Open
+                    };
+                    let result = if cloud {
                         let previous = if append {
                             self.rows.with(|r| r.history.clone())
                         } else {
                             None
                         };
-                        catalog::load_history(&client, route, cursor, previous).await
+                        catalog::load_history_with_mode(
+                            &client,
+                            route.clone(),
+                            cursor,
+                            previous,
+                            load_mode,
+                        )
+                        .await
                     } else {
-                        catalog::load(&client, route, cursor, prefs, mode == Load::Refresh).await
+                        catalog::load(
+                            &client,
+                            route.clone(),
+                            cursor,
+                            prefs.clone(),
+                            mode == Load::Refresh,
+                        )
+                        .await
                     };
-                    result.and_then(|loaded| {
-                        let identity = loaded.identity;
-                        if append && self.history.identity.get() != identity {
-                            return Err(RequestError::Unavailable(
-                                "内容库账号已切换，请刷新".into(),
-                            ));
+                    match result {
+                        Ok(loaded) => {
+                            let identity = loaded.identity;
+                            if append && self.history.identity.get() != identity {
+                                Err(RequestError::Unavailable("内容库账号已切换，请刷新".into()))
+                            } else if !append && mode == Load::Open && loaded.stale {
+                                self.display(loaded, Load::Open);
+                                self.load.set(FeedLoad::Idle);
+                                let refreshed = catalog::load_with_priority(
+                                    &client,
+                                    route,
+                                    None,
+                                    prefs,
+                                    true,
+                                    Priority::Background,
+                                )
+                                .await;
+                                match refreshed {
+                                    Ok(fresh) => {
+                                        let engaged = self.detail.is_open_untracked()
+                                            || self.away.get_untracked()
+                                            || !matches!(
+                                                self.focus.get_untracked(),
+                                                Focus::Card(0)
+                                            );
+                                        Ok((!engaged).then_some(fresh))
+                                    }
+                                    Err(error) => {
+                                        log::warn!("browse revalidate: {}", error.diagnostic());
+                                        Ok(None)
+                                    }
+                                }
+                            } else {
+                                Ok(Some(loaded))
+                            }
                         }
-                        Ok(Some(loaded))
-                    })
+                        Err(error) => Err(error),
+                    }
                 }
             };
             match result {
@@ -1593,18 +1788,14 @@ impl Browser {
                     log::warn!("browse: {}", error.diagnostic());
                     let route = self.route.get_untracked();
                     let restricted = match &route {
-                        Browse::Creator(q)
-                            if q.at.shelf == mobile_client::creator::Shelf::Medals =>
-                        {
+                        Browse::Creator(q) if q.at.shelf == nsh_client::creator::Shelf::Medals => {
                             Some(if q.mine {
                                 "暂未公开粉丝勋章"
                             } else {
                                 "UP 主未公开粉丝勋章"
                             })
                         }
-                        Browse::Creator(q)
-                            if q.at.shelf == mobile_client::creator::Shelf::Mutual =>
-                        {
+                        Browse::Creator(q) if q.at.shelf == nsh_client::creator::Shelf::Mutual => {
                             Some("对方的关注列表不可见。")
                         }
                         _ => None,
@@ -1624,7 +1815,11 @@ impl Browser {
                                 route,
                                 Browse::Library(..)
                                     | Browse::Social(_)
-                                    | Browse::Live(mobile_client::live::Browse::Following, _)
+                                    | Browse::Live(
+                                        nsh_client::live::Browse::Following
+                                            | nsh_client::live::Browse::History,
+                                        _
+                                    )
                                     | Browse::Channel(Channel::Following(_))
                             ));
                     if needs_sign_in {
@@ -1665,17 +1860,41 @@ impl Browser {
                 _ => 1,
             })
         });
-        let selection = prefs.clone();
-        let mode = if mode == Load::Open {
-            SnapshotLoad::Open
+        let prepared = self.prepared_home.replace(None).filter(|entry| {
+            mode == Load::Open
+                && entry
+                    .get(self.shell.identity_epoch.get_untracked())
+                    .is_some_and(|(selection, opening)| {
+                        selection == &prefs && opening.ticket.home() == tab
+                    })
+        });
+        let opening = if let Some(entry) = prepared {
+            entry.value.1
+        } else if self.shell.family == UiFamily::Phone
+            && tab == Home::Recommended
+            && mode == Load::Open
+        {
+            let selection = prefs.clone();
+            match client
+                .read(Priority::Interactive, move |app| {
+                    snapshots::recommendations(app, &selection)
+                })
+                .await?
+            {
+                snapshots::Recommendations::Fetched(page) => return Ok(Some(page)),
+                snapshots::Recommendations::Cached(opening) => opening,
+            }
         } else {
-            SnapshotLoad::Refresh
+            let selection = prefs.clone();
+            let mode = if mode == Load::Open {
+                SnapshotLoad::Open
+            } else {
+                SnapshotLoad::Refresh
+            };
+            client
+                .read_local(move |app| snapshots::open(app, tab, mode, &selection))
+                .await?
         };
-        let opening = client
-            .read(Priority::Interactive, move |app| {
-                snapshots::open(app, tab, mode, &selection)
-            })
-            .await?;
         if let Some(page) = opening.cached {
             log::info!("home snapshot stale={}", opening.stale);
             if self.shell.initial_page.get().is_some() {
@@ -1694,15 +1913,29 @@ impl Browser {
                 );
             }
             self.display(page, Load::Open);
+            if opening.stale {
+                self.load.set(FeedLoad::Idle);
+                if tab == Home::Recommended && self.shell.family == UiFamily::Phone {
+                    next_frame().await;
+                }
+            }
         }
         if !opening.refresh {
             return Ok(None);
         }
-        let mut page = client
-            .read(Priority::Interactive, move |app| {
+        let mut page = match client
+            .read(Priority::page(opening.stale), move |app| {
                 snapshots::fetch(app, opening.ticket, prefs, refresh)
             })
-            .await?;
+            .await
+        {
+            Ok(page) => page,
+            Err(error) if opening.stale && self.count.get_untracked() > 0 => {
+                log::warn!("home revalidate: {}", error.diagnostic());
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
         if tab == Home::Weekly && self.shell.family == UiFamily::LargeScreen {
             self.sections
                 .issues(std::mem::take(&mut page.weekly_issues));
@@ -1715,15 +1948,17 @@ impl Browser {
         Ok((!opening.stale || !engaged).then_some(page))
     }
 
-    fn display(self, mut loaded: catalog::Loaded, mode: Load) {
+    fn filter_blocked(self, page: &mut catalog::Page) {
         if self.route.with_untracked(Browse::filters_creators) {
             self.shell.platform_blocks.with(|blocked| {
-                loaded
-                    .page
-                    .items
+                page.items
                     .retain(|card| card.owner_id.is_none_or(|uid| !blocked.contains(&uid)));
             });
         }
+    }
+
+    fn display(self, mut loaded: catalog::Loaded, mode: Load) {
+        self.filter_blocked(&mut loaded.page);
         let append = mode == Load::More;
         if !append
             && matches!(
@@ -1740,7 +1975,7 @@ impl Browser {
         if !self.shell.tv
             && loaded.identity == Some(app_core::accounts::Identity::Guest)
             && let Browse::Library(
-                mobile_client::library::Query::History {
+                nsh_client::library::Query::History {
                     merged: true,
                     keyword,
                     ..
@@ -1796,10 +2031,19 @@ impl Browser {
             }
             rows.items.len()
         });
+        let layout = self.geometry.get_untracked();
+        let cols = layout.columns.max(1);
+        let visible_rows = if self.shell.family == UiFamily::LargeScreen {
+            4
+        } else {
+            5
+        };
+        self.grid_reveal.set_grid_layout(cols, visible_rows);
         if !append {
             if !retain {
                 self.dismissed.update(|map| map.clear());
             }
+            self.grid_reveal.reset_viewport();
             self.revision.update(|n| *n += 1);
             self.list.scroll_to_offset(px(0.), false);
             self.anchor.replace(0);
@@ -1807,10 +2051,21 @@ impl Browser {
             if matches!(self.focus.get_untracked(), Focus::Card(_)) {
                 self.focus.set(Focus::Card(0));
             }
+            if self.shell.family == UiFamily::LargeScreen {
+                self.prefetch_grid_range(0, (cols * visible_rows).min(count));
+            } else if self
+                .route
+                .with_untracked(|route| matches!(route, Browse::Home(Home::Recommended)))
+            {
+                self.prefetch_grid_range(0, (1 + cols * 2).min(count));
+            }
         }
         self.count.set(count);
         if append && self.route.with_untracked(library::history) {
             self.revision.update(|v| *v += 1);
+        }
+        if self.shell.family == UiFamily::Phone && self.route.with_untracked(discovery::active) {
+            self.live_home.filter(self);
         }
         log::info!("browse ready items={count}");
     }
@@ -1865,6 +2120,31 @@ impl Browser {
             None => Focus::Card(anchor),
         };
         self.rows.replace(saved.rows);
+        if self.shell.family == UiFamily::Phone && self.route.with_untracked(discovery::active) {
+            self.count.set(count);
+            self.live_home.filter(self);
+            if self.rows.with(|r| {
+                r.discovery
+                    .as_ref()
+                    .is_some_and(discovery::Snapshot::pending)
+            }) {
+                self.live_home.resume(self, Load::Open);
+            }
+        }
+        if self.shell.family == UiFamily::Phone && self.route.with_untracked(pgc_home::active) {
+            self.count.set(count);
+            self.pgc_home.apply(self);
+            if let Some(kind) = self.route.with_untracked(pgc_home::route_kind)
+                && self.rows.with(|r| {
+                    r.pgc_discovery
+                        .as_ref()
+                        .is_some_and(pgc_home::Snapshot::pending)
+                })
+            {
+                self.pgc_home.resume(self, kind, Load::Open);
+            }
+        }
+        let count = self.rows.with(|r| r.items.len());
         self.focus.set(focus);
         self.anchor.replace(anchor);
         self.scrolled(saved.offset);
@@ -1890,12 +2170,14 @@ impl Browser {
     }
 
     fn initial_history(shell: Shell) -> Browse {
-        if shell.tv || !shell.secure_storage || !shell.preferences.with_untracked(|p| p.watch_sync)
+        if shell.tv
+            || !shell.caps.secure_storage
+            || !shell.preferences.with_untracked(|p| p.watch_sync)
         {
             return Browse::History(String::new());
         }
         Browse::Library(
-            mobile_client::library::Query::History {
+            nsh_client::library::Query::History {
                 merged: true,
                 category: Default::default(),
                 keyword: String::new(),
@@ -1943,6 +2225,14 @@ impl Browser {
                 && x <= self.shell.policy_untracked().overscan_padding().left + 24.
             {
                 self.back();
+                return;
+            }
+            if let Browse::Channel(Channel::Following(query)) = route {
+                channels::swipe_following(self, query, swipe);
+            } else if let Some(index) = discovery::personal_index(&route) {
+                discovery::swipe_personal(self, index, swipe);
+            } else {
+                ranking::swipe(self, &route, swipe);
             }
             return;
         }
@@ -1951,14 +2241,24 @@ impl Browser {
             if let Some(index) = swipe.index(&nav.tabs, nav.primary_tab(tab)) {
                 self.home(nav.tabs[index]);
             }
-        } else if (self.shell.tv || !library::history(&route))
-            && !library::favorites::active(self.shell.policy_untracked(), &route)
-            && let Some((current, _)) = library::controls(&route, self.shell.secure_storage)
+        } else if !self.shell.tv && library::history(&route) {
+            library::swipe_history(self, &route, swipe);
+        } else if library::favorites::active(self.shell.policy_untracked(), &route) {
+            self.favorites.swipe(self, &route, swipe);
+        } else if let Some((current, _)) = library::controls(&route, self.shell.caps.secure_storage)
         {
             let next = if self.shell.family == UiFamily::LargeScreen {
-                library::swipe_target(swipe, current, self.shell.secure_storage, self.shell.tv)
+                library::swipe_target(
+                    swipe,
+                    current,
+                    self.shell.caps.secure_storage,
+                    self.shell.tv,
+                )
             } else {
-                swipe.adjacent(current, library::phone_sections(self.shell.secure_storage))
+                swipe.adjacent(
+                    current,
+                    library::phone_sections(self.shell.caps.secure_storage),
+                )
             };
             if let Some(index) = next {
                 library::select(self, index);
@@ -2054,15 +2354,23 @@ impl Browser {
                     .or_else(|| self.section_snapshot(&route))
             })
             .flatten();
+        let same_creator = self.route.with_untracked(|previous| {
+            matches!(
+                (previous, &route),
+                (Browse::Creator(a), Browse::Creator(b))
+                    if !a.mine && !b.mine && a.at.uid == b.at.uid
+            )
+        });
         if saved.is_some() {
             self.favorites.expanded.set(false);
-            self.creator.reset();
+            if !same_creator {
+                self.creator.reset();
+            }
             self.social.reset();
             self.cancel_grid_work();
             self.visible.replace(None);
             self.load.set(FeedLoad::Idle);
-        } else if self.shell.policy_untracked().is_tablet() && self.route.with_untracked(|previous|
-            matches!((previous, &route), (Browse::Creator(a),Browse::Creator(b)) if !a.mine && !b.mine && a.at.uid==b.at.uid)) {
+        } else if self.shell.policy_untracked().is_tablet() && same_creator {
             self.reset_grid();
         } else {
             self.reset();
@@ -2070,8 +2378,8 @@ impl Browser {
         self.route.set(route.clone());
         if self.shell.family == UiFamily::Phone {
             self.tabs.with(|tabs| match &route {
-                Browse::Social(mobile_client::social::Query {
-                    stream: mobile_client::social::Stream::Timeline(filter),
+                Browse::Social(nsh_client::social::Query {
+                    stream: nsh_client::social::Stream::Timeline(filter),
                     ..
                 }) => tabs.social = Some(*filter),
                 Browse::Search(_) => tabs.last_search = Some(route.clone()),
@@ -2119,10 +2427,10 @@ impl Browser {
 
     fn open_grid(self, mut route: Browse, video: Option<detail::ReturnPath>) {
         if let Browse::Creator(q) = &mut route
-            && q.at.shelf == mobile_client::creator::Shelf::Start
+            && q.at.shelf == nsh_client::creator::Shelf::Start
             && self.shell.tv
         {
-            q.at.shelf = mobile_client::creator::Shelf::Videos;
+            q.at.shelf = nsh_client::creator::Shelf::Videos;
         }
         let old = self.route.get_untracked();
         if matches!((&old,&route),(Browse::Creator(a),Browse::Creator(b)) if a.at == b.at && a.mine == b.mine)
@@ -2140,7 +2448,7 @@ impl Browser {
             })
         };
         match &mut route {
-            Browse::Creator(q) if matches!(q.at.shelf, mobile_client::creator::Shelf::List(_)) => {
+            Browse::Creator(q) if matches!(q.at.shelf, nsh_client::creator::Shelf::List(_)) => {
                 q.caption = title_for(Target::Creator(q.at));
                 q.mine = matches!(&old, Browse::Creator(parent) if parent.mine && parent.at.uid == q.at.uid);
             }
@@ -2157,7 +2465,11 @@ impl Browser {
             _ => {}
         }
         self.remember_visit(old, video);
-        if !matches!(route, Browse::Creator(_)) {
+        let reset_creator = match &route {
+            Browse::Creator(q) if !q.mine => self.creator.owner.get() != Some(q.at.uid),
+            _ => true,
+        };
+        if reset_creator {
             self.creator.reset();
         }
         if !matches!(route, Browse::Social(_)) {
@@ -2173,13 +2485,13 @@ impl Browser {
         if let Target::Creator(place) = &target
             && matches!(
                 place.shelf,
-                mobile_client::creator::Shelf::List(
+                nsh_client::creator::Shelf::List(
                     app_core::space::content::CollectionId::Season(_)
                         | app_core::space::content::CollectionId::Series(_)
                         | app_core::space::content::CollectionId::SubscribedSeason(_)
                 )
             )
-            && let Some(guard) = mobile_client::history::recording(
+            && let Some(guard) = nsh_client::history::recording(
                 self.shell.preferences.with_untracked(|p| p.remember()),
             )
         {
@@ -2189,7 +2501,7 @@ impl Browser {
             self.shell.load(
                 self.collection_request,
                 Priority::Playback,
-                move |app| mobile_client::playlist::Queue::open_collection(app, place, sync, guard),
+                move |app| nsh_client::playlist::Queue::open_collection(app, place, sync, guard),
                 move |result| {
                     if self.route.get_untracked() != route || !guard.is_current() {
                         return;
@@ -2204,11 +2516,13 @@ impl Browser {
             return;
         }
         if let Target::Course(id) = target {
-            spawn(async move {
-                if !open_url(format!("https://www.bilibili.com/cheese/play/ss{id}")).await {
-                    self.notify("无法打开课程页面");
-                }
-            });
+            self.shell.open_web(
+                crate::features::web::WebRequest::bilibili(format!(
+                    "https://www.bilibili.com/cheese/play/ss{id}"
+                ))
+                .title("课程")
+                .on_error(move |msg| self.notify(msg.to_owned())),
+            );
         } else if let Some(route) = target.grid() {
             self.open_grid(route, None);
         } else {
@@ -2260,7 +2574,7 @@ impl Browser {
             } else if !(self.shell.tv
                 && matches!(
                     target,
-                    Target::Reading(_) | Target::Social(mobile_client::social::Link::Topic(_))
+                    Target::Reading(_) | Target::Social(nsh_client::social::Link::Topic(_))
                 ))
             {
                 if matches!(target, Target::Online(_)) {
@@ -2294,7 +2608,7 @@ impl Browser {
 
     fn empty_action(self) {
         let route = self.route.get_untracked();
-        if self.load.with_untracked(FeedLoad::needs_sign_in) && self.shell.secure_storage {
+        if self.load.with_untracked(FeedLoad::needs_sign_in) && self.shell.caps.secure_storage {
             self.sheet
                 .set(Some(if self.shell.policy_untracked().is_tablet() {
                     Sheet::AccountFor(match &route {
@@ -2324,14 +2638,14 @@ impl Browser {
             && self.rows.with(|rows| rows.follow_total.unwrap_or(0) > 0)
         {
             self.go(Browse::Channel(Channel::Following(
-                mobile_client::catalog::channels::FollowQuery {
+                nsh_client::catalog::channels::FollowQuery {
                     status: None,
                     updates_only: false,
                     ..*query
                 },
             )));
         } else if let Browse::Library(
-            mobile_client::library::Query::Category(app_core::favorites::FavoriteCategory::Pgc(
+            nsh_client::library::Query::Category(app_core::favorites::FavoriteCategory::Pgc(
                 kind,
                 _,
             )),
@@ -2340,7 +2654,7 @@ impl Browser {
             && self.rows.with(|rows| rows.follow_total.unwrap_or(0) > 0)
         {
             let target = Browse::Channel(Channel::Following(
-                mobile_client::catalog::channels::FollowQuery::new(*kind, None),
+                nsh_client::catalog::channels::FollowQuery::new(*kind, None),
             ));
             if self.shell.family == UiFamily::Phone {
                 self.open_grid(target, None);
@@ -2383,6 +2697,9 @@ impl Browser {
     }
 
     fn back(self) -> bool {
+        if self.shell.web.key("back") {
+            return true;
+        }
         if self.gallery.key("back") {
             return true;
         }
@@ -2490,6 +2807,9 @@ impl Browser {
                 self.offer_queue(None)
             }
             i if i >= MEDIA_TOOL => self.select_mine_section(i - MEDIA_TOOL),
+            DIRECTORY_TOOL if self.route.with_untracked(Browse::tab) == Some(Home::Ranking) => {
+                self.sheet.set(Some(Sheet::Ranks))
+            }
             DIRECTORY_TOOL => self.sheet.set(Some(Sheet::FavoriteDirectory)),
             RECORD_TOOL => self.sheet.set(Some(Sheet::Recording)),
             FIND_TOOL => self.sheet.set(Some(Sheet::Find)),
@@ -2564,6 +2884,9 @@ impl Browser {
     }
 
     fn key(self, key: &str) {
+        if self.shell.web.key(key) {
+            return;
+        }
         if self.gallery.key(key) {
             return;
         }
@@ -2574,7 +2897,7 @@ impl Browser {
         self.shell.note_key_event(key);
         if key == "back" {
             if !self.back() {
-                host_post("giligili.finish", Value::Null);
+                crate::host::post(crate::host::FINISH, Value::Null);
             }
             return;
         }
@@ -2642,7 +2965,7 @@ impl Browser {
         } else {
             None
         };
-        let live_following = matches!(route, Browse::Live(mobile_client::live::Browse::Hot, _))
+        let live_following = matches!(route, Browse::Live(nsh_client::live::Browse::Hot, _))
             && self.live_following.has_items();
         let continue_len = if ctx.is_tv() && route == Browse::Home(Home::Recommended) {
             self.continue_watching.len()
@@ -2670,14 +2993,19 @@ impl Browser {
                 None
             };
         let guest = timeline && self.load.with_untracked(FeedLoad::needs_sign_in);
-        let mut tools: Vec<usize> = if timeline_tab.is_some() {
+        let phone_rank = self.shell.family == UiFamily::Phone && route.tab() == Some(Home::Ranking);
+        let mut tools: Vec<usize> = if phone_rank {
+            vec![BACK_TOOL, DIRECTORY_TOOL]
+        } else if timeline_tab.is_some() {
             Vec::new()
         } else if self.shell.family == UiFamily::Phone && library::favorites::active(ctx, &route) {
-            let mut list = vec![BACK_TOOL];
-            if !self.load.with_untracked(FeedLoad::needs_sign_in) {
-                list.push(DIRECTORY_TOOL);
-                if library::keyword(&route).is_some() {
-                    list.push(SEARCH_TOOL);
+            let mut list = Vec::new();
+            if !self.favorites.selecting.get_untracked() {
+                list.push(BACK_TOOL);
+                if !self.load.with_untracked(FeedLoad::needs_sign_in)
+                    && library::keyword(&route).is_none_or(str::is_empty)
+                {
+                    list.push(DIRECTORY_TOOL);
                 }
             }
             list
@@ -2744,6 +3072,7 @@ impl Browser {
             {
                 BACK_TOOL
             }
+            _ if tools.contains(&DIRECTORY_TOOL) => DIRECTORY_TOOL,
             _ if tools.contains(&SEARCH_TOOL) => SEARCH_TOOL,
             _ => BACK_TOOL,
         };
@@ -2756,7 +3085,7 @@ impl Browser {
                 index
             })
         };
-        let inline = timeline_tab.is_some() || untracked(|| self.inline_sections());
+        let inline = phone_rank || timeline_tab.is_some() || untracked(|| self.inline_sections());
         let toolbar = || {
             let mut row: Vec<_> = tools.iter().copied().map(Focus::Tool).collect();
             if let Some((_, last)) = filter {
@@ -2833,8 +3162,9 @@ impl Browser {
             (_, "menu") if desktop && section.is_some() => {
                 Focus::Section(section.map_or(0, |s| s.0))
             }
-            (_, "menu") if channels::has_picker(&route) && !desktop => {
-                return channels::open(self);
+            (_, "menu") if phone_rank => return self.sheet.set(Some(Sheet::Ranks)),
+            (_, "menu") if !desktop && route.tab() == Some(Home::Weekly) => {
+                return self.sheet.set(Some(Sheet::Weeks));
             }
             (Focus::Section(i), "ok") => return self.sections.activate(self, i),
             (Focus::Section(0), "left") => rail_focus,
@@ -3132,12 +3462,12 @@ impl Browser {
     }
 
     pub(super) fn global_search(self) -> View {
-        use mobile_client::search::Destination;
+        use nsh_client::search::Destination;
         use search::Selection;
 
         let query = self.route.with_untracked(|route| match route {
             Browse::Search(query) => query.clone(),
-            _ if self.shell.policy_untracked().is_tablet() => mobile_client::search::Query {
+            _ if self.shell.policy_untracked().is_tablet() => nsh_client::search::Query {
                 category: self
                     .shell
                     .preferences
@@ -3148,10 +3478,11 @@ impl Browser {
         });
         let finish = move |result: Option<Selection>| match result {
             None => self.search.set(false),
+            Some(Selection::Link(link)) => self.pasted_link.set(Some(link)),
             Some(Selection::Topics(term)) => {
                 self.search.set(false);
                 self.open_grid(
-                    Browse::Social(mobile_client::social::Query::topics(&term)),
+                    Browse::Social(nsh_client::social::Query::topics(&term)),
                     None,
                 );
             }
@@ -3193,7 +3524,7 @@ impl Browser {
             Browse::Social(q) => (
                 Area::Topics,
                 match &q.stream {
-                    mobile_client::social::Stream::Topics(keyword) => keyword.clone(),
+                    nsh_client::social::Stream::Topics(keyword) => keyword.clone(),
                     _ => String::new(),
                 },
             ),
@@ -3209,7 +3540,7 @@ impl Browser {
             let Some(term) = term else { return };
             match area {
                 Area::Live => {
-                    if let Some(room) = mobile_client::live::room_input(term) {
+                    if let Some(room) = nsh_client::live::room_input(term) {
                         self.open(Target::Live(room));
                     }
                 }
@@ -3276,7 +3607,7 @@ impl Browser {
         dynamic(move || {
             let (heading, id) = match self.route.get() {
                 Browse::Creator(q) if q.mine => {
-                    use mobile_client::creator::{Section, Shelf};
+                    use nsh_client::creator::{Section, Shelf};
                     let title = if !q.keyword.is_empty() || matches!(q.at.shelf, Shelf::List(_)) {
                         q.title()
                     } else if q.at.shelf.directory()
@@ -3298,8 +3629,7 @@ impl Browser {
                 }
                 Browse::Creator(q) => (q.title(), "creator-heading"),
                 Browse::Social(q) => (
-                    if matches!(&q.stream,mobile_client::social::Stream::Topics(s) if s.is_empty())
-                    {
+                    if matches!(&q.stream,nsh_client::social::Stream::Topics(s) if s.is_empty()) {
                         "话题广场".to_owned()
                     } else {
                         self.social.title(&q)
@@ -3328,7 +3658,7 @@ impl Browser {
                     (library::history_heading(&route), "history-heading")
                 }
                 route @ (Browse::History(_) | Browse::Library(..)) => (
-                    library::heading(&route, self.shell.secure_storage),
+                    library::heading(&route, self.shell.caps.secure_storage),
                     "history-heading",
                 ),
                 _ => return None,
@@ -3410,19 +3740,87 @@ impl Browser {
     }
 
     fn grid_with_header(self, directory: bool, posts: bool, header: GridHeader) -> View {
+        self.grid_content(directory, posts, header, None)
+    }
+
+    fn grid_content(
+        self,
+        directory: bool,
+        posts: bool,
+        header: GridHeader,
+        preview_offset: Option<f32>,
+    ) -> View {
         use crate::kit::status::Notice;
         let ctx = self.shell.ui_ctx;
         let focused = move || self.focused(Focus::Card(0));
         let geo = self.geometry;
+        let phone_live = header == GridHeader::Live && self.shell.family == UiFamily::Phone;
+        let phone_pgc = matches!(header, GridHeader::Anime | GridHeader::Film)
+            && self.shell.family == UiFamily::Phone;
+        let phone_modular = phone_live || phone_pgc;
+        let paged = self.in_home_pager();
+        let live_lines = computed(move || {
+            if phone_live {
+                discovery::lines(self)
+            } else {
+                Vec::new()
+            }
+        });
+        let pgc_lines = computed(move || {
+            if phone_pgc {
+                pgc_home::lines(self)
+            } else {
+                Vec::new()
+            }
+        });
+        if phone_modular && preview_offset.is_none() {
+            self.viewable_lines.replace(None);
+            cleanup(move || {
+                self.viewable_lines.replace(None);
+            });
+            if phone_live {
+                effect(move || {
+                    live_lines.with(|lines| {
+                        if let Some((first, last)) = self.viewable_lines.get() {
+                            untracked(|| self.live_home.sync(self, lines, first, last));
+                        }
+                    });
+                });
+            }
+            if phone_pgc {
+                let last_cols = stored(geo.get_untracked().columns);
+                effect(move || {
+                    let cols = geo.get().columns;
+                    if last_cols.replace(cols) != cols
+                        && self.rows.with(|r| r.pgc_discovery.is_some())
+                    {
+                        untracked(|| self.pgc_home.apply(self));
+                    }
+                });
+                effect(move || {
+                    pgc_lines.with(|lines| {
+                        if let Some((first, last)) = self.viewable_lines.get() {
+                            untracked(|| self.pgc_home.sync(self, lines, first, last));
+                        }
+                    });
+                });
+            }
+        }
         let tv_home = computed(move || self.route.with(|r| tv_home_grid(ctx.get(), r)));
         let layout = move || {
             let g = geo.get();
             ui_nsh_widgets::browse::Grid {
-                columns: if posts { 1 } else { g.columns as u32 },
+                columns: if posts || phone_modular {
+                    1
+                } else {
+                    g.columns as u32
+                },
                 estimated_height: g.estimated,
                 margin: g.margin,
                 gap: if posts { 0. } else { g.spacing },
-                row_gap: if self.shell.family == UiFamily::LargeScreen && !posts && !tv_home.get() {
+                row_gap: if phone_modular {
+                    0.
+                } else if self.shell.family == UiFamily::LargeScreen && !posts && !tv_home.get() {
                     g.metrics.row_gap()
                 } else {
                     g.spacing
@@ -3463,16 +3861,22 @@ impl Browser {
         };
         #[derive(Hash)]
         enum GridKey {
+            Live(discovery::Line),
+            Pgc(pgc_home::Line),
             Cell(Result<String, usize>),
             Row(usize, Vec<String>),
         }
-        let pull = animated_value(0.0);
-        let refreshing = move || self.load.with(FeedLoad::is_refreshing);
         let items = ui_nsh_widgets::browse::grid(
             self.list,
             layout,
             move || {
                 self.revision.get();
+                if phone_live {
+                    return live_lines.with(Vec::len);
+                }
+                if phone_pgc {
+                    return pgc_lines.with(Vec::len);
+                }
                 if posts {
                     self.count.get().div_ceil(geo.get().columns.max(1))
                 } else {
@@ -3483,6 +3887,12 @@ impl Browser {
                 }
             },
             move |i| {
+                if phone_live && let Some(line) = live_lines.with(|lines| lines.get(i).copied()) {
+                    return GridKey::Live(line);
+                }
+                if phone_pgc && let Some(line) = pgc_lines.with(|lines| lines.get(i).copied()) {
+                    return GridKey::Pgc(line);
+                }
                 if posts {
                     let cols = geo.get().columns.max(1);
                     let start = i * cols;
@@ -3508,96 +3918,47 @@ impl Browser {
                 )
             },
             move |at| {
-                if posts {
+                if phone_live {
+                    discovery::line(self, at, live_lines, preview_offset.is_some())
+                } else if phone_pgc {
+                    pgc_home::line(self, at, pgc_lines, preview_offset.is_some())
+                } else if preview_offset.is_some() {
+                    self.video_card(move || geo.get().card_index(at.index()), None, false, true)
+                } else if posts {
                     self.social_row(at)
                 } else {
                     self.card(at, directory)
                 }
             },
         )
-        .test_id("videos")
         .scrollable(move || {
-            !self.covered()
+            preview_offset.is_none()
+                && !self.covered()
                 && (matches!(
                     header,
                     GridHeader::Anime | GridHeader::Film | GridHeader::Live
                 ) || !skeleton.get())
         })
-        .content_padding_y(padding)
-        .on_viewable_items_change(move |v: &ViewableItems| {
-            // List visibility follows layout. A successful response by
-            // itself does not mean the first card can be selected yet.
-            let layout = geo.get_untracked();
-            let visible = v
-                .viewable
-                .map(|(first, last)| {
-                    if posts {
-                        let cols = layout.columns.max(1);
-                        let total = self.count.get_untracked();
-                        let first_card = first * cols;
-                        let last_card = ((last + 1) * cols)
-                            .saturating_sub(1)
-                            .min(total.saturating_sub(1));
-                        return (first_card, last_card);
-                    }
-                    if let Some(groups) = self.history_sections.get_untracked() {
-                        return (groups.nearest(first), groups.nearest(last));
-                    }
-                    let first = if first == 0 {
-                        0
-                    } else {
-                        layout.card_index(first)
-                    };
-                    (first, layout.card_index(last))
-                })
-                .or_else(|| (layout.featured && self.count.get_untracked() > 0).then_some((0, 0)));
-            let previous = self.visible.replace(visible);
-            if previous.is_none()
-                && visible.is_some()
-                && let Some(source) = self.shell.initial_page.replace(None)
-                && self.route.with_untracked(|r| matches!(r, Browse::Home(_)))
-            {
-                host_post("giligili.homeVisible", Value::String(source.into()));
-            }
-        })
-        .event_throttle(100.)
-        .on_scroll(move |e: &ScrollEvent| self.scrolled(e.offset.y.0))
-        .on_scroll_end(move |offset: &Point<Points>| self.scrolled(offset.y.0))
-        .on_scroll_drag_start(move |_: &Point<Points>| {
-            self.restore.cancel();
-            self.shell.note_touch_input();
-        })
-        .refreshing(refreshing)
-        .pull_value(&pull)
-        .refresh_indicator(Some(px(ui_nsh_widgets::status::PULL_REFRESH_HEIGHT)))
-        .on_refresh(move || self.fetch(Load::Refresh))
-        .load_more_threshold(0.75)
-        .on_load_more(move || {
-            if self.load.with_untracked(|l| l.error().is_none())
-                && !self.rows.with(|r| r.tail.is_paused())
-                && !self.detail.is_open_untracked()
-                && self.sheet.get_untracked().is_none()
-            {
-                self.fetch(Load::More);
-            }
-        });
+        .content_padding_y(padding);
         let popular = move || {
             self.shell.family == UiFamily::Phone && self.route.get() == Browse::Home(Home::Popular)
         };
-        let items = if header == GridHeader::Live {
-            items.header(self.live_following.header(self))
+        let recommendations = self.shell.family == UiFamily::Phone
+            && self.route.get() == Browse::Home(Home::Recommended);
+        let items = if phone_modular {
+            items.sticky_header_indices([0])
+        } else if header == GridHeader::Live {
+            items.header(self.live_following.header(self, preview_offset.is_none()))
         } else if popular() {
             items.header(when(
                 move || self.count.get() > 0 || skeleton.get(),
                 move || self.popular_entries(),
             ))
-        } else if self.shell.family == UiFamily::Phone
-            && self.route.get() == Browse::Home(Home::Recommended)
-        {
+        } else if recommendations {
             items.header(
                 when(
                     move || geo.get().featured && self.count.get() > 0,
-                    move || self.video_card(|| 0, None, false),
+                    move || self.video_card(|| 0, None, false, preview_offset.is_some()),
                 )
                 .otherwise(move || {
                     dynamic(move || {
@@ -3605,7 +3966,7 @@ impl Browser {
                             return None;
                         }
                         featured_placeholder(geo.get(), ctx.get())
-                            .map(|metrics| view().flex_row().child(metrics.skeleton(false)))
+                            .map(|metrics| view().flex_row().child(metrics.skeleton(false, paged)))
                     })
                 }),
             )
@@ -3631,50 +3992,182 @@ impl Browser {
         } else {
             items
         };
-        let items = items.footer(dynamic(move || {
-            if self.count.get() == 0 {
-                return None;
-            }
-            let error = self.load.with(|l| l.more_error().map(str::to_owned));
-            let loading = self.load.with(FeedLoad::is_loading_more);
-            let paused = self.rows.with(|r| r.tail.is_paused()) && !loading;
-            (loading || error.is_some() || paused).then(move || {
-                view()
-                    .h(px(54.))
-                    .items_center()
-                    .justify_center()
-                    .on_press(move || {
-                        if !self.load.with_untracked(FeedLoad::is_loading) {
-                            self.fetch(Load::More);
-                        }
-                    })
-                    .child(label(
-                        error.map_or_else(
-                            || {
-                                if paused {
-                                    "继续查找匹配内容".into()
-                                } else {
-                                    "正在加载…".into()
-                                }
-                            },
-                            |e| format!("{e} · 重试"),
-                        ),
-                        14.,
-                        tokens::MUTED,
-                    ))
-            })
-        }));
         let loading = dynamic(move || {
             skeleton.get().then(|| {
                 let policy = ctx.get();
                 let metrics = geo.get().metrics;
                 layout()
                     .skeleton(policy.content_height(), move || {
-                        metrics.skeleton(policy.is_tablet())
+                        metrics.skeleton(policy.is_tablet(), paged)
                     })
-                    .map(crate::kit::transition::skeleton_pulse(ctx))
+                    .when(!paged, crate::kit::transition::skeleton_pulse(ctx))
             })
         });
+        if let Some(offset) = preview_offset {
+            return view().flex_1().child(items.empty(loading).on_layout(
+                move |_: &Bounds<Points>| {
+                    if offset > 0. {
+                        self.list.scroll_to_offset(px(offset), false);
+                    }
+                },
+            ));
+        }
+        let pull = animated_value(0.);
+        let refreshing = move || self.load.with(FeedLoad::is_refreshing);
+        let more = move || {
+            if self.load.with_untracked(|l| l.error().is_none())
+                && !self.rows.with(|r| r.tail.is_paused())
+                && !self.detail.is_open_untracked()
+                && self.sheet.get_untracked().is_none()
+            {
+                self.fetch(Load::More);
+            }
+        };
+        let items = items
+            .test_id("videos")
+            .on_viewable_items_change(move |v: &ViewableItems| {
+                // List visibility follows layout. A successful response by
+                // itself does not mean the first card can be selected yet.
+                let layout = geo.get_untracked();
+                if phone_modular {
+                    self.viewable_lines.replace(v.viewable);
+                }
+                let visible = v
+                    .viewable
+                    .and_then(|(first, last)| {
+                        if phone_live {
+                            let lookahead = modular::allows_lookahead(v.previous, (first, last));
+                            return live_lines.with_untracked(|lines| {
+                                self.live_home.visible(self, lines, first, last, lookahead);
+                                let mut cards =
+                                    lines.iter().take(last + 1).skip(first).filter_map(|line| {
+                                        match line {
+                                            discovery::Line::Cards(i, n) => Some((*i, *i + *n - 1)),
+                                            _ => None,
+                                        }
+                                    });
+                                let start = cards.next()?;
+                                Some((start.0, cards.next_back().unwrap_or(start).1))
+                            });
+                        }
+                        if phone_pgc {
+                            let lookahead = modular::allows_lookahead(v.previous, (first, last));
+                            return pgc_lines.with_untracked(|lines| {
+                                self.pgc_home.visible(self, lines, first, last, lookahead);
+                                let mut cards =
+                                    lines.iter().take(last + 1).skip(first).filter_map(|line| {
+                                        match line {
+                                            pgc_home::Line::Cards(i, n) => Some((*i, *i + *n - 1)),
+                                            _ => None,
+                                        }
+                                    });
+                                let start = cards.next()?;
+                                Some((start.0, cards.next_back().unwrap_or(start).1))
+                            });
+                        }
+                        if posts {
+                            let cols = layout.columns.max(1);
+                            let total = self.count.get_untracked();
+                            let first_card = first * cols;
+                            let last_card = ((last + 1) * cols)
+                                .saturating_sub(1)
+                                .min(total.saturating_sub(1));
+                            return Some((first_card, last_card));
+                        }
+                        if let Some(groups) = self.history_sections.get_untracked() {
+                            return Some((groups.nearest(first), groups.nearest(last)));
+                        }
+                        let first = if first == 0 {
+                            0
+                        } else {
+                            layout.card_index(first)
+                        };
+                        Some((first, layout.card_index(last)))
+                    })
+                    .or_else(|| {
+                        (layout.featured && self.count.get_untracked() > 0).then_some((0, 0))
+                    });
+                let previous = self.visible.replace(visible);
+                if !directory
+                    && !posts
+                    && let Some(range) = next_covers(
+                        previous,
+                        visible,
+                        layout.columns,
+                        self.count.get_untracked(),
+                    )
+                {
+                    self.prefetch_grid_range(range.start, range.end);
+                }
+                if previous.is_none()
+                    && visible.is_some()
+                    && let Some(source) = self.shell.initial_page.replace(None)
+                    && self.route.with_untracked(|r| matches!(r, Browse::Home(_)))
+                {
+                    crate::host::post(crate::host::HOME_VISIBLE, Value::String(source.into()));
+                }
+            })
+            .event_throttle(100.)
+            .on_scroll(move |e: &ScrollEvent| {
+                let previous = self.offset.get();
+                self.scrolled(e.offset.y.0);
+                if recommendations
+                    && recommendation_tail(
+                        previous,
+                        e.offset.y.0,
+                        e.size.height.0,
+                        e.content_size.height.0,
+                    )
+                {
+                    more();
+                }
+            })
+            .on_scroll_end(move |offset: &Point<Points>| self.scrolled(offset.y.0))
+            .on_scroll_drag_start(move |_: &Point<Points>| {
+                self.live_preview.stop();
+                self.restore.cancel();
+                self.grid_reveal.on_scroll();
+                self.shell.note_touch_input();
+            })
+            .refreshing(refreshing)
+            .pull_value(&pull)
+            .refresh_indicator(Some(px(ui_nsh_widgets::status::pull_refresh_height())))
+            .on_refresh(move || self.fetch(Load::Refresh))
+            .load_more_threshold(if recommendations { 0. } else { PAGE_LOOKAHEAD })
+            .on_load_more(more)
+            .footer(dynamic(move || {
+                if self.count.get() == 0 {
+                    return None;
+                }
+                let error = self.load.with(|l| l.more_error().map(str::to_owned));
+                let loading = self.load.with(FeedLoad::is_loading_more);
+                let paused = self.rows.with(|r| r.tail.is_paused()) && !loading;
+                (loading || error.is_some() || paused).then(move || {
+                    view()
+                        .h(px(54.))
+                        .items_center()
+                        .justify_center()
+                        .on_press(move || {
+                            if !self.load.with_untracked(FeedLoad::is_loading) {
+                                self.fetch(Load::More);
+                            }
+                        })
+                        .child(label(
+                            error.map_or_else(
+                                || {
+                                    if paused {
+                                        "继续查找匹配内容".into()
+                                    } else {
+                                        "正在加载…".into()
+                                    }
+                                },
+                                |e| format!("{e} · 重试"),
+                            ),
+                            14.,
+                            tokens::MUTED,
+                        ))
+                })
+            }));
         let has_header = matches!(
             header,
             GridHeader::Anime | GridHeader::Film | GridHeader::ContinueWatching | GridHeader::Live
@@ -3711,7 +4204,8 @@ impl Browser {
                         if self.load.with(FeedLoad::is_loading) {
                             return Notice::Loading.panel(ctx, "正在加载…", None).into_element();
                         }
-                        if self.load.with(FeedLoad::needs_sign_in) && self.shell.secure_storage {
+                        if self.load.with(FeedLoad::needs_sign_in) && self.shell.caps.secure_storage
+                        {
                             if self.shell.family == UiFamily::Phone
                                 && posts
                                 && self.route.with(social::timeline)
@@ -3735,7 +4229,7 @@ impl Browser {
                                 {
                                     Some(("登录后查看动态", "登录主账号"))
                                 }
-                                Browse::Live(mobile_client::live::Browse::Following, _) => {
+                                Browse::Live(nsh_client::live::Browse::Following, _) => {
                                     Some(("登录后查看关注的直播", "登录主账号"))
                                 }
                                 _ => None,
@@ -3748,12 +4242,11 @@ impl Browser {
                                     .into_element();
                             }
                             let (message, caption) = self.route.with(|route| match route {
-                                Browse::Library(
-                                    mobile_client::library::Query::History { .. },
-                                    _,
-                                ) => ("请选择用于「观看记录」的账号", "选择账号"),
+                                Browse::Library(nsh_client::library::Query::History { .. }, _) => {
+                                    ("请选择用于「观看记录」的账号", "选择账号")
+                                }
                                 Browse::Creator(q)
-                                    if q.at.shelf == mobile_client::creator::Shelf::Medals =>
+                                    if q.at.shelf == nsh_client::creator::Shelf::Medals =>
                                 {
                                     ("登录后查看粉丝勋章", "登录主账号")
                                 }
@@ -3770,7 +4263,7 @@ impl Browser {
                             .or_else(|| {
                                 self.route.with(|route| match route {
                                     Browse::Creator(q)
-                                        if q.at.shelf == mobile_client::creator::Shelf::Medals =>
+                                        if q.at.shelf == nsh_client::creator::Shelf::Medals =>
                                     {
                                         if q.mine && self.space.medals_hidden() {
                                             Some("暂未公开粉丝勋章".into())
@@ -3820,6 +4313,9 @@ impl Browser {
                                 Browse::History(_) => "还没有观看记录".into(),
                                 Browse::Library(q, _) if q.favorites() => "暂无收藏内容".into(),
                                 Browse::Library(..) => "这个列表暂无可播放的内容".into(),
+                                Browse::Live(nsh_client::live::Browse::History, _) => {
+                                    "暂无直播观看历史".into()
+                                }
                                 Browse::Live(section, _) => section.tab().empty_text().into(),
                                 Browse::Search(_) => "没有找到相关内容".into(),
                                 Browse::Social(_)
@@ -3833,17 +4329,17 @@ impl Browser {
                                     "没有找到相关条目".into()
                                 }
                                 Browse::Social(q) => match q.stream {
-                                    mobile_client::social::Stream::Timeline(
-                                        mobile_client::social::Filter::Video,
+                                    nsh_client::social::Stream::Timeline(
+                                        nsh_client::social::Filter::Video,
                                     ) => "暂无视频动态".into(),
-                                    mobile_client::social::Stream::Timeline(
-                                        mobile_client::social::Filter::Pictures,
+                                    nsh_client::social::Stream::Timeline(
+                                        nsh_client::social::Filter::Pictures,
                                     ) => "暂无图文动态".into(),
-                                    mobile_client::social::Stream::Timeline(
-                                        mobile_client::social::Filter::Forward,
+                                    nsh_client::social::Stream::Timeline(
+                                        nsh_client::social::Filter::Forward,
                                     ) => "暂无转发动态".into(),
-                                    mobile_client::social::Stream::Timeline(
-                                        mobile_client::social::Filter::Series,
+                                    nsh_client::social::Stream::Timeline(
+                                        nsh_client::social::Filter::Series,
                                     ) => "暂无追番或追剧更新".into(),
                                     _ => "暂无动态".into(),
                                 },
@@ -3853,7 +4349,7 @@ impl Browser {
                                 Browse::Creator(q) if q.at.shelf.posts() => "暂无动态".into(),
                                 Browse::Creator(q)
                                     if q.mine
-                                        && q.at.shelf == mobile_client::creator::Shelf::Medals =>
+                                        && q.at.shelf == nsh_client::creator::Shelf::Medals =>
                                 {
                                     "暂无粉丝勋章".into()
                                 }
@@ -3911,7 +4407,7 @@ impl Browser {
                                     })
                                 }
                                 Browse::Library(
-                                    mobile_client::library::Query::Category(
+                                    nsh_client::library::Query::Category(
                                         app_core::favorites::FavoriteCategory::Pgc(kind, _),
                                     ),
                                     _,
@@ -4021,9 +4517,64 @@ fn grid_move(geo: Geometry, index: usize, count: usize, key: &str) -> usize {
     }
 }
 
+const PAGE_LOOKAHEAD: f32 = 0.75;
+
+fn recommendation_tail(previous: f32, offset: f32, viewport: f32, content: f32) -> bool {
+    offset > previous
+        && offset > 4.
+        && viewport > 0.
+        && content > viewport
+        && content - offset - viewport <= viewport * PAGE_LOOKAHEAD
+}
+
+fn next_covers(
+    previous: Option<(usize, usize)>,
+    visible: Option<(usize, usize)>,
+    columns: usize,
+    count: usize,
+) -> Option<std::ops::Range<usize>> {
+    let (old_first, old_last) = previous?;
+    let (first, last) = visible?;
+    let ahead = columns.max(1) * 2;
+    let range = if first < old_first {
+        first.saturating_sub(ahead)..first.min(old_first.saturating_sub(ahead))
+    } else if last > old_last {
+        (last + 1).max(old_last + 1 + ahead)..(last + 1 + ahead).min(count)
+    } else {
+        return None;
+    };
+    (!range.is_empty()).then_some(range)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recommendation_tail_anticipates_only_forward_scroll_near_the_end() {
+        assert!(!recommendation_tail(0., 0., 700., 1100.));
+        assert!(!recommendation_tail(0., 20., 700., 1800.));
+        assert!(recommendation_tail(0., 600., 700., 1800.));
+        assert!(!recommendation_tail(620., 600., 700., 1800.));
+        assert!(!recommendation_tail(0., 50., 0., 0.));
+    }
+
+    #[test]
+    fn cover_prediction_stays_near_the_viewport_in_both_directions() {
+        assert_eq!(next_covers(None, Some((0, 5)), 2, 100), None);
+        assert_eq!(
+            next_covers(Some((0, 5)), Some((72, 77)), 2, 100),
+            Some(78..82)
+        );
+        assert_eq!(
+            next_covers(Some((72, 77)), Some((10, 15)), 2, 100),
+            Some(6..10)
+        );
+        assert_eq!(
+            next_covers(Some((10, 15)), Some((92, 97)), 2, 100),
+            Some(98..100)
+        );
+    }
+
     use crate::policy::{DeviceKind, Inset};
 
     fn test_ctx(width: f32, height: f32, tv: bool) -> UiContext {
@@ -4107,7 +4658,7 @@ mod tests {
         let mut tabs = Tabs::default();
         let home = Browse::Home(Home::Popular);
         let anime = Browse::Channel(Channel::Following(
-            mobile_client::catalog::channels::FollowQuery::new(
+            nsh_client::catalog::channels::FollowQuery::new(
                 app_core::pgc_browse::BrowseKind::Anime,
                 None,
             ),
@@ -4167,8 +4718,8 @@ mod tests {
 
     #[test]
     fn only_tablet_search_adds_a_reset_focus_stop_to_filtered_queries() {
-        let mut query = mobile_client::search::Query::default();
-        let last = |query: &mobile_client::search::Query| {
+        let mut query = nsh_client::search::Query::default();
+        let last = |query: &nsh_client::search::Query| {
             [
                 test_ctx(412., 915., false),
                 test_ctx(1280., 800., false),
@@ -4380,5 +4931,118 @@ mod tests {
         assert_eq!(grid_move(geo, 8, 10, "down"), 8);
         assert_eq!(grid_move(geo, 9, 10, "up"), 5);
         assert_eq!(grid_move(geo, 7, 1000, "pageDown"), 19);
+    }
+
+    #[test]
+    fn secondary_tab_slides_follow_tab_order_without_sliding_on_filters() {
+        use app_core::{
+            favorites::{FavoriteCategory, NoteKind},
+            pgc::FollowStatus,
+            pgc_browse::{BrowseKind, FollowSort},
+        };
+        use nsh_client::{
+            catalog::channels::FollowQuery,
+            creator::{Query as CreatorQuery, Section, Shelf},
+            library::{HistoryFilter, Query as LibraryQuery},
+        };
+
+        let follow = |kind, status, updates_only, sort| {
+            Browse::Channel(Channel::Following(FollowQuery {
+                kind,
+                status,
+                updates_only,
+                sort,
+            }))
+        };
+        assert_eq!(
+            subpage_slide(
+                &follow(BrowseKind::Anime, None, false, FollowSort::LastWatched),
+                &follow(
+                    BrowseKind::Anime,
+                    Some(FollowStatus::Plan),
+                    false,
+                    FollowSort::LastWatched,
+                ),
+            ),
+            Some(12.)
+        );
+        assert_eq!(
+            subpage_slide(
+                &follow(
+                    BrowseKind::Anime,
+                    Some(FollowStatus::Finished),
+                    false,
+                    FollowSort::LastWatched,
+                ),
+                &follow(
+                    BrowseKind::Anime,
+                    Some(FollowStatus::Watching),
+                    false,
+                    FollowSort::LastWatched,
+                ),
+            ),
+            Some(-12.)
+        );
+        assert_eq!(
+            subpage_slide(
+                &follow(BrowseKind::Anime, None, false, FollowSort::LastWatched),
+                &follow(BrowseKind::Anime, None, true, FollowSort::FollowedAt),
+            ),
+            None
+        );
+
+        let category = |c| Browse::Library(LibraryQuery::Category(c), String::new());
+        assert_eq!(
+            subpage_slide(
+                &category(FavoriteCategory::Pgc(BrowseKind::Anime, FollowStatus::Plan)),
+                &category(FavoriteCategory::Pgc(
+                    BrowseKind::Anime,
+                    FollowStatus::Watching,
+                )),
+            ),
+            Some(12.)
+        );
+        assert_eq!(
+            subpage_slide(
+                &category(FavoriteCategory::Notes(NoteKind::Published)),
+                &category(FavoriteCategory::Notes(NoteKind::Private)),
+            ),
+            Some(-12.)
+        );
+
+        let uid = std::num::NonZeroU64::new(42).unwrap();
+        assert_eq!(
+            subpage_slide(
+                &Browse::Creator(CreatorQuery::mine(uid, Shelf::Account(Section::Coins))),
+                &Browse::Creator(CreatorQuery::mine(uid, Shelf::Account(Section::Experience))),
+            ),
+            Some(12.)
+        );
+        assert_eq!(
+            subpage_slide(
+                &Browse::Creator(CreatorQuery::mine(uid, Shelf::MutualFans)),
+                &Browse::Creator(CreatorQuery::mine(uid, Shelf::Fans)),
+            ),
+            Some(-12.)
+        );
+
+        let history = |cat| {
+            Browse::Library(
+                LibraryQuery::History {
+                    merged: true,
+                    category: cat,
+                    keyword: String::new(),
+                },
+                String::new(),
+            )
+        };
+        assert_eq!(
+            subpage_slide(&history(HistoryFilter::All), &history(HistoryFilter::Video)),
+            Some(12.)
+        );
+        assert_eq!(
+            subpage_slide(&history(HistoryFilter::Video), &history(HistoryFilter::All)),
+            Some(-12.)
+        );
     }
 }

@@ -3,7 +3,7 @@ use std::{
     io::{self, Read},
     num::NonZeroU64,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -11,7 +11,10 @@ use std::{
 };
 
 use http::HeaderValue;
-use media_core::source::{LocalMedia, TrackVolume};
+use media_core::{
+    source::{LocalMedia, TrackVolume},
+    time::Instant,
+};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -110,10 +113,14 @@ pub enum State {
     DeleteFailed(String),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Progress {
     pub bytes: u64,
     pub total: Option<u64>,
+}
+
+fn is_empty_progress(progress: &Progress) -> bool {
+    *progress == Progress::default()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -125,7 +132,7 @@ pub struct Entry {
     pub state: State,
     pub position_ms: u64,
     root: PathBuf,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "is_empty_progress")]
     pub progress: Progress,
 }
 
@@ -385,7 +392,10 @@ impl DownloadBandwidth {
             if remaining.is_zero() {
                 break;
             }
+            #[cfg(not(target_arch = "wasm32"))]
             std::thread::sleep(remaining.min(Duration::from_millis(50)));
+            #[cfg(target_arch = "wasm32")]
+            break;
         }
     }
 }
@@ -513,6 +523,16 @@ pub trait QueueStore: Send {
         root: &Path,
     ) -> Result<usize, String>;
     fn replace(&mut self, entry: Entry) -> Result<(), String>;
+    fn replace_async(&mut self, entry: Entry, on_done: Box<dyn FnOnce(Result<(), String>) + Send>) {
+        let result = self.replace(entry);
+        on_done(result);
+    }
+    fn last_write_failed(&self, _key: &Key) -> bool {
+        false
+    }
+    fn flush_handle(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
     /// Apply the matching transitions in one transaction, preserving queue order.
     fn update_entries(&mut self, change: fn(&Entry) -> Option<Entry>) -> Result<(), String>;
     fn progress(&mut self, key: &Key, progress: Progress);
@@ -672,19 +692,41 @@ impl Scheduler {
         Ok(())
     }
 
+    fn position_update(queue: &dyn QueueStore, key: &Key, position_ms: u64) -> Option<Entry> {
+        let entry = queue.get(key)?;
+        if entry.state != State::Complete
+            || (entry.position_ms == position_ms && !queue.last_write_failed(key))
+        {
+            return None;
+        }
+        let mut update = entry.clone();
+        update.position_ms = position_ms;
+        Some(update)
+    }
+
     pub fn save_position(
         queue: &mut dyn QueueStore,
         key: &Key,
         position_ms: u64,
     ) -> Result<bool, String> {
-        if queue
-            .get(key)
-            .is_some_and(|entry| entry.state == State::Complete && entry.position_ms != position_ms)
-        {
-            edit(queue, key, |entry| entry.position_ms = position_ms)?;
-            return Ok(true);
-        }
-        Ok(false)
+        let Some(entry) = Self::position_update(queue, key, position_ms) else {
+            return Ok(false);
+        };
+        queue.replace(entry)?;
+        Ok(true)
+    }
+
+    pub fn save_position_async(
+        queue: &mut dyn QueueStore,
+        key: &Key,
+        position_ms: u64,
+        on_done: Box<dyn FnOnce(Result<(), String>) + Send>,
+    ) -> bool {
+        let Some(entry) = Self::position_update(queue, key, position_ms) else {
+            return false;
+        };
+        queue.replace_async(entry, on_done);
+        true
     }
 
     pub fn finish(

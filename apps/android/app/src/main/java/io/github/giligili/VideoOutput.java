@@ -1,14 +1,10 @@
 package io.github.giligili;
 
-import android.app.Activity;
-import android.content.pm.ActivityInfo;
-import android.content.res.Configuration;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.TextureView;
 import android.view.View;
-import android.view.Window;
 import android.widget.FrameLayout;
 import androidx.media3.common.Player;
 
@@ -49,8 +45,6 @@ final class VideoOutput {
     private Mode mode = Mode.Hidden.INSTANCE;
     private final Runnable finish = this::retire;
     private Runnable surfaceReady;
-    private Window colorWindow;
-    private int savedColorMode = ActivityInfo.COLOR_MODE_DEFAULT;
 
     VideoOutput(FrameLayout stage) {
         this.stage = stage;
@@ -305,46 +299,5 @@ final class VideoOutput {
 
     private void removeTexture(TextureView view) {
         if (view != null) stage.removeView(view);
-    }
-
-    void updateColorMode(Activity activity, boolean hdr) {
-        if (!hdr || activity == null || activity.isDestroyed()) {
-            restoreColorMode();
-            return;
-        }
-        Window window = activity.getWindow();
-        if (window == null) {
-            restoreColorMode();
-            return;
-        }
-        Configuration config = activity.getResources().getConfiguration();
-        int target = config.isScreenHdr()
-                ? ActivityInfo.COLOR_MODE_HDR
-                : config.isScreenWideColorGamut()
-                        ? ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
-                        : ActivityInfo.COLOR_MODE_DEFAULT;
-        if (target == ActivityInfo.COLOR_MODE_DEFAULT) {
-            restoreColorMode();
-            return;
-        }
-        if (colorWindow != window) {
-            restoreColorMode();
-            colorWindow = window;
-            savedColorMode = window.getColorMode();
-        }
-        if (window.getColorMode() != target) {
-            window.setColorMode(target);
-        }
-    }
-
-    void restoreColorMode() {
-        if (colorWindow == null) return;
-        Window window = colorWindow;
-        int previous = savedColorMode;
-        colorWindow = null;
-        savedColorMode = ActivityInfo.COLOR_MODE_DEFAULT;
-        if (window.getColorMode() != previous) {
-            window.setColorMode(previous);
-        }
     }
 }

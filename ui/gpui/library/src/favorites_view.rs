@@ -581,34 +581,52 @@ impl FavoritesView {
     }
 
     pub fn activate(&mut self, cx: &mut Context<Self>) {
-        if !self.refresh_account(cx)
-            && !self.busy()
-            && self.content_revision != ui_core::services::application(cx).favorites_revision()
+        if self.refresh_account(cx)
+            || self.busy()
+            || self.panel.is_some()
+            || self.batch_selection.is_some()
+        {
+            return;
+        }
+        let api = ui_core::services::application(cx);
+        if self.content_revision != api.favorites_revision()
+            || matches!(&self.data, PageState::Failed(error) if self.directory.is_some() && error.can_retry())
         {
             self.first(cx);
-        } else {
-            self.refresh_stale_folder(cx);
         }
+        self.refresh_on_entry(cx);
     }
 
-    fn refresh_stale_folder(&mut self, cx: &mut Context<Self>) {
-        if !self.busy()
-            && self.pending_removals.is_empty()
-            && self.pending_undos.is_empty()
-            && !self.data.is_refreshing()
-            && self.batch_selection.is_none()
-            && let Some(id) = self.current_folder()
-            && self
-                .directory
-                .as_ref()
-                .and_then(|directory| directory.loaded)
-                .is_some_and(|at| at.elapsed() >= snapshots::LIBRARY_FRESH)
-            && matches!(self.data.page(), Some(Page::Resources(resources)) if resources.items.len() <= PAGE_SIZE as usize && !matches!(resources.next, Append::Loading { .. }))
-            && self.scroll.offset().y == gpui_kit::Pixels::ZERO
-            && let Ok(Some(reader)) = VideoIdentity::selected(&ui_core::services::application(cx))
-            && self.uid == Some(reader.mid())
-        {
-            self.load_folder_head(id, Arc::new(reader), LoadMode::Refresh, true, cx);
+    fn refresh_on_entry(&mut self, cx: &mut Context<Self>) {
+        let Some(directory) = &self.directory else { return };
+        if self.busy() || !self.pending_removals.is_empty() || !self.pending_undos.is_empty() {
+            return;
+        }
+        let refresh_directory = self.folder_refresh.is_none()
+            && directory
+                .last_checked
+                .is_none_or(|at| at.elapsed() >= crate::REENTRY_INTERVAL);
+        let folder = self.current_folder().filter(|_| {
+            !self.data.is_refreshing()
+                && directory.loaded.is_some_and(|at| at.elapsed() >= crate::REENTRY_INTERVAL)
+                && matches!(self.data.page(), Some(Page::Resources(resources)) if !matches!(resources.next, Append::Loading { .. }))
+        });
+        if !refresh_directory && folder.is_none() {
+            return;
+        }
+        let api = ui_core::services::application(cx);
+        let Ok(Some(identity)) = VideoIdentity::selected(&api) else {
+            return;
+        };
+        if self.uid != Some(identity.mid()) {
+            return;
+        }
+        let identity = Arc::new(identity);
+        if refresh_directory {
+            self.load_directory(LoadMode::Revalidate, api, identity.clone(), cx);
+        }
+        if let Some(id) = folder {
+            self.load_folder_head(id, identity, LoadMode::Refresh, true, cx);
         }
     }
 
@@ -930,7 +948,6 @@ impl FavoritesView {
             }
         }
         self.content_revision = api.favorites_revision();
-        let snapshot_revision = api.snapshots().revision();
         let identity = match VideoIdentity::selected(&api) {
             Ok(identity) => identity,
             Err(error) => {
@@ -955,7 +972,7 @@ impl FavoritesView {
                     self.load_subscriptions(true, cx);
                 }
                 if initial || mode == LoadMode::Refresh || self.folders.is_empty() {
-                    self.load_directory(mode, api, identity, snapshot_revision, cx);
+                    self.load_directory(mode, api, identity, cx);
                 } else {
                     self.load_page(mode, api, Some(identity), cx);
                 }
@@ -969,32 +986,29 @@ impl FavoritesView {
         mode: LoadMode,
         api: Application,
         identity: Arc<VideoIdentity>,
-        snapshot_revision: u64,
         cx: &mut Context<Self>,
     ) {
         self.folder_refresh = None;
+        if let Some(directory) = &mut self.directory {
+            directory.last_checked = Some(ui_core::time::Instant::now());
+        }
         let uid = identity.mid();
         let snapshot = snapshots::favorite_folders(uid);
         let store = api.snapshots();
-        let (cached, fetch) = mode.plan(|| snapshot.read(store));
+        let snapshot_revision = store.revision();
+        let initial = snapshot.read(store).into_value();
+        let retain = mode == LoadMode::Revalidate;
         let independent = self.tab != FavoritesTab::Videos
             || (!self.searching_all()
                 && matches!(self.location, Location::Detail { origin: DetailOrigin::Subscription, .. }));
-        let silent = (cached.is_some() || independent) && fetch;
-        let initial = fetch
-            .then(|| match mode {
-                LoadMode::Open => cached.clone(),
-                LoadMode::Refresh => snapshot.read(store).into_value(),
-            })
-            .flatten();
-        if let Some(folders) = cached {
-            self.install_folders(folders);
+        let cached = mode == LoadMode::Open && initial.is_some();
+        let silent = retain || cached || independent;
+        if mode == LoadMode::Open
+            && let Some(folders) = &initial
+        {
+            self.install_folders(folders.clone());
         }
-        if !fetch {
-            self.load_page(mode, api, Some(identity), cx);
-            return;
-        }
-        if silent {
+        if silent && !retain {
             self.load_page(mode, api.clone(), Some(identity.clone()), cx);
         }
 
@@ -1004,7 +1018,7 @@ impl FavoritesView {
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn_read(Priority::Interactive, async move {
+                .spawn_read(Priority::page(silent), async move {
                     request.favorites().owned_favorite_folders(uid, &cookie)
                 })
                 .await;
@@ -1028,6 +1042,7 @@ impl FavoritesView {
                         let changed = view.folders != folders;
                         view.install_folders(folders);
                         if !silent || view.source() != source {
+                            view.scroll.set_offset(Default::default());
                             view.load_page(mode, api, Some(identity), cx);
                         } else if changed {
                             cx.notify();
@@ -1091,12 +1106,18 @@ impl FavoritesView {
             && keyword.is_empty()
             && let Some(identity) = &identity
         {
+            let mode = if mode == LoadMode::Open {
+                LoadMode::Revalidate
+            } else {
+                mode
+            };
             self.load_folder_head(*id, identity.clone(), mode, false, cx);
             return;
         }
         let fetch_folders = !directory
             && self.folder_id().is_some()
             && (self.folders.is_empty() || mode == LoadMode::Refresh);
+        let history_flush = ui_core::services::LocalHistory::pending_flush(cx);
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
@@ -1139,6 +1160,9 @@ impl FavoritesView {
                                     _ => None,
                                 };
                                 if !all {
+                                    if history.is_some() {
+                                        history_flush.await;
+                                    }
                                     let continuation = history.and_then(|identity| {
                                         let episodes: Vec<_> = resources
                                             .items
@@ -1407,6 +1431,7 @@ impl FavoritesView {
             && !cx.global::<ui_core::incognito::Incognito>().is_enabled()
             && matches!(source, Source::MemberSeason { .. } | Source::SubscribedSeason(..));
         let sync = ui_core::watch_sync::scope(cx).is_some();
+        let history_wait = continuation.then(|| ui_core::services::LocalHistory::pending_wait(cx));
         self.run(
             window,
             cx,
@@ -1419,7 +1444,8 @@ impl FavoritesView {
                 if reverse {
                     episodes.reverse();
                 }
-                let target = if continuation {
+                let target = if let Some(wait) = history_wait {
+                    wait();
                     let identity = ui_core::services::LocalHistory::playback_identity(api);
                     Some(api.episode_history(&episodes, identity, sync)?.continuation())
                 } else {

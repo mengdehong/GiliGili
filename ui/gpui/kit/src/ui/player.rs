@@ -15,20 +15,21 @@ pub mod shutdown;
 pub mod statistics;
 pub mod volume;
 
-use std::{
-    f32::consts::TAU,
-    time::{Duration, Instant},
-};
+use std::{f32::consts::TAU, time::Duration};
+
+use ui_core::time::FrameInstant as Instant;
 
 use gpui_kit::{
     App, Context, Div, ElementId, PathBuilder, Pixels, SharedString, Stateful, Task, Window,
     assets::IconName,
     base::motion::{Presence, PresenceSample, Transition},
+    base::slider::{SliderEvent, SliderState},
     black, canvas,
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable, Size,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         kbd::Kbd,
+        tooltip::{ManagedTooltipExt as _, Tooltip},
     },
     div, point,
     prelude::*,
@@ -37,7 +38,7 @@ use gpui_kit::{
 use media_core::playback::Phase;
 use ui_core::{services::CurrentSettings, shortcuts::Shortcut};
 
-use super::{Palette, rem, theme::player as color};
+use super::{Palette, numeric, rem, theme::player as color};
 
 pub use panel::CachedPanel;
 pub use fullscreen::{FULLSCREEN_HEADER_HEIGHT, FullscreenHeader};
@@ -97,7 +98,7 @@ pub mod vod {
         component::button::Button, div, prelude::*,
     };
 
-    use super::{control, control_glyph, rem};
+    use super::{control, rem};
 
     pub const CONTROL_SIZE: f32 = 28.;
     pub const WAVE_TOP: f32 = 2.;
@@ -153,41 +154,12 @@ pub mod vod {
         hint: Option<SharedString>,
         cx: &App,
     ) -> Button {
-        let id = id.into();
-        control(id.clone(), CONTROL_SIZE, cx)
+        control(id, CONTROL_SIZE, cx)
             .w(rem(CONTROL_SIZE))
             .px_0()
             .map(|button| match hint {
                 Some(key) => button.child(crate::ui::keycaps::hint_cap(key, 1., cx)),
-                None => {
-                    let glyph = control_glyph(icon);
-                    match icon {
-                        "play" | "pause" => button.child(crate::ui::icons::pulse_on_change(
-                            id.clone(),
-                            u64::from(icon == "pause"),
-                            glyph,
-                        )),
-                        "danmaku-on" | "danmaku-off" => button.child(crate::ui::icons::toggle_motion(
-                            id.clone(),
-                            icon == "danmaku-off",
-                            true,
-                            glyph,
-                        )),
-                        "sound-high" | "sound-off" => button.child(crate::ui::icons::toggle_motion(
-                            id.clone(),
-                            icon == "sound-off",
-                            true,
-                            glyph,
-                        )),
-                        "lock" | "unlock" => button.child(crate::ui::icons::toggle_motion(
-                            id.clone(),
-                            icon == "lock",
-                            true,
-                            glyph,
-                        )),
-                        _ => button.child(glyph),
-                    }
-                }
+                None => crate::ui::icons::motion::player(button, icon, 16.),
             })
             .accessibility_label(label)
     }
@@ -261,6 +233,106 @@ pub fn danmaku_setting(label: impl IntoElement) -> Div {
         .child(div().w(rem(74.)).flex_none().child(label))
 }
 
+#[derive(Clone, Copy)]
+pub enum QuickNumber {
+    Danmaku(danmaku_core::preferences::Numeric),
+    Linear {
+        id: &'static str,
+        range: (u16, u16, u16),
+        unit: &'static str,
+    },
+}
+
+pub fn danmaku_slider<T: 'static>(
+    kind: QuickNumber,
+    label: &'static str,
+    value: u16,
+    palette: Palette,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    change: impl Fn(&mut T, u16, bool, &mut Context<T>) + Copy + 'static,
+) -> Div {
+    use danmaku_core::preferences::{Numeric, Prefs};
+    let speed = matches!(kind, QuickNumber::Danmaku(Numeric::ScrollDuration));
+    let (id, (minimum, maximum, step), display) = match kind {
+        QuickNumber::Danmaku(kind) => {
+            let setting = kind.setting();
+            let display = if speed {
+                Prefs::format_scroll_speed(value)
+            } else {
+                (setting.format)(value)
+            };
+            (setting.label, (setting.minimum, setting.maximum, setting.step), display)
+        }
+        QuickNumber::Linear { id, range, unit } => (id, range, format!("{value}{unit}")),
+    };
+    let position = move |value| {
+        if speed {
+            Prefs::scroll_speed_slider_position(value)
+        } else {
+            value
+        }
+    };
+    let selected = f32::from(position(value));
+    let view = cx.weak_entity();
+    let slider = window
+        .use_keyed_state(id, cx, |_, cx| {
+            let slider = cx.new(|_| {
+                SliderState::new()
+                    .min(f32::from(minimum))
+                    .max(f32::from(maximum))
+                    .step(f32::from(step))
+                    .default_value(selected)
+            });
+            let events = cx.subscribe(&slider, move |_, _, event, cx| {
+                let (value, released) = match event {
+                    SliderEvent::Change(value) => (value, false),
+                    SliderEvent::Release(value) => (value, true),
+                };
+                let _ = view.update(cx, |view, cx| {
+                    change(view, position(value.end().round() as u16), released, cx);
+                });
+            });
+            (slider, events)
+        })
+        .read(cx)
+        .0
+        .clone();
+    if slider.read(cx).value().end() != selected {
+        slider.update(cx, |slider, cx| slider.set_value(selected, window, cx));
+    }
+    let readout = numeric::readout(
+        "value",
+        label,
+        display,
+        palette,
+        cx.processor(move |view, number, _, cx| {
+            let next = match kind {
+                QuickNumber::Danmaku(kind) => kind.from_display(number),
+                QuickNumber::Linear { range, .. } => ui_core::settings::snap_numeric(number, range),
+            };
+            change(view, next, true, cx);
+        }),
+    );
+    let row = danmaku_setting(label)
+        .id(id)
+        .h(rem(28.))
+        .when(speed, |row| {
+            row.managed_tooltip(move |window, cx| {
+                Tooltip::new(Prefs::scroll_speed_tooltip(value)).build(window, cx)
+            })
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .px(rem(6.))
+                .child(numeric::slider(&slider, label, palette).accessibility_id(id)),
+        )
+        .child(readout);
+    div().child(row)
+}
+
 pub fn danmaku_presets(palette: Palette) -> Div {
     div()
         .flex()
@@ -303,7 +375,7 @@ pub fn frame(palette: Palette) -> Div {
         .overflow_hidden()
         .border_1()
         .border_color(rgb(palette.ink).opacity(0.08))
-        .bg(palette.background_fill())
+        .bg(rgb(palette.background))
 }
 
 pub fn stage(height: f32, embedded: bool) -> Div {
@@ -414,7 +486,7 @@ pub fn detail_tool_button(id: impl Into<ElementId>, icon: &'static str, label: &
         .rounded(px(16.))
         .h(px(32.))
         .flex_none()
-        .icon(control_glyph(icon).size(px(18.)))
+        .map(|button| super::icons::motion::player(button, icon, 18.))
         .tooltip(label.to_owned())
         .accessibility_label(label.to_owned())
 }
@@ -424,7 +496,7 @@ pub fn sidebar_tool_button(
     icon: &'static str,
     label: impl Into<SharedString>,
 ) -> Button {
-    sidebar_tool_control(id, control_glyph(icon).size(rem(14.)), label)
+    super::icons::motion::player(sidebar_tool(id, label), icon, 14.)
 }
 
 pub fn sidebar_tool_control(
@@ -432,6 +504,10 @@ pub fn sidebar_tool_control(
     icon: impl IntoElement,
     label: impl Into<SharedString>,
 ) -> Button {
+    sidebar_tool(id, label).child(icon)
+}
+
+fn sidebar_tool(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     let label = label.into();
     Button::new(id)
         .ghost()
@@ -439,7 +515,6 @@ pub fn sidebar_tool_control(
         .px_0()
         .rounded(px(4.))
         .flex_none()
-        .child(icon)
         .accessibility_label(label.clone())
         .tooltip(label)
 }
@@ -472,7 +547,7 @@ pub fn menu_button(button: Button) -> Button {
 }
 
 pub fn menu_row(button: Button, icon: &'static str) -> Button {
-    menu_button(button).icon(control_glyph(icon)).child(div().flex_1())
+    super::icons::motion::player(menu_button(button), icon, 16.).child(div().flex_1())
 }
 
 pub fn menu_shortcut(shortcut: Shortcut, cx: &App) -> Option<Kbd> {
@@ -517,7 +592,8 @@ pub fn icon_button(
     label: impl Into<SharedString>,
     cx: &App,
 ) -> Button {
-    icon_button_with(id, control_glyph(icon), label, cx)
+    let label = label.into();
+    icon_control(id, icon, label.clone(), cx).tooltip(label)
 }
 
 pub(crate) fn icon_button_with(
@@ -544,7 +620,7 @@ pub fn icon_control(
     control(id, CONTROL_SIZE, cx)
         .w(rem(CONTROL_SIZE))
         .px_0()
-        .icon(control_glyph(icon))
+        .map(|button| super::icons::motion::player(button, icon, 16.))
         .accessibility_label(label)
 }
 
@@ -1076,11 +1152,25 @@ pub fn audio_delay_panel<V: 'static>(
                 .text_sm()
                 .text_color(rgb(palette.ink))
                 .child("当前偏移")
+                .child(div().flex_1())
+                .when(adjusted, |row| {
+                    row.child(
+                        numeric::reset((prefix, 4_usize), "恢复同步 · 0 ms")
+                            .debug_selector(move || format!("{prefix}-reset"))
+                            .on_click(cx.listener(move |view, _, _, cx| on_set(view, 0, cx))),
+                    )
+                })
                 .child(
-                    div()
-                        .font_features(super::tabular_numbers())
-                        .when(adjusted, |value| value.text_color(rgb(palette.accent)))
-                        .child(format_audio_delay_ms(current)),
+                    numeric::readout(
+                        (prefix, 5_usize),
+                        "音画同步偏移（毫秒）",
+                        format_audio_delay_ms(current),
+                        palette,
+                        cx.processor(move |view, value: f64, _, cx| {
+                            on_set(view, normalize_audio_delay_ms(value.round() as i32), cx);
+                        }),
+                    )
+                    .w(rem(84.)),
                 ),
         )
         .child(
@@ -1090,7 +1180,7 @@ pub fn audio_delay_panel<V: 'static>(
                 .gap_1()
                 .p(px(2.))
                 .rounded_md()
-                .bg(palette.control_fill())
+                .bg(rgb(palette.surface))
                 .child(step_button(0, "-100", -AUDIO_DELAY_COARSE_STEP_MS))
                 .child(step_button(1, "-25", -AUDIO_DELAY_STEP_MS))
                 .child(step_button(2, "+25", AUDIO_DELAY_STEP_MS))
@@ -1099,23 +1189,65 @@ pub fn audio_delay_panel<V: 'static>(
         .child(super::caption(palette).px_2().text_xs().child(format!(
             "声音偏慢调负值 (−)，偏快调正值 (+)，范围 {AUDIO_DELAY_MIN_MS} ~ +{AUDIO_DELAY_MAX_MS} ms"
         )))
-        .child(
-            div().pt_1().border_t_1().border_color(rgb(palette.border)).child(
-                menu_row(
-                    super::button((prefix, 4_usize), "恢复同步", false)
-                        .debug_selector(move || format!("{prefix}-reset"))
-                        .disabled(!adjusted)
-                        .on_click(cx.listener(move |view, _, _, cx| on_set(view, 0, cx))),
-                    "refresh",
-                )
-                .child(super::caption(palette).text_xs().child("0 ms")),
-            ),
-        )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn danmaku_size_slider_previews_then_commits_and_reaches_both_limits() {
+        use danmaku_core::preferences::Numeric;
+        use gpui_kit::{Modifiers, MouseButton, TestAppContext, TestDispatcher};
+
+        struct Form {
+            current: u16,
+            saved: Vec<u16>,
+        }
+        impl Render for Form {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(crate::ui::BASE_REM_SIZE);
+                div().child(div().w(px(300.)).child(danmaku_slider(
+                    QuickNumber::Danmaku(Numeric::WindowSize),
+                    "弹幕字号",
+                    self.current,
+                    Palette::LIGHT.player(),
+                    window,
+                    cx,
+                    |form, value, released, cx| {
+                        form.current = value;
+                        if released {
+                            form.saved.push(value);
+                        }
+                        cx.notify();
+                    },
+                )))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (form, cx) = app.add_window_view(|_, _| Form { current: 100, saved: Vec::new() });
+        let track = cx.update(|window, _| {
+            use gpui_kit::{Role, test::TestQueryExt};
+            let controls = window.find_all_by_role(Role::Slider);
+            assert_eq!(controls[0].numeric_value(), Some(100.));
+            controls[0].bounds()
+        });
+        let at = track.center();
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        let end = point(track.right(), at.y);
+        cx.simulate_mouse_move(point(at.x + px(10.), at.y), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| form.read(cx).current), 200);
+        assert!(cx.read(|cx| form.read(cx).saved.is_empty()));
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+        cx.simulate_keystrokes("home right end");
+        assert_eq!(cx.read(|cx| form.read(cx).saved.clone()), [200, 50, 51, 200]);
+    }
 
     #[cfg(debug_assertions)]
     #[test]
@@ -1172,13 +1304,6 @@ mod tests {
                 assert!((mirror.size.height - px(16. * scale)).abs() <= px(1.));
             }
         }
-    }
-
-    #[test]
-    fn current_speed_preserves_normal_and_fractional_labels() {
-        assert_eq!(current_rate_label(100), "1.0×");
-        assert_eq!(current_rate_label(125), "1.25×");
-        assert_eq!(current_rate_label(150), "1.5×");
     }
 
     #[test]

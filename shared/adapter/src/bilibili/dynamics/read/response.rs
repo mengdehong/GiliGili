@@ -271,6 +271,11 @@ pub(super) fn apply_opus(post: &mut Post, item: &Value) -> Result<(), RequestErr
         if let Some(title) = text(&module["module_title"]["text"]) {
             post.title = title.into();
         }
+        if post.topic.is_none()
+            && let Some(parsed) = topic(&module["module_topic"])
+        {
+            post.topic = Some(parsed);
+        }
         for paragraph in array(&module["module_content"]["paragraphs"]) {
             for node in array(&paragraph["text"]["nodes"]) {
                 let rich = &node["rich"];
@@ -342,10 +347,9 @@ fn append_paragraph(body: &mut Vec<Segment>, paragraph: impl IntoIterator<Item =
 }
 
 pub(in crate::bilibili) fn emoji_asset(node: &Value) -> Option<String> {
-    let emoji = &node["emoji"];
-    asset(&emoji["webp_url"])
-        .or_else(|| asset(&emoji["gif_url"]))
-        .or_else(|| asset(&emoji["icon_url"]))
+    crate::bilibili::comments::emote_sources(&node["emoji"])
+        .find_map(image_url)
+        .map(Into::into)
 }
 
 fn segment(node: &Value) -> Option<Segment> {
@@ -366,6 +370,7 @@ fn segment(node: &Value) -> Option<Segment> {
         "RICH_TEXT_NODE_TYPE_EMOJI" => Some(Segment::Emoji {
             token: text(&node["orig_text"]).unwrap_or(label).into(),
             url: emoji_asset(node),
+            size: crate::bilibili::comments::emote_size(&node["emoji"]),
         }),
         "RICH_TEXT_NODE_TYPE_AT" if id.is_some() => Some(Segment::Mention(Person {
             id: id?,

@@ -5,46 +5,89 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 export GITHUB_REPOSITORY=test/preview
-export tag=v0.2.0-preview.2 sha=1234567
+export tag=v0.2.0-preview.2 sha=1234567 preview=true
 printf 'package' > installer
 digest=$(sha256sum installer)
 export digest="sha256:${digest%% *}"
 
 gh() {
   case "$*" in
+    'api repos/test/preview/commits/refs/tags/v0.1.26 --jq .sha') echo "$target" ;;
     'api repos/test/preview/releases/latest --jq .tag_name') echo v0.1.25 ;;
-    'api repos/test/preview/git/matching-refs/tags/v0.2.0-preview.') echo '[]' ;;
+    'api repos/test/preview/git/matching-refs/tags/v0.2.0-preview.')
+      jq -cn --arg tag "$tag" --arg sha "$target" '
+        if $sha == "" then [] else [{ref:("refs/tags/" + $tag),object:{sha:$sha}}] end' ;;
     'api --paginate --slurp repos/test/preview/releases?per_page=100')
       if [[ -e visible ]]; then
-        jq -cn --arg tag "$tag" --arg sha "$target" '[[{id:1,tag_name:$tag,target_commitish:$sha,prerelease:true,draft:true,assets:[]}]]'
+        jq -cn --arg tag "$tag" --argjson preview "$preview" '[[{id:1,tag_name:$tag,target_commitish:"main",prerelease:$preview,draft:true,assets:[]}]]'
       else
         if [[ -e created ]]; then touch visible; fi
         echo '[[]]'
       fi ;;
-    'release create '*) (set -C; : > created) ;;
-    'release upload '*) touch uploaded ;;
+    'release view v0.2.0-preview.1 --repo test/preview --json body')
+      jq -cn --arg body "$old_notes" '{body:$body}' ;;
+    'release create '*)
+      [[ " $* " == *" --verify-tag "* && " $* " != *" --target "* ]] || return 1
+      (set -C; : > created)
+      [[ ${*: -2:1} == --notes && ${*: -1} == "$expected_notes" ]] ;;
+    'release upload '*) touch uploaded; target=${after_upload:-$target} ;;
     'api repos/test/preview/releases/1')
       test -f uploaded
-      jq -cn --arg tag "$tag" --arg sha "$target" --arg hash "$asset_digest" \
-        '{tag_name:$tag,target_commitish:$sha,prerelease:true,draft:true,assets:[{name:"installer",state:"uploaded",size:7,digest:$hash}]}' ;;
+      jq -cn --arg tag "$tag" --argjson preview "$preview" --arg hash "$asset_digest" \
+        '{tag_name:$tag,target_commitish:"main",prerelease:$preview,draft:true,assets:[{name:"installer",state:"uploaded",size:7,digest:$hash}]}' ;;
     'api --method PATCH repos/test/preview/releases/1 '*)
       touch published
-      jq -cn --arg tag "$tag" '{tag_name:$tag,prerelease:true,draft:false,html_url:"mock"}' ;;
+      jq -cn --arg tag "$tag" --argjson preview "$preview" '{tag_name:$tag,prerelease:$preview,draft:false,html_url:"mock"}' ;;
     *) echo "Unexpected gh command: $*" >&2; return 1 ;;
   esac
 }
 sleep() { :; }
 export -f gh sleep
 publish() {
-  bash "$root/.github/publish-release" "$tag" "$sha" v0.1.25 notes installer
+  bash "$root/.github/publish-release" "$tag" "$sha" v0.1.25 "$notes" installer
 }
-target=$sha asset_digest=$digest
+target='' asset_digest=$digest
 export target asset_digest
+notes=notes
+export expected_notes=$notes
+if publish || [[ -e created ]]; then exit 1; fi
+target=$sha
 publish
 test -f published
 rm published uploaded
 target=wrong
 if publish || [[ -e uploaded || -e published ]]; then exit 1; fi
+target=$sha
+if after_upload=wrong publish || [[ ! -e uploaded || -e published ]]; then exit 1; fi
 target=$sha asset_digest=invalid
 if publish 2>error || [[ -e published ]]; then exit 1; fi
 grep -q 'SHA-256 digests differ' error
+
+rm created visible uploaded
+asset_digest=$digest
+export PREVIEW_BASE=v0.2.0-preview.1
+table=$'| 平台 | 架构 | 下载 |\n| :--- | :--- | :--- |'
+notes=$'自动生成的变更\n\n### 下载安装\n\n'"$table
+| **iOS** | ARM64 | [下载](/$tag/app.zip) |"
+export old_notes="手写说明，参见 $PREVIEW_BASE
+## What's Changed
+
+$table
+| **Android** | ARM64 | [下载](/$PREVIEW_BASE/app.apk) |
+
+保留尾注"
+expected_notes="手写说明，参见 $PREVIEW_BASE
+## What's Changed
+
+$table
+| **iOS** | ARM64 | [下载](/$tag/app.zip) |
+
+保留尾注"
+old_notes=${old_notes//$'\n'/$'\r\n'}
+publish
+test -f published
+
+rm created visible uploaded published
+tag=v0.1.26 preview=false expected_notes=$notes
+GITHUB_EVENT_NAME=push GITHUB_REF_NAME=$tag publish
+test -f published

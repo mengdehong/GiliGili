@@ -27,7 +27,7 @@ use ui_kit::ui::{
 
 use crate::{
     Card, Dismiss, SettingsView,
-    controls::{SliderReset, edit_button, segmented},
+    controls::{Unit, slider_row, edit_button, segmented},
     watching::WatchRows,
 };
 
@@ -141,6 +141,7 @@ impl SettingsView {
                     },
                     cx,
                 )
+                .w(crate::controls::CONTROL_WIDTH)
                 .into_any_element(),
             ),
             cx,
@@ -231,22 +232,15 @@ impl SettingsView {
 
     fn screenshot_quality_control(&self, palette: Palette, cx: &Context<Self>) -> Div {
         let quality = self.screenshot_settings.quality.read(cx).value().end().round() as u8;
-        self.slider_with_reset(
-            SliderReset {
-                slider: &self.screenshot_settings.quality,
-                label: "截图图片质量",
-                readout: format!("{quality}%"),
-                tooltip: None,
-                reset_id: "reset-screenshot-quality",
-                reset_label: "恢复默认质量",
-                is_default: quality == ScreenshotPrefs::DEFAULT_QUALITY,
-            },
+        slider_row(
+            "screenshot-quality",
+            "截图图片质量",
+            &self.screenshot_settings.quality,
+            format!("{quality}%"),
+            Unit::Suffix("%"),
             palette,
-            |view, window, cx| {
-                view.set_screenshot_quality(ScreenshotPrefs::DEFAULT_QUALITY, window, cx);
-            },
-            cx,
         )
+        .w(crate::appearance::FIELD_WIDTH)
     }
 
     fn screenshot_template_row(&self, cx: &Context<Self>) -> gpui_kit::Stateful<Div> {

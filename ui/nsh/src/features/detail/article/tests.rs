@@ -2,7 +2,7 @@
 //! No cookies, transport responses, network hosts or article content needed.
 use super::*;
 use app_core::{article::ArticleSpan, dynamics::Person};
-use mobile_client::article::{Body, Image};
+use nsh_client::article::{Body, Image};
 use nsh_core::platform::Os;
 use nsh_engine::EngineConfig;
 use nsh_testing::{Headless, windowed_root};
@@ -32,6 +32,8 @@ fn Fixture() -> impl IntoElement {
                         return Block::Media {
                             reference: 0,
                             cover: None,
+                            badge: None,
+                            meta: None,
                         };
                     }
                     Block::Paragraph(
@@ -59,7 +61,7 @@ fn Fixture() -> impl IntoElement {
             headings: vec![(60, "第六十一段".into())],
             references: vec![service::Reference {
                 label: "关联项目".into(),
-                target: Target::Creator(NonZeroU64::new(2).unwrap().into()),
+                target: service::Link::Target(Target::Creator(NonZeroU64::new(2).unwrap().into())),
             }],
         };
         let doc = Arc::new(Document {
@@ -115,7 +117,7 @@ fn Fixture() -> impl IntoElement {
 
 #[test]
 fn focus_outline_font_gallery_and_pop() -> Result<(), String> {
-    let private = tempfile::tempdir().map_err(|_| "temporary storage")?;
+    let private = crate::fixture_root();
     let root = windowed_root::<Fixture>()
         .app_id("io.github.giligili.fixture")
         .capabilities_json(
@@ -127,10 +129,9 @@ fn focus_outline_font_gallery_and_pop() -> Result<(), String> {
         width: px(960.),
         height: px(540.),
     };
-    let dir = private.path();
-    cfg.support_dir = Some(dir.join("runtime"));
-    cfg.data_dir = Some(dir.join("state"));
-    let start = json!({"tv":false,"smallest_width_dp":800,"secure_storage":false,"files":crate::fixture_storage().join("files"),"cache":crate::fixture_storage().join("cache")});
+    cfg.support_dir = Some(private.runtime());
+    cfg.data_dir = Some(private.state());
+    let start = json!({"tv":false,"smallest_width_dp":800,"secure_storage":false,"offline_replay":true,"files":private.files(),"cache":private.cache()});
     cfg.host.send("giligili.environment", start)?;
     // A retained surface may hear more than one host attach. Only the
     // first launch should configure the private roots.
@@ -203,6 +204,8 @@ fn visible_image_keeps_original_number_and_video_shortcut() {
     blocks.push(Block::Media {
         reference: 4,
         cover: None,
+        badge: None,
+        meta: None,
     });
     assert_eq!(visible_media(&blocks, 1, 6), Some(Inline::Link(4)));
     assert_eq!(visible_media(&blocks, 9, usize::MAX), None);
@@ -222,8 +225,8 @@ fn DynamicDetailFixture() -> impl IntoElement {
         let grid_link: GridLink = stored(Rc::new(move |place, path| {
             if matches!(
                 place,
-                catalog::Browse::Social(mobile_client::social::Query {
-                    stream: mobile_client::social::Stream::Topic { id, .. },
+                catalog::Browse::Social(nsh_client::social::Query {
+                    stream: nsh_client::social::Stream::Topic { id, .. },
                     ..
                 }) if id.get() == 55
             ) {
@@ -306,13 +309,24 @@ fn DynamicDetailFixture() -> impl IntoElement {
             body: Body {
                 blocks: vec![Block::Paragraph(
                     TextKind::Paragraph,
-                    vec![Run {
-                        span: ArticleSpan {
-                            text: "这是一条带投票和直播预约的动态。".into(),
-                            ..Default::default()
+                    vec![
+                        Run {
+                            span: ArticleSpan {
+                                text: "这是一条带投票和直播预约的动态。".into(),
+                                ..Default::default()
+                            },
+                            reference: None,
                         },
-                        reference: None,
-                    }],
+                        Run {
+                            span: ArticleSpan {
+                                text: "[测试包_开心]".into(),
+                                emoji: Some("https://i0.hdslb.com/bfs/emote/large.gif".into()),
+                                emoji_size: app_core::comments::EmoteSize::Large,
+                                ..Default::default()
+                            },
+                            reference: None,
+                        },
+                    ],
                 )],
                 ..Body::default()
             },
@@ -335,7 +349,7 @@ fn DynamicDetailFixture() -> impl IntoElement {
 #[test]
 fn dynamic_detail_exposes_vote_reservation_repost_reactions_and_author_actions()
 -> Result<(), String> {
-    let private = tempfile::tempdir().map_err(|_| "tempdir")?;
+    let private = crate::fixture_root();
     let root = windowed_root::<DynamicDetailFixture>()
         .app_id("io.github.giligili.dynamic.detail.test")
         .capabilities_json(
@@ -347,9 +361,8 @@ fn dynamic_detail_exposes_vote_reservation_repost_reactions_and_author_actions()
         width: px(840.),
         height: px(760.),
     };
-    let dir = private.path();
-    cfg.support_dir = Some(dir.join("runtime"));
-    cfg.data_dir = Some(dir.join("state"));
+    cfg.support_dir = Some(private.runtime());
+    cfg.data_dir = Some(private.state());
     cfg.host.send(
         "giligili.environment",
         json!({
@@ -357,8 +370,9 @@ fn dynamic_detail_exposes_vote_reservation_repost_reactions_and_author_actions()
             "clipboard": true,
             "smallest_width_dp": 840,
             "secure_storage": true,
-            "files": crate::fixture_storage().join("files"),
-            "cache": crate::fixture_storage().join("cache")
+            "offline_replay": true,
+            "files": private.files(),
+            "cache": private.cache()
         }),
     )?;
     cfg.host
@@ -368,6 +382,11 @@ fn dynamic_detail_exposes_vote_reservation_repost_reactions_and_author_actions()
     ui.wait_for("id:article-topic-chip")?;
     assert!(ui.shows("#话题标签#"));
     ui.wait_for("id:dynamic-vote-card-detail")?;
+    let emote = ui
+        .screen()
+        .layout("label:[测试包_开心]")?
+        .ok_or("large emote")?;
+    assert!(emote.bounds.size.width.0 > 28.);
     ui.wait_for("id:dynamic-reservation-card-detail")?;
     assert!(ui.shows("预约直播"));
     assert!(!ui.shows("赞转名单"));
@@ -468,7 +487,7 @@ fn WideDynamicSplitFixture() -> impl IntoElement {
             published: Some("1小时前".into()),
             interactions: Default::default(),
             comments: Some(981),
-            topic: mobile_client::replies::Topic::phone_video(&app_core::VideoDetail {
+            topic: nsh_client::replies::Topic::phone_video(&app_core::VideoDetail {
                 bvid: app_core::links::Bvid::parse("BV1B7411m7LV").unwrap(),
                 aid: Some(NonZeroU64::MIN),
                 title: String::new(),
@@ -536,7 +555,7 @@ fn WideDynamicSplitFixture() -> impl IntoElement {
 #[test]
 fn tablet_dynamic_detail_uses_balanced_resizable_split_with_comments_header() -> Result<(), String>
 {
-    let private = tempfile::tempdir().map_err(|_| "tempdir")?;
+    let private = crate::fixture_root();
     let root = windowed_root::<WideDynamicSplitFixture>()
         .app_id("io.github.giligili.dynamic.split.test")
         .capabilities_json(
@@ -548,17 +567,17 @@ fn tablet_dynamic_detail_uses_balanced_resizable_split_with_comments_header() ->
         width: px(1280.),
         height: px(800.),
     };
-    let dir = private.path();
-    cfg.support_dir = Some(dir.join("runtime"));
-    cfg.data_dir = Some(dir.join("state"));
+    cfg.support_dir = Some(private.runtime());
+    cfg.data_dir = Some(private.state());
     cfg.host.send(
         "giligili.environment",
         json!({
             "tv": false,
             "smallest_width_dp": 800,
             "secure_storage": false,
-            "files": crate::fixture_storage().join("files"),
-            "cache": crate::fixture_storage().join("cache")
+            "offline_replay": true,
+            "files": private.files(),
+            "cache": private.cache()
         }),
     )?;
     cfg.host
@@ -597,5 +616,249 @@ fn tablet_dynamic_detail_uses_balanced_resizable_split_with_comments_header() ->
         "landscape detail image height should stay balanced within viewport: {:?}",
         img
     );
+    Ok(())
+}
+
+#[component]
+fn RepostDynamicPhoneFixture() -> impl IntoElement {
+    use app_core::dynamics::{DynamicId, Segment, Stats, Topic};
+    crate::with_shell(|shell| {
+        let outer_id = DynamicId(NonZeroU64::new(200).unwrap());
+        let orig_id = DynamicId(NonZeroU64::new(201).unwrap());
+        let source = service::Source::post(outer_id);
+        let nav = Navigation::new();
+        nav.start(Target::Reading(source));
+        let opened = signal(String::new());
+        let grid_link: GridLink = stored(Rc::new(move |place, path| {
+            if let catalog::Browse::Creator(q) = place {
+                opened.set(format!("creator:{}", q.at.uid));
+            } else if let catalog::Browse::Social(social::Query {
+                stream: social::Stream::Topic { id, .. },
+                ..
+            }) = place
+            {
+                opened.set(format!("topic:{id}"));
+            }
+            nav.restore(path);
+        }));
+        let original = app_core::dynamics::Post {
+            id: orig_id,
+            author: Some(Person {
+                id: NonZeroU64::new(302).unwrap(),
+                name: "库洛游戏周边".into(),
+                avatar: Some("https://i0.hdslb.com/bfs/face/orig.jpg".into()),
+            }),
+            published: "2026-12-28 12:00".into(),
+            published_action: None,
+            title: "鸣潮丨「岁暖春生」主题周边情报公开".into(),
+            body: vec![
+                Segment::Text(
+                    "新岁更迭，春意将生，期待与漂泊者共赴烟火新生的热闹新年~\n鸣潮岁暖春生主题周边现货将于2027年1月1日9:00起线上线下开售！\n点击前往线上专题页： ".into(),
+                ),
+                Segment::Link {
+                    label: "网页链接".into(),
+                    url: "https://mall.bilibili.com/neul-next/index.html".parse().unwrap(),
+                },
+                Segment::Text(
+                    "\n\n✦新品情报✦\n本次上新包含：主题新春礼盒、2027年纪念台历、一布出金印章摆件、主题毛绒挂件、主题便携折叠购物袋等。\n\n✦赠品活动✦\n单笔订单购买本主题周边满99元赠「岁暖春生主题书签」*1\n\n✦线下活动✦\n库洛游戏线下旗舰店、指定品牌门店线下首发上架。".into(),
+                ),
+            ],
+            caption: None,
+            commercial: false,
+            pictures: (0..9)
+                .map(|i| app_core::comments::Picture {
+                    url: format!("https://i0.hdslb.com/bfs/new_dyn/{i}.jpg"),
+                    width: 1000,
+                    height: 1000,
+                    motion: None,
+                })
+                .collect(),
+            topic: Some(Topic {
+                id: NonZeroU64::new(56).unwrap(),
+                name: "新春周边".into(),
+            }),
+            original: None,
+            media: None,
+            stats: Stats::default(),
+            pinned: false,
+            private: false,
+            vote: None,
+            vote_title: None,
+            reservation: None,
+            comment_subject: None,
+            folded: None,
+            folded_ids: Vec::new(),
+            full_text_in_opus: false,
+            comments_closed: false,
+            comments_selected: false,
+        };
+        let outer = app_core::dynamics::Post {
+            id: outer_id,
+            author: Some(Person {
+                id: NonZeroU64::new(301).unwrap(),
+                name: "鸣潮".into(),
+                avatar: Some("https://i0.hdslb.com/bfs/face/outer.jpg".into()),
+            }),
+            published: "11小时前".into(),
+            published_action: None,
+            title: String::new(),
+            body: vec![
+                Segment::Text("鸣潮岁暖春生主题周边现货即将开售，漂泊者可关注".into()),
+                Segment::Mention(Person {
+                    id: NonZeroU64::new(302).unwrap(),
+                    name: "库洛游戏周边".into(),
+                    avatar: None,
+                }),
+                Segment::Text(" 或前往店铺查看。".into()),
+            ],
+            caption: None,
+            commercial: false,
+            pictures: Vec::new(),
+            topic: Some(Topic {
+                id: NonZeroU64::new(55).unwrap(),
+                name: "#鸣潮#".into(),
+            }),
+            original: Some(Box::new(original)),
+            media: None,
+            stats: Stats {
+                likes: 3213,
+                liked: false,
+                comments: 186,
+                forwards: 20,
+            },
+            pinned: true,
+            private: false,
+            vote: None,
+            vote_title: None,
+            reservation: None,
+            comment_subject: None,
+            folded: None,
+            folded_ids: Vec::new(),
+            full_text_in_opus: false,
+            comments_closed: false,
+            comments_selected: false,
+        };
+        let doc = nsh_client::article::document_for_post(
+            source,
+            outer,
+            app_core::accounts::Identity::Guest,
+        )
+        .unwrap();
+        view()
+            .size_full()
+            .child(page(
+                shell,
+                source,
+                nav,
+                grid_link,
+                Some(Location::start(Arc::new(doc))),
+            ))
+            .child(
+                view()
+                    .test_id("repost-opened")
+                    .child(text(move || opened.get())),
+            )
+    })
+}
+
+#[test]
+fn phone_repost_dynamic_detail_matches_desktop_header_quote_links_fold_and_grid()
+-> Result<(), String> {
+    let private = crate::fixture_root();
+    let root = windowed_root::<RepostDynamicPhoneFixture>()
+        .app_id("io.github.giligili.dynamic.repost.phone.test")
+        .capabilities_json(
+            r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs"]}"#,
+        );
+    let mut cfg = EngineConfig::new(root);
+    cfg.environment.os = Os::Android;
+    cfg.viewport = Size {
+        width: px(390.),
+        height: px(844.),
+    };
+
+    cfg.support_dir = Some(private.runtime());
+    cfg.data_dir = Some(private.state());
+    cfg.host.send(
+        "giligili.environment",
+        json!({
+            "tv": false,
+            "smallest_width_dp": 390,
+            "secure_storage": false,
+            "offline_replay":true, "files": private.files(),
+            "cache": private.cache()
+        }),
+    )?;
+    cfg.host
+        .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
+    let mut ui = Headless::start(cfg).map_err(|e| e.to_string())?;
+    ui.first_render()?;
+    ui.wait_for("id:article-repost-0")?;
+    for want in [
+        "鸣潮",
+        "11小时前",
+        "置顶",
+        "库洛游戏周边",
+        "· 2026-12-28 12:00",
+        "原动态",
+        "鸣潮丨「岁暖春生」主题周边情报公开",
+        "展开全文",
+    ] {
+        assert!(ui.shows(want), "missing {want}");
+    }
+    assert!(
+        ui.screen().texts().iter().any(|t| t.contains("网页链接")),
+        "missing inline 网页链接 in quoted body"
+    );
+    assert!(!ui.shows("转发自"), "should replace legacy 转发自 header");
+    assert!(
+        !ui.shows("186 评论"),
+        "header should not duplicate comment count"
+    );
+
+    ui.press("id:article-more")?;
+    ui.wait_for("text:目录与链接")?;
+    assert!(
+        ui.shows("网页链接"),
+        "external web link should remain interactive in document links"
+    );
+    ui.back()?;
+
+    let collapsed = ui
+        .screen()
+        .layout("id:article-repost-0")?
+        .ok_or("repost card")?
+        .bounds;
+    let grid_first = ui
+        .screen()
+        .layout("id:social-picture-article-0-0")?
+        .ok_or("grid first picture")?
+        .bounds;
+    assert!(
+        grid_first.origin.y.0 + grid_first.size.height.0 <= 844.,
+        "9-grid should be visible above the fold when long quoted text is collapsed: {grid_first:?}"
+    );
+
+    ui.press("id:article-expand-0")?;
+    ui.wait_for("text:收起全文")?;
+    let expanded = ui
+        .screen()
+        .layout("id:article-repost-0")?
+        .ok_or("expanded repost card")?
+        .bounds;
+    assert!(
+        expanded.size.height.0 > collapsed.size.height.0,
+        "expanding quoted text should grow the repost card: collapsed={collapsed:?}, expanded={expanded:?}"
+    );
+
+    ui.press("id:article-expand-0")?;
+    ui.wait_for("text:展开全文")?;
+
+    ui.press("id:article-repost-author-0")?;
+    ui.wait_for("text:creator:302")?;
+    ui.press("role:link[#鸣潮#]")?;
+    ui.wait_for("text:topic:55")?;
+    ui.press("role:link[#新春周边#]")?;
+    ui.wait_for("text:topic:56")?;
     Ok(())
 }

@@ -262,6 +262,16 @@ impl DynamicWrite for Api {
         self.upload_picture(path, &comment_account(account, cookie)?, "new_dyn")
     }
 
+    fn upload_dynamic_picture_bytes(
+        &self,
+        account: &Session,
+        cookie: &HeaderValue,
+        filename: &str,
+        bytes: &[u8],
+    ) -> Result<Picture, RequestError> {
+        self.upload_picture_bytes(filename, bytes, &comment_account(account, cookie)?, "new_dyn")
+    }
+
     fn dynamic_action(
         &self,
         account: &Session,

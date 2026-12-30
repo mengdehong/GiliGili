@@ -7,18 +7,21 @@ runs:
       shell: bash
       run: |
         target="$(uname -m)-unknown-linux-gnu"
-        base="https://static.rust-lang.org/rustup/dist/$target"
-        dir="$(mktemp -d)"
-        trap 'rm -rf -- "$dir"' EXIT
-        (
-          cd "$dir"
-          curl -fsSLO "$base/rustup-init"
-          curl -fsSLO "$base/rustup-init.sha256"
-          sha256sum --check rustup-init.sha256
-          chmod +x rustup-init
-          ./rustup-init -y --default-toolchain none --no-modify-path
-        )
-        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+        if [[ ! -x "$cargo_home/bin/rustup" ]]; then
+          base="https://static.rust-lang.org/rustup/dist/$target"
+          dir="$(mktemp -d)"
+          trap 'rm -rf -- "$dir"' EXIT
+          (
+            cd "$dir"
+            curl -fsSLO "$base/rustup-init"
+            curl -fsSLO "$base/rustup-init.sha256"
+            sha256sum --check rustup-init.sha256
+            chmod +x rustup-init
+            ./rustup-init -y --default-toolchain none --no-modify-path
+          )
+        fi
+        echo "$cargo_home/bin" >> "$GITHUB_PATH"
         if [[ -z "${RUST_TARGET:-}" ]]; then
           echo "RUST_TARGET=$target" >> "$GITHUB_ENV"
         fi

@@ -174,27 +174,6 @@ fn fitted_cover_width(base: f32, height: f32, width: f32) -> f32 {
     (available * VIDEO_ASPECT).min(width * 0.54).max(base)
 }
 
-fn estimated_lines<A>(runs: &[Run<A>], width: f32, font: f32) -> usize {
-    let capacity = (width / font).max(1.);
-    let full: String = runs.iter().map(Run::label).collect();
-    if full.is_empty() {
-        return 0;
-    }
-    full.split('\n')
-        .map(|line| {
-            let units: f32 = line
-                .chars()
-                .map(|c| if c.is_ascii() { 0.55 } else { 1.0 })
-                .sum();
-            if units <= 0. {
-                1
-            } else {
-                (units / capacity).ceil().max(1.) as usize
-            }
-        })
-        .sum()
-}
-
 #[derive(Clone, Copy)]
 struct PhotoPlan {
     width: f32,
@@ -222,7 +201,7 @@ impl PhotoPlan {
             .size
             .filter(|&(w, h)| w > 0 && h > 0)
             .map_or(4. / 3., |(w, h)| w as f32 / h as f32);
-        let gap = if layout.desktop { 4. } else { space::SM };
+        let gap = 4.;
         let available = layout.width.max(1.);
         if !layout.desktop {
             let visible = count.min(9);
@@ -243,12 +222,12 @@ impl PhotoPlan {
                 if count == 1 {
                     (180. * ratio).clamp(80., 220.)
                 } else {
-                    available.min(280.)
+                    available.min(432.)
                 }
             } else if count == 1 {
                 (420. * ratio).clamp(80., 480.).min(available)
             } else {
-                520_f32.min(available)
+                432_f32.min(available)
             };
             let cell_width = ((width + gap) / columns as f32 - gap).max(1.);
             return Some(Self {
@@ -346,21 +325,12 @@ impl PhotoPlan {
             explicit_size: true,
         })
     }
-
-    fn text_width(self, available: f32) -> f32 {
-        if self.beside {
-            (available - self.width - PREVIEW_GAP).max(1.)
-        } else {
-            available
-        }
-    }
 }
 
 fn photos<A: Clone + 'static>(
     id: &str,
     items: &[Photo<A>],
     plan: PhotoPlan,
-    layout: Layout,
     send: impl Fn(A) + Copy + 'static,
     menu: Option<impl Fn() + Copy + 'static>,
 ) -> View {
@@ -391,14 +361,9 @@ fn photos<A: Clone + 'static>(
                 })
                 .when(!plan.explicit_size, |v| v.w_full().aspect_ratio(ratio))
                 .overflow_hidden()
-                .rounded(px(if layout.desktop {
-                    radius::SM
-                } else {
-                    radius::XS
-                }))
-                .when(layout.desktop, |v| {
-                    v.border_1().border_color(hairline_strong)
-                })
+                .rounded(px(radius::SM))
+                .border_1()
+                .border_color(hairline_strong)
                 .bg(HOVER)
                 .hover(|v| v.opacity(0.92))
                 .active(|v| v.opacity(0.8))
@@ -783,7 +748,10 @@ impl<A: Clone + 'static> Card<A> {
             .when_some(self.open.clone(), |v, a| {
                 v.on_press(move || send(a.clone()))
             });
-        if quoted && layout.desktop {
+        if quoted {
+            let avatar_size = if font > 17. { 22. } else { 18. };
+            let name_size = if font > 17. { 17. } else { 13. };
+            let meta_size = if font > 17. { 15. } else { 12. };
             let author_part = if let Some((name, avatar, a)) = &self.author {
                 let a = a.clone();
                 view()
@@ -792,7 +760,7 @@ impl<A: Clone + 'static> Card<A> {
                     .flex_row()
                     .items_center()
                     .gap(px(6.))
-                    .child(UserCard::avatar(avatar.clone(), 18.))
+                    .child(UserCard::avatar(avatar.clone(), avatar_size))
                     .child(
                         view()
                             .test_id(&format!("social-author-{id}"))
@@ -804,7 +772,7 @@ impl<A: Clone + 'static> Card<A> {
                             .on_press(move || send(a.clone()))
                             .child(
                                 text(name.clone())
-                                    .text_size(px(13.))
+                                    .text_size(px(name_size))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(INK)
                                     .number_of_lines(1),
@@ -812,7 +780,7 @@ impl<A: Clone + 'static> Card<A> {
                     )
                     .child((!self.byline.is_empty()).then(|| {
                         text(format!("· {}", self.byline))
-                            .text_size(px(12.))
+                            .text_size(px(meta_size))
                             .text_color(MUTED)
                             .number_of_lines(1)
                             .flex_shrink(1.)
@@ -825,7 +793,7 @@ impl<A: Clone + 'static> Card<A> {
                     } else {
                         self.byline.clone()
                     })
-                    .text_size(px(12.))
+                    .text_size(px(meta_size))
                     .text_color(MUTED)
                     .number_of_lines(1),
                 )
@@ -846,16 +814,20 @@ impl<A: Clone + 'static> Card<A> {
                             .gap(px(2.))
                             .child(
                                 text("原动态")
-                                    .text_size(px(12.))
+                                    .text_size(px(meta_size))
                                     .text_color(MUTED)
                                     .number_of_lines(1),
                             )
-                            .child(icon(CHEVRON_RIGHT, 12., || MUTED.rgba())),
+                            .child(icon(CHEVRON_RIGHT, meta_size, || MUTED.rgba())),
                     ),
             );
         } else if let Some((name, avatar, a)) = &self.author {
             let a = a.clone();
-            let size = if layout.desktop { 36. } else { font * 2.5 };
+            let size = if layout.desktop || font <= 17. {
+                36.
+            } else {
+                font * 2.3
+            };
             let badges = self.badges.clone();
             let topic = self.topic.clone();
             let name_row = view()
@@ -867,11 +839,7 @@ impl<A: Clone + 'static> Card<A> {
                 .child(
                     text(name.clone())
                         .text_size(px(if layout.desktop { 15. } else { font }))
-                        .font_weight(if layout.desktop {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(INK)
                         .number_of_lines(1)
                         .flex_shrink(1.)
@@ -991,12 +959,6 @@ impl<A: Clone + 'static> Card<A> {
             && self.media[0].cover.is_some()
             && matches!(self.media[0].kind, Kind::Video);
         let pair_attachments = photo_plan.is_some_and(|p| p.beside) && !quoted && !has_video_media;
-        let text_width = if side_video {
-            let video_w = (layout.width * 0.38).clamp(ATTACHMENT_WIDTH, 256.);
-            (layout.width - video_w - PREVIEW_GAP).max(1.)
-        } else {
-            photo_plan.map_or(layout.width, |p| p.text_width(layout.width))
-        };
         let mut content = view()
             .min_w_0()
             .when(
@@ -1015,13 +977,13 @@ impl<A: Clone + 'static> Card<A> {
                     .text_color(INK)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(if quoted {
-                        14.
+                        if layout.grid { 14. } else { font }
                     } else if layout.desktop {
                         16.
                     } else {
                         font
                     }))
-                    .number_of_lines(if quoted { 1 } else { 2 }),
+                    .number_of_lines(if quoted && layout.grid { 1 } else { 2 }),
             );
         }
         if !self.runs.is_empty() {
@@ -1029,12 +991,12 @@ impl<A: Clone + 'static> Card<A> {
             let line_height = if layout.desktop {
                 22.
             } else {
-                text_font * 1.55
+                text_font * 1.56
             };
             let prose = rich_text::paragraph(self.runs.clone(), text_font, false, send)
                 .test_id(&format!("social-body-{id}"));
             let lines = if quoted {
-                3
+                if layout.grid { 3 } else { 5 }
             } else if layout.desktop {
                 if let Some(plan) = photo_plan.filter(|p| p.beside) {
                     let rows = plan.visible.div_ceil(plan.columns) as f32;
@@ -1046,22 +1008,16 @@ impl<A: Clone + 'static> Card<A> {
             } else {
                 6
             };
-            let estimated = estimated_lines(&self.runs, text_width, text_font);
-            let long = !quoted && estimated > lines as usize;
-            if layout.desktop && !quoted && !long {
-                content = content.child(prose.line_height(px(line_height)));
-            } else {
-                let expanded = signal(false);
-                content = content.child(rich_text::expandable(
-                    prose,
-                    format!("dynamic-{id}"),
-                    lines,
-                    line_height,
-                    expanded,
-                    long,
-                    move || expanded.update(|v| *v = !*v),
-                ));
-            }
+            let expanded = signal(false);
+            content = content.child(rich_text::expandable(
+                prose,
+                format!("dynamic-{id}"),
+                lines,
+                line_height,
+                expanded,
+                false,
+                move || expanded.update(|v| *v = !*v),
+            ));
         }
         let media_id = |i: usize| {
             if i == 0 {
@@ -1071,7 +1027,7 @@ impl<A: Clone + 'static> Card<A> {
             }
         };
         if let Some(plan) = photo_plan.filter(|_| !pair_attachments) {
-            let gallery = photos(id, &self.pictures, plan, layout, send, menu);
+            let gallery = photos(id, &self.pictures, plan, send, menu);
             if plan.beside {
                 let text_col = content.flex_1().min_w_0();
                 let mut row = view()
@@ -1151,7 +1107,7 @@ impl<A: Clone + 'static> Card<A> {
             }));
         }
         if let Some(plan) = photo_plan.filter(|_| pair_attachments) {
-            let gallery = photos(id, &self.pictures, plan, layout, send, menu);
+            let gallery = photos(id, &self.pictures, plan, send, menu);
             let row = view()
                 .w_full()
                 .min_w_0()
@@ -1189,15 +1145,10 @@ impl<A: Clone + 'static> Card<A> {
                     .w_full()
                     .when(layout.grid && layout.desktop, |v| v.flex_1())
                     .rounded(px(radius::SM))
-                    .when(layout.desktop, |v| {
-                        v.border_1()
-                            .border_color(hairline_strong)
-                            .bg(move || SURFACE.rgba().opacity(0.42))
-                            .hover(|v| v.border_color(move || MUTED.rgba().opacity(0.45)))
-                    })
-                    .when(!layout.desktop, |v| {
-                        v.border_l(px(2.)).border_color(BORDER).bg(SURFACE)
-                    })
+                    .border_1()
+                    .border_color(hairline_strong)
+                    .bg(move || SURFACE.rgba().opacity(0.42))
+                    .hover(|v| v.border_color(move || MUTED.rgba().opacity(0.45)))
                     .p(px(12.))
                     .when_some(menu, with_card_menu)
                     .when_some(original.open.clone(), |v, a| {

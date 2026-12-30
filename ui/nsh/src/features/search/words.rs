@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use mobile_client::search::hints;
+use nsh_client::search::hints;
 
 use super::*;
 

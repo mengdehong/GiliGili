@@ -5,16 +5,12 @@ use large_screen::Section;
 mod menu;
 mod rows;
 
-use std::{
-    cell::RefCell,
-    collections::HashSet,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use nsh_core::time::{Instant, now};
+use std::{cell::RefCell, collections::HashSet, rc::Rc, time::Duration};
 use ui_nsh_widgets::downloads::{Filter, filters};
 
 use app_core::offline::{Key, UpdateKind};
-use mobile_client::downloads::{BatchReport, Downloads, Row, Snapshot, State};
+use nsh_client::downloads::{BatchReport, Row, Snapshot, State};
 
 use super::feed::{Browser, PageRail};
 use super::*;
@@ -29,7 +25,18 @@ use crate::{
     tokens::{self, TypeScale},
 };
 use menu::Menu;
-use mobile_client::catalog::Target;
+use nsh_client::catalog::Target;
+
+impl Shell {
+    pub(super) async fn request_download_notifications(self) {
+        if self.caps.background_download
+            && self.caps.download_notification_permission
+            && lifecycle() != Lifecycle::Background
+        {
+            let _ = request_notification_permission().await;
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Focus {
@@ -46,7 +53,6 @@ enum Focus {
 enum Confirmation {
     Remove(Key),
     RemoveSelected(Vec<Key>),
-    Resume,
     ClearPositions,
     ClearCompleted(Vec<Key>),
 }
@@ -118,7 +124,6 @@ struct Manager {
     picker: Picker,
     rail: PageRail,
     shell: Shell,
-    service: Stored<Option<Downloads>>,
     rows: Signal<Vec<Row>>,
     phase: Signal<Filter>,
     sample: Stored<Option<(Key, u64, Instant)>>,
@@ -179,7 +184,6 @@ fn page_inner(
         nav,
         modal: signal(ManagerModal::None),
         picker: Picker::for_shell(shell),
-        service: stored(shell.client.get().downloads()),
         phase: signal(Filter::All),
         sample: stored(None),
         speed: signal(None),
@@ -336,15 +340,8 @@ fn page_inner(
         ))
         .child((shell.family == UiFamily::Phone).then(|| {
             filters(ctx, manager.phase, move |phase| {
-                if manager.work.get_untracked().is_busy() || manager.phase.get_untracked() == phase
-                {
-                    return;
-                }
                 shell.note_touch_input();
-                manager.exit_select();
-                manager.phase.set(phase);
-                manager.list.scroll_to_offset(px(0.), false);
-                manager.refresh();
+                manager.select_phase(phase);
             })
         }))
         .child(when(
@@ -509,6 +506,16 @@ fn page_inner(
 }
 
 impl Manager {
+    pub(super) fn select_phase(self, phase: Filter) {
+        if self.work.get_untracked().is_busy() || self.phase.get_untracked() == phase {
+            return;
+        }
+        self.exit_select();
+        self.phase.set(phase);
+        self.list.scroll_to_offset(px(0.), false);
+        self.refresh();
+    }
+
     fn activate_empty(self) {
         if self.work.get_untracked().is_loading() {
             return;
@@ -591,21 +598,17 @@ impl Manager {
             return;
         }
         self.stop_poll();
-        let Some(service) = self.service.get() else {
-            self.work.set(ManagerWork::Idle);
-            self.error
-                .set(Some("离线队列暂时不可用，请重新打开应用".into()));
-            return;
-        };
         let term = self.filter.term.get_untracked();
         let query = term.clone();
         let client = self.shell.client.get();
-        self.shell.load(
+        self.shell.load_local(
             self.read,
-            Priority::Background,
             move |_| {
+                let Some(service) = client.downloads() else {
+                    return Ok(None);
+                };
                 let _ = service.set_network(client.network());
-                service.snapshot(&query)
+                service.snapshot(&query).map(Some)
             },
             move |result| {
                 if self.filter.term.get_untracked() != term {
@@ -619,7 +622,10 @@ impl Manager {
                 }
                 match result {
                     Err(_) => self.error.set(Some("无法读取离线任务，请刷新重试".into())),
-                    Ok(snapshot) => self.apply(snapshot),
+                    Ok(None) => self
+                        .error
+                        .set(Some("离线队列暂时不可用，请重新打开应用".into())),
+                    Ok(Some(snapshot)) => self.apply(snapshot),
                 }
             },
         );
@@ -636,7 +642,7 @@ impl Manager {
         };
         let waiting_for_wifi = snapshot.waiting_for_wifi;
         let running = poll_needed(&snapshot.rows, waiting_for_wifi);
-        let now = Instant::now();
+        let now = now();
         let sample = snapshot
             .rows
             .iter()
@@ -785,9 +791,6 @@ impl Manager {
     }
 
     fn update_kind(self, key: Key, kind: UpdateKind) {
-        let Some(service) = self.service.get() else {
-            return;
-        };
         if !self.active.get_untracked() || self.work.get_untracked().is_busy() {
             return;
         }
@@ -797,11 +800,15 @@ impl Manager {
         self.work.set(ManagerWork::UpdatingMetadata);
         self.operation_note
             .set(Some(format!("正在更新本集{}…", kind.label())));
-        let sponsor_server = self.shell.client.get().sponsor_endpoint();
+        let client = self.shell.client.get();
+        let sponsor_server = client.sponsor_endpoint();
         self.shell.load(
             self.update,
             Priority::Background,
             move |_| {
+                let service = client
+                    .downloads()
+                    .ok_or_else(|| RequestError::Unavailable("离线存储暂不可用".into()))?;
                 if kind == UpdateKind::PlayInfo {
                     service.update_play_info(&key).map(Some)
                 } else {
@@ -833,9 +840,6 @@ impl Manager {
     }
 
     pub(super) fn batch_update(self, keys: Vec<Key>, kind: UpdateKind) {
-        let Some(service) = self.service.get() else {
-            return;
-        };
         if keys.is_empty() || !self.active.get_untracked() || self.work.get_untracked().is_busy() {
             return;
         }
@@ -848,11 +852,17 @@ impl Manager {
             kind.label(),
             keys.len()
         )));
-        let sponsor_server = self.shell.client.get().sponsor_endpoint();
+        let client = self.shell.client.get();
+        let sponsor_server = client.sponsor_endpoint();
         self.shell.load(
             self.update,
             Priority::Background,
-            move |_| service.refresh_entries(&keys, kind, sponsor_server.as_ref()),
+            move |_| {
+                let service = client
+                    .downloads()
+                    .ok_or_else(|| RequestError::Unavailable("离线存储暂不可用".into()))?;
+                service.refresh_entries(&keys, kind, sponsor_server.as_ref())
+            },
             move |result| {
                 self.work.set(ManagerWork::Idle);
                 self.operation_note.set(Some(match result {
@@ -877,25 +887,32 @@ impl Manager {
         if self.work.get_untracked().is_busy() || !self.active.get_untracked() {
             return;
         }
-        let Some(service) = self.service.get() else {
-            return;
-        };
         self.stop_poll();
         self.read.cancel();
         self.work.set(ManagerWork::Operating);
         self.error.set(None);
         self.operation_note.set(None);
         let client = self.shell.client.get();
+        let write_client = client.clone();
+        let resuming = matches!(
+            operation,
+            Operation::Resume(_) | Operation::SetPaused(false)
+        );
         self.write.start(async move {
             let result = client
-                .write(move |_| match operation {
-                    Operation::ClearCompleted(keys) => service.remove_many(&keys).map(Some),
-                    Operation::RemoveSelected(keys) => service.remove_many(&keys).map(Some),
-                    Operation::Remove(key) => service.remove(&key).map(|()| None),
-                    Operation::Pause(key) => service.pause(&key).map(|()| None),
-                    Operation::Resume(key) => service.resume(&key).map(|()| None),
-                    Operation::SetPaused(yes) => service.set_paused(yes).map(|()| None),
-                    Operation::ClearPositions => service.clear_positions().map(|()| None),
+                .write(move |_| {
+                    let service = write_client
+                        .downloads()
+                        .ok_or_else(|| RequestError::Unavailable("离线存储暂不可用".into()))?;
+                    match operation {
+                        Operation::ClearCompleted(keys) => service.remove_many(&keys).map(Some),
+                        Operation::RemoveSelected(keys) => service.remove_many(&keys).map(Some),
+                        Operation::Remove(key) => service.remove(&key).map(|()| None),
+                        Operation::Pause(key) => service.pause(&key).map(|()| None),
+                        Operation::Resume(key) => service.resume(&key).map(|()| None),
+                        Operation::SetPaused(yes) => service.set_paused(yes).map(|()| None),
+                        Operation::ClearPositions => service.clear_positions().map(|()| None),
+                    }
                 })
                 .await;
             self.work.set(ManagerWork::Idle);
@@ -907,6 +924,7 @@ impl Manager {
                     self.operation_note.set(Some(format_batch_delete(report)));
                     self.exit_select();
                 }
+                Ok(None) if resuming => self.shell.request_download_notifications().await,
                 Ok(None) => {}
                 Err(_) => {
                     self.operation_note
@@ -1011,9 +1029,6 @@ impl Manager {
             ManagerModal::Confirm(Confirmation::Remove(key)) => {
                 self.operate(Operation::Remove(key))
             }
-            ManagerModal::Confirm(Confirmation::Resume) => {
-                self.operate(Operation::SetPaused(false))
-            }
             ManagerModal::Confirm(Confirmation::ClearPositions) => {
                 self.operate(Operation::ClearPositions)
             }
@@ -1107,7 +1122,11 @@ impl Manager {
                 return;
             }
             (Focus::Row(key, true), "ok") => {
-                self.confirm(key);
+                if self.shell.policy().is_tv() {
+                    self.confirm(key);
+                } else {
+                    self.offer(Some(key));
+                }
                 return;
             }
             (focus, direction) => {
@@ -1140,7 +1159,6 @@ impl Manager {
     }
 
     fn dialog(self, confirmation: Confirmation) -> impl IntoElement {
-        let destructive = !matches!(confirmation, Confirmation::Resume);
         let (title, message, action) = match confirmation {
             Confirmation::ClearCompleted(_) => (
                 "清除已完成的下载？".to_owned(),
@@ -1151,15 +1169,6 @@ impl Manager {
                 format!("删除所选 {} 项离线任务？", keys.len()),
                 "已下载的媒体和相关离线数据会一并删除。此操作无法撤销。",
                 "删除",
-            ),
-            Confirmation::Resume => (
-                "继续全部已暂停任务？".to_owned(),
-                if self.shell.background_download {
-                    "将依次继续下载，切到后台也可继续，可能消耗流量。失败的任务需单独重试。"
-                } else {
-                    "应用在前台时会依次继续下载，可能消耗流量。失败的任务需单独重试。"
-                },
-                "继续",
             ),
             Confirmation::ClearPositions => (
                 "清空离线播放进度？".to_owned(),
@@ -1182,7 +1191,7 @@ impl Manager {
             title,
             Some(message.into()),
             action,
-            destructive,
+            true,
             self.confirm_action,
             move || !self.work.get().is_busy(),
             move |yes| self.finish_confirmation(yes),

@@ -15,6 +15,15 @@ pub struct Author {
     pub room: Option<NonZeroU64>,
     pub has_update: bool,
 }
+
+fn author_label(name: &str, person: Option<&Author>) -> String {
+    match person {
+        Some(a) if a.room.is_some() => format!("{name}，直播中，进入直播间"),
+        Some(a) if a.has_update => format!("{name}，有新动态"),
+        _ => name.to_owned(),
+    }
+}
+
 pub fn following_strip(
     ctx: Memo<impl ControlContext>,
     large: bool,
@@ -89,13 +98,7 @@ pub fn following_strip(
                                 .test_id(&format!("following-{index}"))
                                 .element_ref(&reveal_focused(ctx, focused))
                                 .role(AccessibilityRole::Button)
-                                .label(if live {
-                                    format!("{name}，直播中")
-                                } else if update {
-                                    format!("{name}，有新动态")
-                                } else {
-                                    name.clone()
-                                })
+                                .label(author_label(&name, person))
                                 .accessibility_state(move || selection(active || focused()))
                                 .on_press(move || {
                                     press(index);
@@ -126,6 +129,7 @@ pub fn following_strip(
         } else {
             tokens::radius::PILL
         };
+        let live = person.is_some_and(|a| a.room.is_some());
         let avatar_size = if tv { scale.body * 1.55 } else { 22. };
         let base = view()
             .test_id(&format!("following-{i}"))
@@ -138,7 +142,7 @@ pub fn following_strip(
             .px(px(if tv { 10. } else { 11. }))
             .element_ref(&reveal_focused(ctx, focused))
             .role(AccessibilityRole::Button)
-            .label(name.clone())
+            .label(author_label(&name, person))
             .accessibility_state(move || selection(active || focused()))
             .on_press(move || {
                 press(i);
@@ -146,7 +150,7 @@ pub fn following_strip(
             .child(person.map(|person| {
                 view()
                     .child(UserCard::avatar(person.avatar.clone(), avatar_size))
-                    .child(person.has_update.then(|| {
+                    .child((!live && person.has_update).then(|| {
                         view()
                             .absolute()
                             .top_0()
@@ -169,7 +173,13 @@ pub fn following_strip(
                         .rgba()
                     })
                     .text_size(px(if tv { scale.label } else { 13. })),
-            );
+            )
+            .child(live.then(|| {
+                text("直播中")
+                    .number_of_lines(1)
+                    .text_size(px(if tv { scale.label } else { 12. }))
+                    .text_color(tokens::status::DANGER)
+            }));
         let styled = if tv {
             base.when(active, |v| v.bg(tokens::RAISED))
         } else if active {

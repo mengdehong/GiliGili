@@ -519,8 +519,15 @@ final class MpvPlayer extends SimpleBasePlayer implements SurfaceHolder.Callback
                     .put("hardware", source.output().hardwareDecode())
                     .put("superResolution", source.output().superResolution())
                     .put("hdr", source.output().hdr())
+                    .put("hdrContent", source.output().hdrContent())
                     .put("shaderDir", new File(context.getCacheDir(), "mpv-shaders").getPath())
                     .put("rate", Math.round(speed.speed * 100)).put("volume", Math.round(volume * 100));
+            if (source.output().sourceHeight() > 0) {
+                request.put("sourceHeight", source.output().sourceHeight());
+            }
+            if (source.output().sourceFps() > 0) {
+                request.put("sourceFps", source.output().sourceFps());
+            }
             if (!source.audioOnly() && surfaceWidth > 0 && surfaceHeight > 0) {
                 request.put("surfaceSize", new JSONArray().put(surfaceWidth).put(surfaceHeight));
             }
@@ -618,11 +625,6 @@ final class MpvPlayer extends SimpleBasePlayer implements SurfaceHolder.Callback
     String audioDecoder() { return snapshot.isNull("audioCodec") ? "" : snapshot.optString("audioCodec"); }
     long dropped() { return dropped; }
     double sourceFps() { return snapshot.isNull("sourceFps") ? 0 : snapshot.optDouble("sourceFps", 0); }
-    String dynamicRange() { return snapshot.isNull("range") ? "" : snapshot.optString("range"); }
-    boolean isHdr() {
-        String range = snapshot.isNull("range") ? "" : snapshot.optString("range");
-        return "pq".equals(range) || "hlg".equals(range) || "dv".equals(range);
-    }
 
     static long packSize(int width, int height) {
         return (((long) Math.max(0, width)) << 32) | (Math.max(0, height) & 0xffffffffL);
@@ -641,7 +643,7 @@ final class MpvPlayer extends SimpleBasePlayer implements SurfaceHolder.Callback
         if (videoBitrate >= 0) out.put("videoBitrate", videoBitrate);
         if (audioBitrate >= 0) out.put("audioBitrate", audioBitrate);
         for (String field : List.of("videoCodec", "audioCodec", "sourceFps", "primaries", "range",
-                "channels", "sampleRate", "bitDepth", "decoderKind")) {
+                "channels", "sampleRate", "bitDepth", "decoderKind", "enhancement")) {
             if (!snapshot.isNull(field)) out.put(field, snapshot.opt(field));
         }
     }

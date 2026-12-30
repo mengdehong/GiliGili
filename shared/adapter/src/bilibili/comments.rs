@@ -1,5 +1,6 @@
 pub(crate) use app_core::comments::*;
 mod response;
+pub(super) use response::{emote, emote_size, emote_sources};
 
 use std::{
     num::{NonZeroU32, NonZeroU64},
@@ -11,7 +12,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use reqwest::{
-    blocking::{Response, multipart::Form},
+    blocking::{
+        Response,
+        multipart::{Form, Part},
+    },
     header::{self, HeaderValue},
 };
 
@@ -38,6 +42,34 @@ impl Api {
             .text("csrf", csrf.to_owned())
             .file("file_up", path)
             .map_err(|error| RequestError::Unavailable(format!("无法打开图片（{error}）。")))?;
+        self.send_upload_picture(form, account)
+    }
+
+    pub(super) fn upload_picture_bytes(
+        &self,
+        filename: &str,
+        bytes: &[u8],
+        account: &CommentAccount,
+        business: &str,
+    ) -> Result<Picture, RequestError> {
+        let csrf = csrf(account)?;
+        if bytes.is_empty() {
+            return Err(RequestError::Unavailable("图片文件为空。".into()));
+        }
+        let part = Part::bytes(bytes.to_vec()).file_name(filename.to_owned());
+        let form = Form::new()
+            .text("category", "daily")
+            .text("biz", business.to_owned())
+            .text("csrf", csrf.to_owned())
+            .part("file_up", part);
+        self.send_upload_picture(form, account)
+    }
+
+    fn send_upload_picture(
+        &self,
+        form: Form,
+        account: &CommentAccount,
+    ) -> Result<Picture, RequestError> {
         let response = self
             .transport
             .post(format!("{API}/x/dynamic/feed/draw/upload_bfs"))
@@ -314,6 +346,15 @@ impl Comments for Api {
         account: &CommentAccount,
     ) -> Result<Picture, RequestError> {
         self.upload_picture(path, account, "new_dyn")
+    }
+
+    fn upload_comment_picture_bytes(
+        &self,
+        filename: &str,
+        bytes: &[u8],
+        account: &CommentAccount,
+    ) -> Result<Picture, RequestError> {
+        self.upload_picture_bytes(filename, bytes, account, "new_dyn")
     }
 
     fn comment_action(

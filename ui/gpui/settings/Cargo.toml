@@ -15,16 +15,18 @@ screenshots = []
 app-core.workspace = true
 async-channel.workspace = true
 chrono.workspace = true
-dirs.workspace = true
 gpui-kit.workspace = true
 media-core.workspace = true
 platform.workspace = true
 regex.workspace = true
-tempfile.workspace = true
 ui-account.workspace = true
 ui-core.workspace = true
 ui-downloads.workspace = true
 ui-kit.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+dirs.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

@@ -55,12 +55,21 @@ fn entry_title(item: &ListItem) -> std::borrow::Cow<'_, str> {
 
 impl HistoryGroups {
     fn update(&mut self, items: &[ListItem], today: chrono::NaiveDate) {
+        self.update_in(items, today, &Local);
+    }
+
+    fn update_in<Tz: chrono::TimeZone>(
+        &mut self,
+        items: &[ListItem],
+        today: chrono::NaiveDate,
+        tz: &Tz,
+    ) {
         if self.day != Some(today) {
             *self = Self { day: Some(today), ..Default::default() };
         }
         let yesterday = today.pred_opt();
         for (index, item) in items.iter().enumerate().skip(self.indexed) {
-            let group = match item.viewed_at.map(|date| date.with_timezone(&Local).date_naive()) {
+            let group = match item.viewed_at.map(|date| date.with_timezone(tz).date_naive()) {
                 Some(date) if date == today => 0,
                 Some(date) if Some(date) == yesterday => 1,
                 Some(date) if date < today => 2,
@@ -534,6 +543,7 @@ impl LibraryView {
             .flatten()
             .collect::<Vec<_>>()
             .join(" · ");
+            let (cover, menu, actions) = view.entry_controls(item, cover, MediaLayout::Grid, cx);
             let content = ui::page::media_card(
                 ("preview", index),
                 &entry_title(item),
@@ -543,7 +553,6 @@ impl LibraryView {
                 view.palette,
             );
             let content = view.entry_link(content, item, cx);
-            let (menu, actions) = view.entry_controls(item, cx);
             let content = content.when_some(actions, |card, actions| actions.attach(card, view.palette));
             Some(match menu {
                 Some(menu) => menu.attach(content),
@@ -681,10 +690,11 @@ impl LibraryView {
         } else {
             thumbnail(image, item.duration, item.progress, self.palette)
         };
-        let (menu, actions) = self.entry_controls(item, cx);
+        let (cover, menu, actions) = self.entry_controls(item, cover, self.layout, cx);
         let row = video
             .row(("library-entry", index))
             .compact(true)
+            .metadata(if history && grid { None } else { viewed })
             .menu(menu)
             .actions(actions.map(|actions| {
                 if grid {
@@ -717,48 +727,49 @@ impl LibraryView {
                 cx.listener(move |view, &checked: &bool, _, cx| view.set_selected(&key, checked, cx)),
             )
         });
-        let metadata = if history && grid { None } else { viewed };
-        row.metadata(metadata)
-            .selection(selection)
-            .render(content)
-            .when(!grid, |row| {
-                row.on_hover(cx.listener(move |view, &hovered, _, cx| {
-                    if hovered || view.hovered == Some(index) {
-                        view.hovered = hovered.then_some(index);
-                        cx.notify();
-                    }
-                }))
-            })
+        row.selection(selection).render(content).when(!grid, |row| {
+            row.on_hover(cx.listener(move |view, &hovered, _, cx| {
+                if hovered || view.hovered == Some(index) {
+                    view.hovered = hovered.then_some(index);
+                    cx.notify();
+                }
+            }))
+        })
     }
 
     fn entry_controls(
         &self,
         item: &ListItem,
+        cover: Div,
+        layout: MediaLayout,
         cx: &Context<Self>,
-    ) -> (Option<CardMenu>, Option<RowActions>) {
+    ) -> (Div, Option<CardMenu>, Option<RowActions>) {
         if self.selection.is_some() {
-            return (None, None);
+            return (cover, None, None);
         }
         let video = self.entry_video(item, cx);
         let remove = self.entry_removal(item, cx);
-        let quick = video.as_ref().map(|video| match self.list {
-            LibraryList::History => video.later(cx).button().into_any_element(),
-            LibraryList::WatchLater => {
-                let prefs = &cx.global::<CurrentSettings>().0.video;
-                let quick_folder = self
-                    .account
-                    .as_ref()
-                    .filter(|_| prefs.quick_favorite)
-                    .and_then(|account| prefs.default_folders.get(&account.uid).copied());
-                video.favorite_button(quick_folder, self.actions.working(), cx)
-            }
-        });
+        let (cover, quick) = match self.list {
+            LibraryList::History => crate::watch_later(layout, cover, video.as_ref(), cx),
+            LibraryList::WatchLater => (
+                cover,
+                video.as_ref().map(|video| {
+                    let prefs = &cx.global::<CurrentSettings>().0.video;
+                    let quick_folder = self
+                        .account
+                        .as_ref()
+                        .filter(|_| prefs.quick_favorite)
+                        .and_then(|account| prefs.default_folders.get(&account.uid).copied());
+                    video.favorite_button(layout, quick_folder, self.actions.working(), cx)
+                }),
+            ),
+        };
         let actions = (quick.is_some() || remove.is_some()).then(|| {
             RowActions::default()
                 .children(quick)
-                .children(remove.as_ref().map(CardRemoval::button))
+                .children(remove.as_ref().map(|remove| remove.button(layout)))
         });
-        (CardMenu::managed(video, item.target.as_ref(), remove), actions)
+        (cover, CardMenu::managed(video, item.target.as_ref(), remove), actions)
     }
 
     fn entry_link(&self, content: Stateful<Div>, item: &ListItem, cx: &Context<Self>) -> Stateful<Div> {
@@ -888,6 +899,7 @@ impl Render for LibraryView {
             return self.preview_section(cx);
         }
         let busy = self.actions.working();
+        self.apply_pending();
         if matches!(self.list, LibraryList::History)
             && let super::ContentsState::Ready { contents: Contents::Entries(entries), .. } =
                 &mut self.contents
@@ -1029,6 +1041,7 @@ mod tests {
             progress: None,
             duration: Some(Duration::from_secs(90)),
             viewed_at: None,
+            is_live: None,
             queueable: true,
         };
         assert!(!LibraryList::History.preview_item(&item));
@@ -1045,6 +1058,7 @@ mod tests {
 
     #[test]
     fn history_groups_append_once_and_update_at_midnight() -> Result<(), &'static str> {
+        let tz = chrono::FixedOffset::east_opt(8 * 3600).ok_or("invalid offset")?;
         let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 13).ok_or("invalid date")?;
         let item = |day: Option<chrono::NaiveDate>| ListItem {
             title: String::new(),
@@ -1056,17 +1070,18 @@ mod tests {
             progress: None,
             duration: None,
             viewed_at: day
-                .and_then(|date| date.and_hms_opt(12, 0, 0)?.and_local_timezone(Local).single())
+                .and_then(|date| date.and_hms_opt(12, 0, 0)?.and_local_timezone(tz).single())
                 .map(|date| date.with_timezone(&Utc)),
+            is_live: None,
             queueable: false,
         };
         let items = [item(Some(today)), item(None), item(today.pred_opt()), item(Some(today))];
         let mut history = HistoryGroups::default();
-        history.update(&items[..2], today);
-        history.update(&items, today);
-        history.update(&items, today);
+        history.update_in(&items[..2], today, &tz);
+        history.update_in(&items, today, &tz);
+        history.update_in(&items, today, &tz);
         assert_eq!(history.groups, [vec![0, 3], vec![2], vec![], vec![1]]);
-        history.update(&items, today.succ_opt().ok_or("missing next day")?);
+        history.update_in(&items, today.succ_opt().ok_or("missing next day")?, &tz);
         assert_eq!(history.groups, [vec![], vec![0, 3], vec![2], vec![1]]);
         Ok(())
     }

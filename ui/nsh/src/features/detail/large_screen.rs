@@ -88,12 +88,13 @@ impl Details {
                     self.player.is_theater()
                         && !self.player.is_fullscreen()
                         && !self.shell.in_pip.get()
+                        && !self.floating_player_only()
                 },
                 move || self.titlebar(),
             ))
             .child(when(
                 move || {
-                    !self.player.fills_window()
+                    !self.player_fills_window()
                         && !self.player.showing_story()
                         && (frame.get().two_pane || !self.tablet_upload())
                 },
@@ -168,7 +169,7 @@ impl Details {
             .child(when(
                 move || {
                     self.split_recommendations()
-                        && !self.player.fills_window()
+                        && !self.player_fills_window()
                         && self.discussion.in_replies()
                 },
                 move || {
@@ -420,7 +421,7 @@ impl Details {
         let data = self.data.get();
         let video = &data.video;
         let stats = video.stats.as_ref();
-        let time = video.published_at.map(mobile_client::rich::posted);
+        let time = video.published_at.map(nsh_client::rich::posted);
         let mut metadata = [
             time,
             stats
@@ -875,6 +876,8 @@ impl Details {
         let tint = move || {
             (if highlighted() {
                 tokens::ACCENT
+            } else if item == Focus::Action(Button::Follow) && active() {
+                tokens::MUTED
             } else {
                 tokens::INK
             })
@@ -882,34 +885,22 @@ impl Details {
         };
         let row = view()
             .test_id(id)
+            .when(item == Focus::Action(Button::Coin), |v| {
+                if let Some(panel) = panel {
+                    v.element_ref(&panel.coin_anchor())
+                } else {
+                    v
+                }
+            })
             .role(AccessibilityRole::Button)
             .label(name)
             .on_press(press)
             .when(item == Focus::Action(Button::Like), |v| {
+                let Some(panel) = panel else { return v };
                 if tv {
-                    v.on_long_press(move || {
-                        if let Some(panel) = panel {
-                            panel.triple(self)
-                        }
-                    })
+                    v.on_long_press(move || panel.triple(self))
                 } else {
-                    let pending = stored(None);
-                    widgets::hold_to_triple(
-                        v,
-                        || tokens::ACCENT.rgba(),
-                        move || {
-                            self.shell.note_touch_input();
-                            let next = panel.and_then(|p| p.prepare_triple(self));
-                            let ok = next.is_some();
-                            pending.replace(next);
-                            ok
-                        },
-                        move || {
-                            if let (Some(panel), Some(status)) = (panel, pending.replace(None)) {
-                                panel.submit_triple(self, status);
-                            }
-                        },
-                    )
+                    panel.hold_to_triple(self, v)
                 }
             })
             .when(item == Focus::Action(Button::Favorite), |v| {
@@ -934,14 +925,32 @@ impl Details {
                 (!tv && item == Focus::Description).then(|| label(name, scale.meta, tokens::INK)),
             )
             .child((!is_follow).then(|| {
+                let size = if tv { 20. } else { 16. };
+                if let (
+                    Some(panel),
+                    Focus::Action(button @ (Button::Coin | Button::Like | Button::Favorite)),
+                ) = (panel, item)
+                {
+                    return panel
+                        .triple_motion
+                        .icon(
+                            button,
+                            size,
+                            active,
+                            || tokens::INK.rgba(),
+                            || tokens::ACCENT.rgba(),
+                        )
+                        .into_element();
+                }
                 dynamic(move || {
                     let source = match item {
                         Focus::Description if active() => CHEVRON_UP,
                         Focus::Action(button) => button.glyph(active()),
                         _ => glyph,
                     };
-                    icon(source, if tv { 20. } else { 16. }, tint)
+                    icon(source, size, tint)
                 })
+                .into_element()
             }))
             .child(is_follow.then(|| {
                 text(move || {
@@ -952,10 +961,8 @@ impl Details {
                             }
                             _ => season_name.into(),
                         }
-                    } else if active() {
-                        "已关注".to_owned()
                     } else {
-                        "关注".to_owned()
+                        ui_model::space::follow_label(active()).to_owned()
                     }
                 })
                 .text_size(px(scale.meta))

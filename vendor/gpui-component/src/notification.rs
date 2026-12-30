@@ -1117,7 +1117,29 @@ impl Render for NotificationList {
                 })
         });
 
-        div().size_full().children(stacks)
+        div()
+            .size_full()
+            .children(stacks)
+            .when(!self.stacks.is_empty(), |this| {
+                let reset_hover = cx.listener(|list, _: &gpui::MouseExitEvent, _, cx| {
+                    for (_, stack) in &mut list.stacks {
+                        if stack.state.is_expanded() {
+                            stack.state = ToastStackState::default();
+                            cx.notify();
+                        }
+                    }
+                });
+                this.child(gpui::canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        window.on_mouse_event(move |event, phase, window, cx| {
+                            if phase.capture() {
+                                reset_hover(event, window, cx);
+                            }
+                        });
+                    },
+                ))
+            })
     }
 }
 

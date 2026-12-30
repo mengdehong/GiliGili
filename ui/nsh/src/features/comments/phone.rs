@@ -6,8 +6,7 @@ pub(super) use composer::Controls;
 use super::replies::{Action, Panel};
 use super::*;
 use app_core::comments::Vote;
-use mobile_client::replies::Edit;
-use std::time::{SystemTime, UNIX_EPOCH};
+use nsh_client::replies::Edit;
 
 fn relative(posted: u64, now: u64) -> String {
     if posted == 0 {
@@ -38,7 +37,22 @@ impl Discussion {
         press: impl Fn(usize) + Copy + 'static,
         login: impl Fn() + Copy + 'static,
     ) -> View {
-        self.with_content(panel, focused, press, login, (0, |_| view()), |list| list)
+        self.phone_view_with(panel, focused, press, login, move |list| {
+            self.wrap_pull_refresh(list)
+        })
+    }
+
+    pub(in crate::features) fn phone_view_with(
+        self,
+        panel: ElementRef,
+        focused: impl Fn(usize) -> bool + Copy + 'static,
+        press: impl Fn(usize) + Copy + 'static,
+        login: impl Fn() + Copy + 'static,
+        wrap: impl FnOnce(List) -> View,
+    ) -> View {
+        self.with_content(panel, focused, press, login, (0, |_| view()), move |list| {
+            wrap(self.remember_scroll(panel, list))
+        })
     }
 
     pub(in crate::features) fn with_content(
@@ -48,37 +62,35 @@ impl Discussion {
         press: impl Fn(usize) + Copy + 'static,
         login: impl Fn() + Copy + 'static,
         (count, prefix): (usize, impl Fn(usize) -> View + Copy + 'static),
-        attach: impl FnOnce(List) -> List,
+        wrap: impl FnOnce(List) -> View,
     ) -> View {
         self.phone.panel.replace(panel);
         view()
             .flex_1()
             .min_h_0()
             .child(self.status())
-            .child(
-                attach(
-                    self.prefixed_list(panel, count, prefix, move |row, index, pinned| {
-                        self.flat_row(
-                            &row,
-                            None,
-                            pinned,
-                            move || {
-                                !self.in_replies()
-                                    && !self.links.visible()
-                                    && kit::focus::shows_focus(self.shell.policy(), focused(index))
-                            },
-                            move || press(index),
-                            login,
-                        )
-                        .test_id(&format!("comment-{index}"))
-                    }),
-                )
+            .child(wrap(
+                self.prefixed_list(panel, count, prefix, move |row, index, pinned| {
+                    self.flat_row(
+                        &row,
+                        None,
+                        pinned,
+                        move || {
+                            !self.in_replies()
+                                && !self.links.visible()
+                                && kit::focus::shows_focus(self.shell.policy(), focused(index))
+                        },
+                        move || press(index),
+                        login,
+                    )
+                    .test_id(&format!("comment-{index}"))
+                })
                 .element_ref(&panel)
                 .min_h_0()
                 .overflow_hidden()
                 .flex_1()
                 .estimated_item_size(px(154.)),
-            )
+            ))
             .child(self.continuation(focused))
             .child(self.list_status(focused))
             .child(when(
@@ -158,16 +170,12 @@ impl Discussion {
         let scale = tokens::TypeScale::for_distance(ctx.get_untracked().distance);
         let body = if desktop { 14. } else { scale.body.max(15.) };
         let vote = row.vote;
-        let author = row.author.name.clone();
         let posted = if desktop {
             prose::posted(row.posted_at)
         } else {
             relative(
                 row.posted_at,
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs(),
+                (nsh_core::time::unix_ms() / 1000.0).max(0.0) as u64,
             )
         };
         let posted = match row
@@ -224,7 +232,8 @@ impl Discussion {
         card.meta = posted;
         card.quote = panel.and_then(|p| p.quote(row));
         if writable {
-            card = Self::actions(card, row, root.is_none());
+            card = self.actions(card, row, root.is_none());
+            card.replying = Some(computed(move || self.phone.replying_to(root.is_some(), id)));
         } else {
             card.meta.push_str(&format!(" · {} 赞", number(row.likes)));
         }
@@ -258,12 +267,18 @@ impl Discussion {
                     None,
                     login,
                 ),
-                CardAction::Reply => self.reply(root, id, author.clone(), login),
-                CardAction::More => {
+                CardAction::Reply | CardAction::More => {
                     self.shell.note_touch_input();
+                    let activate = |row: &Comment| {
+                        if kind == CardAction::Reply {
+                            self.reply(root, row, login);
+                        } else {
+                            self.comment_menu(row, root, press, login);
+                        }
+                    };
                     if let Some(panel) = panel {
                         if let Some(row) = panel.menu_row(id) {
-                            self.comment_menu(&row, root, press, login);
+                            activate(&row);
                         }
                     } else if let Some((index, row)) = self.rows.with_untracked(|rows| {
                         rows.iter()
@@ -274,7 +289,7 @@ impl Discussion {
                         if let Some(sharing) = self.sharing {
                             sharing.with(|s| (s.focus)(index));
                         }
-                        self.comment_menu(&row, root, press, login);
+                        activate(&row);
                     }
                 }
                 _ => press(),

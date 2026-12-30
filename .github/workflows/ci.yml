@@ -6,6 +6,10 @@ on:
     paths-ignore: &docs
       - '*.md'
       - 'docs/**'
+      - 'website/**'
+      - 'apps/web/**'
+      - 'scripts/web/**'
+      - '.github/workflows/website.yml'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore: *docs
@@ -42,14 +46,24 @@ jobs:
       bench_linux: ${{ steps.select.outputs.bench_linux }}
       bench_macos: ${{ steps.select.outputs.bench_macos }}
       bench_windows: ${{ steps.select.outputs.bench_windows }}
-      macos_runner: ${{ steps.route.outputs.macos || 'macos-26' }}
+      macos_runner: ${{ inputs.runner == 'local' && steps.route.outputs.macos || 'macos-26' }}
       linux_runner: ${{ steps.route.outputs.linux || 'ubuntu-24.04' }}
-      mobile_runner: ${{ (inputs.runner == 'local' || steps.select.outputs.linux != 'true') && steps.route.outputs.linux || 'ubuntu-24.04' }}
+      linux_test_runner: ${{ inputs.runner == 'local' && steps.route.outputs.linux || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
+      - name: Cache CI helper build
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: tools-ci
+          workspaces: tools/ci
+          cache-bin: 'false'
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - name: Check release draft visibility and asset validation
         run: bash .github/test-release
       - id: select
@@ -72,16 +86,17 @@ jobs:
           inputs.runner != 'hosted'
         env:
           MODE: ${{ inputs.runner || 'auto' }}
+          CLOUD_LINUX: ${{ steps.select.outputs.linux }}
+          CREDIT_UNTIL: ${{ vars.GCE_CI_CREDIT_UNTIL }}
           GH_TOKEN: ${{ secrets.CI_RUNNERS_READ_TOKEN }}
         run: bash .github/select-runners
 
   mobile:
     needs: scope
     if: needs.scope.outputs.mobile == 'true'
-    runs-on: ${{ needs.scope.outputs.mobile_runner }}
+    runs-on: ${{ needs.scope.outputs.linux_test_runner }}
     timeout-minutes: 30
     env:
-      CARGO_BUILD_JOBS: '4'
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_TEST_STRIP: symbols
     steps:
@@ -89,31 +104,65 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - &linux-deps
-        name: Install Linux dependencies
+      - name: Install Linux mobile dependencies
         if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            libgbm-dev libssl-dev pkg-config libfontconfig-dev libglib2.0-dev \
-            libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libxpresent-dev \
-            libxrandr-dev libxss-dev libmpv2
+            libglib2.0-dev libssl-dev pkg-config libmpv2 mold
+
+      - &linux-linker
+        name: Configure mold linker for CI tests
+        shell: bash
+        run: |
+          if [[ "$RUNNER_ENVIRONMENT" == "github-hosted" ]] || command -v mold >/dev/null; then
+            echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+          fi
 
       - name: Configure mobile cache paths
         shell: bash
         run: |
           if [[ "$RUNNER_ENVIRONMENT" == "github-hosted" ]]; then
+            echo "CARGO_BUILD_JOBS=4"
             echo "GILIGILI_CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}"
             echo "GILIGILI_MOBILE_TARGET_DIR=$PWD/outputs/mobile/build/target"
             echo "GILIGILI_NSH_SOURCE=$RUNNER_TEMP/nsh"
           else
             cache_root="$(dirname "$RUNNER_TEMP")/giligili-ci-cache/mobile"
             mkdir -p "$cache_root"
+            echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-6}"
             echo "GILIGILI_TOOLCHAINS_DIR=${GILIGILI_TOOLCHAINS_DIR:-$cache_root/toolchains}"
             echo "GILIGILI_CARGO_HOME=${GILIGILI_CARGO_HOME:-$cache_root/cargo}"
             echo "GILIGILI_NSH_SOURCE=${GILIGILI_NSH_SOURCE:-$cache_root/nsh}"
             echo "GILIGILI_MOBILE_TARGET_DIR=${GILIGILI_MOBILE_TARGET_DIR:-$cache_root/target}"
           fi >> "$GITHUB_ENV"
+
+      - &cache-nextest
+        name: Cache cargo-nextest
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ${{ runner.temp }}/nextest
+          key: cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+
+      - &install-nextest
+        name: Install cargo-nextest
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        env:
+          NEXTEST_URL: https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz
+          NEXTEST_SHA256: 4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31
+        run: |
+          bin="$RUNNER_TEMP/nextest"
+          mkdir -p "$bin"
+          if [[ ! -x "$bin/cargo-nextest" ]]; then
+            archive="$RUNNER_TEMP/cargo-nextest.tar.gz"
+            curl -fsSL --retry 3 "$NEXTEST_URL" -o "$archive"
+            printf '%s  %s\n' "$NEXTEST_SHA256" "$archive" | sha256sum --check
+            tar -xzf "$archive" -C "$bin" cargo-nextest
+            rm -f "$archive"
+          fi
+          echo "$bin" >> "$GITHUB_PATH"
 
       - name: Cache mobile Rust toolchain
         if: runner.environment == 'github-hosted'
@@ -135,6 +184,7 @@ jobs:
         run: |
           scripts/mobile/dev host-setup
           if [[ "$RUNNER_ENVIRONMENT" == "github-hosted" ]]; then
+            echo "NSH_RUNTIME=$(readlink outputs/mobile/build/sources/nsh-runtime)" >> "$GITHUB_ENV"
             toolchain_bin=$(find "$PWD/outputs/mobile/toolchains/rustup/toolchains" -maxdepth 2 -type d -name bin | head -n 1)
             if [[ -n "$toolchain_bin" ]]; then
               echo "$toolchain_bin" >> "$GITHUB_PATH"
@@ -144,10 +194,12 @@ jobs:
       - if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          key: mobile-${{ hashFiles('scripts/mobile/nsh.rev', 'patches/nsh/*.patch') }}
+          shared-key: mobile-ci-${{ env.NSH_RUNTIME }}
           cache-bin: 'false'
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-          workspaces: apps/mobile -> outputs/mobile/build/target
+          workspaces: |
+            apps/mobile -> ../../outputs/mobile/build/target
+            apps/mobile/mpv
 
       - name: Run mobile tests
         run: scripts/mobile/dev host-ci
@@ -167,8 +219,31 @@ jobs:
     if: needs.scope.outputs.linux == 'true'
     runs-on: ${{ needs.scope.outputs.linux_runner }}
     timeout-minutes: 30
+    env:
+      GILIGILI_TEST_STOCK_LIBMPV: '1'
     steps:
       - *checkout
+      - name: Start installing Linux dependencies
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          (
+            set +e
+            update() {
+              sudo apt-get update -qq \
+                -o Acquire::Languages=none \
+                -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+                -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
+            }
+            { update || { sleep 5 && update; }; } &&
+              sudo apt-get install -y --no-install-recommends \
+                libgbm-dev libssl-dev pkg-config libfontconfig-dev libglib2.0-dev \
+                libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libxpresent-dev \
+                libxrandr-dev libxss-dev libmpv2 mold pulseaudio pulseaudio-utils xauth xvfb
+            echo "$?" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/apt-pid"
+      - *linux-linker
       - &install-rust
         name: Install Rust toolchain
         shell: bash
@@ -179,14 +254,29 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          key: ${{ github.job }}
+          shared-key: desktop-ci
           cache-bin: 'false'
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-      - *linux-deps
-
-      - name: Install virtual display and audio dependencies
+      - *cache-nextest
+      - *install-nextest
+      - name: Wait for Linux dependencies
         if: runner.environment == 'github-hosted'
-        run: sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils xauth xvfb
+        shell: bash
+        run: |
+          pid=$(cat "$RUNNER_TEMP/apt-pid")
+          while [[ ! -f "$RUNNER_TEMP/apt-status" ]]; do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              [[ -f "$RUNNER_TEMP/apt-status" ]] && break
+              cat "$RUNNER_TEMP/apt.log" >&2 || true
+              exit 1
+            fi
+            sleep 0.5
+          done
+          status=$(cat "$RUNNER_TEMP/apt-status")
+          if [[ "$status" != 0 ]]; then
+            cat "$RUNNER_TEMP/apt.log" >&2 || true
+            exit "$status"
+          fi
 
       - name: Test workspace
         run: xvfb-run -a bash scripts/desktop/linux/test-playback check
@@ -212,6 +302,8 @@ jobs:
     if: needs.scope.outputs.macos == 'true'
     runs-on: ${{ needs.scope.outputs.macos_runner }}
     timeout-minutes: 30
+    env:
+      GILIGILI_TEST_STOCK_LIBMPV: '1'
     steps:
       - *checkout
       - name: Test tvOS media handling
@@ -229,7 +321,7 @@ jobs:
   bench-linux:
     needs: scope
     if: needs.scope.outputs.bench_linux == 'true'
-    runs-on: ${{ needs.scope.outputs.linux_runner }}
+    runs-on: ${{ needs.scope.outputs.linux_test_runner }}
     timeout-minutes: 15
     steps:
       - *checkout

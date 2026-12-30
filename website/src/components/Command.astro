@@ -1,0 +1,31 @@
+---
+interface Props {
+  label: string;
+  command: string;
+}
+const { label, command } = Astro.props;
+---
+<div class="command">
+  <code>{command}</code>
+  <button type="button" aria-label={`复制${label}`} data-copy={command}>
+    <svg aria-hidden="true"><use href="#i-copy" /></svg>
+  </button>
+</div>
+
+<script>
+  const status = document.querySelector<HTMLElement>('#copy-status')!;
+  let timer: number;
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(button.dataset.copy!);
+        status.textContent = '命令已复制';
+      } catch {
+        status.textContent = '复制失败，请选中命令手动复制';
+      }
+      clearTimeout(timer);
+      status.classList.add('visible');
+      timer = window.setTimeout(() => status.classList.remove('visible'), 2500);
+    });
+  }
+</script>

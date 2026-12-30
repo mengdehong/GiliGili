@@ -1,26 +1,20 @@
+mod editor;
 use super::*;
 use crate::{
     kit::search::{field_action, search_input},
     tokens::ControlContext,
 };
-use mobile_client::live::{self, Browse as Section, LiveArea};
+use nsh_client::live::{Browse as Section, LiveArea};
 
 pub(super) fn page(b: Browser) -> View {
     let request = Task::new();
     let result = signal(None);
     let fetch = move || {
         result.set(None);
-        b.shell.load(
-            request,
-            Priority::Interactive,
-            live::areas,
-            move |response| {
-                result.set(Some(response.map(Rc::new).map_err(|error| {
-                    log::warn!("live areas: {}", error.diagnostic());
-                    describe(&error)
-                })));
-            },
-        );
+        request.start(async move {
+            let areas = b.live_home.directory(b, Priority::Interactive, false).await;
+            result.set(Some(areas));
+        });
     };
     fetch();
     directory(b, result, fetch)
@@ -32,6 +26,22 @@ pub(super) fn directory(
     b: Browser,
     result: Signal<Option<Areas>>,
     fetch: impl Fn() + Copy + 'static,
+) -> View {
+    let editor = editor::Editor::new(b);
+    view()
+        .size_full()
+        .child(dynamic(move || match editor.mode.get() {
+            editor::Mode::Browse => browse(b, result, fetch, editor),
+            editor::Mode::Layout => editor.layout(),
+            editor::Mode::Pins(_) => editor.pins(),
+        }))
+}
+
+fn browse(
+    b: Browser,
+    result: Signal<Option<Areas>>,
+    fetch: impl Fn() + Copy + 'static,
+    editor: editor::Editor,
 ) -> View {
     let ctx = b.shell.ui_ctx;
     let parent = signal(None::<usize>);
@@ -57,16 +67,21 @@ pub(super) fn directory(
         }
         "直播分区".to_owned()
     };
-    let hot = view()
-        .role(AccessibilityRole::Button)
-        .label("热门直播")
-        .test_id("areas-hot")
-        .h(px(44.))
-        .px(px(tokens::space::MD))
-        .justify_center()
-        .active(|s| s.opacity(0.65))
-        .on_press(move || index::open(b, Tab::Live.root()))
-        .child(label("热门直播", 16., tokens::ACCENT));
+    let hot = move || {
+        view()
+            .role(AccessibilityRole::Button)
+            .label("热门直播")
+            .test_id("areas-hot")
+            .h(px(44.))
+            .px(px(tokens::space::MD))
+            .justify_center()
+            .active(|s| s.opacity(0.65))
+            .on_press(move || index::open(b, Tab::Live.root()))
+            .child(label("热门直播", 16., tokens::ACCENT))
+    };
+    let action = discovery::action("首页布局", "live-layout", move || {
+        editor.open(editor::Mode::Layout)
+    });
     let body = dynamic(move || {
         let areas = match result.get() {
             None => return Notice::Loading.panel(ctx, "正在加载分区…", None),
@@ -76,8 +91,14 @@ pub(super) fn directory(
             }
             Some(Ok(areas)) => areas,
         };
+        b.live_home.areas.set(areas.clone());
         let active = match b.route.get_untracked() {
-            Browse::Live(section, _) => section,
+            Browse::Live(section, _) => {
+                nsh_client::live::discovery::selection(section).map_or(section, |a| Section::Area {
+                    parent: a.parent,
+                    child: a.child,
+                })
+            }
             _ => Section::Hot,
         };
         let search = view()
@@ -98,10 +119,6 @@ pub(super) fn directory(
                 search_input(ctx, "搜索分区或游戏", 64)
                     .test_id("area-query")
                     .element_ref(&input)
-                    .h_full()
-                    .px(px(0.))
-                    .rounded(px(0.))
-                    .bg(tokens::transparent())
                     .value(query)
                     .on_change(move |s: &str| query.set(s.to_owned()))
                     .on_submit(move |_: &str| {
@@ -123,7 +140,7 @@ pub(super) fn directory(
                 },
             ));
         let browsing = computed(move || query.get().trim().is_empty());
-        let overview = overview(b, &areas, active, parent, browsing);
+        let overview = overview(b, &areas, active, parent, browsing, editor);
         let detail_areas = areas.clone();
         view().flex_1().min_h_0().child(search).child(
             view()
@@ -174,7 +191,26 @@ pub(super) fn directory(
                 })),
         )
     });
-    index::frame(b, title, back, hot, body).test_id("live-directory")
+    let body = view()
+        .flex_1()
+        .child(when(
+            move || parent.get().is_none() && query.get().is_empty(),
+            move || {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(hot())
+                    .child(
+                        discovery::action("编辑常用", "live-pins", move || {
+                            editor.open(editor::Mode::Pins(false))
+                        })
+                        .mr(px(8.)),
+                    )
+            },
+        ))
+        .child(body);
+    index::frame(b, title, back, action, body).test_id("live-directory")
 }
 
 fn overview(
@@ -183,6 +219,7 @@ fn overview(
     active: Section,
     parent: Signal<Option<usize>>,
     browsing: Memo<bool>,
+    editor: editor::Editor,
 ) -> View {
     let ctx = b.shell.ui_ctx;
     view().flex_1().child(
@@ -196,6 +233,7 @@ fn overview(
             .child(
                 view()
                     .px(px(tokens::space::LG))
+                    .child(editor.overview(areas))
                     .children(areas.iter().enumerate().map(|(i, area)| {
                         let current =
                             matches!(active, Section::Area {parent, ..} if parent == area.id);

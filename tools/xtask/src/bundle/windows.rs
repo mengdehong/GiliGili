@@ -100,6 +100,13 @@ pub(super) fn bundle(bundle: Bundle<'_>, mpv: &Path, mingw: &Path, msix: Option<
     fs::copy(mingw.join("vulkan-1.dll"), payload.join("vulkan-1.dll"))?;
     unsafe { libmpv2_sys::verify(&payload.join("libmpv-2.dll")) }
         .context("Cannot load packaged libmpv-2.dll with vulkan-1.dll")?;
+    let launcher = stage.path().join("launcher.exe");
+    execute(
+        Command::new("rustc")
+            .arg(scripts.join("launcher.rs"))
+            .args(["--edition=2024", "-Copt-level=z", "-Cstrip=symbols", "-o"])
+            .arg(&launcher),
+    )?;
     execute(
         Command::new(tool("ISCC.exe")?)
             .args([
@@ -128,6 +135,7 @@ pub(super) fn bundle(bundle: Bundle<'_>, mpv: &Path, mingw: &Path, msix: Option<
             ])
             .arg(scripts.join("installer.iss")),
     )?;
+    fs::remove_file(launcher)?;
     if let Some(path) = msix {
         let path = output(path, "msix")?;
         fs::write(payload.join("AppxManifest.xml"), crate::store::package_manifest(version)?)?;

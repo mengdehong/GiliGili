@@ -96,7 +96,7 @@ pub fn preview(
                         view()
                             .max_w_full()
                             .rounded(px(4.))
-                            .px(px(7.))
+                            .px(px(8.))
                             .py(px(3.))
                             .bg(rgb(0).opacity(f32::from(c.opacity) / 100.))
                             .child(sample),

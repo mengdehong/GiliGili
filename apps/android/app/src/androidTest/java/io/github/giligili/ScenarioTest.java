@@ -334,7 +334,10 @@ final class ScenarioTest {
                 runner.runOnMainSync(() -> video.command("play", null));
                 await(() -> yes(state, "playing"), "play after listening foreground return", state);
                 runner.runOnMainSync(() -> video.command("backgroundAudio", 211L));
-                await(() -> !yes(state, "backgroundAudio") && yes(state, "playing"), "disable listening", state);
+                await(() -> yes(state, "backgroundAudio") && position(state) >= fgPos + 500,
+                        "repeated listening request keeps audio active", state);
+                runner.runOnMainSync(() -> video.command("stop", null));
+                await(() -> !yes(state, "backgroundAudio") && !yes(state, "playing"), "stop listening", state);
             }
             runner.sendStatus(0, metrics);
         } finally {

@@ -2,7 +2,7 @@
 //! The player stays mounted and paused. Only a confirmed batch is written.
 use super::*;
 use crate::picker::{Choice, Picker};
-use mobile_client::downloads::{Field, MAX_BATCH, Selection};
+use nsh_client::downloads::{Field, MAX_BATCH, Selection};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PanelFocus {
@@ -101,7 +101,6 @@ fn step(
 enum Dialog {
     Choices(Field),
     Find,
-    Confirm,
 }
 
 #[derive(Clone, Copy)]
@@ -165,10 +164,6 @@ impl Panel {
             return;
         };
         let client = self.detail.shell.client.get();
-        let Some(queue) = client.downloads() else {
-            self.fail("离线存储暂时无法使用".into());
-            return;
-        };
         let part = p.part.get_untracked();
         let detail = self.detail.data.get();
         self.error.set(None);
@@ -176,13 +171,19 @@ impl Panel {
         self.detail.shell.load(
             self.request,
             Priority::Interactive,
-            move |_| queue.selection(&detail, part, preferred),
+            move |_| {
+                let Some(queue) = client.downloads() else {
+                    return Ok(None);
+                };
+                queue.selection(&detail, part, preferred).map(Some)
+            },
             move |result| match result {
-                Ok(selection) => {
+                Ok(Some(selection)) => {
                     self.selection.replace(Some(selection));
                     self.revision.update(|n| *n = n.saturating_add(1));
                     self.reveal_current();
                 }
+                Ok(None) => self.fail("离线存储暂时无法使用".into()),
                 Err(e) => {
                     log::warn!("download choices: {}", e.diagnostic());
                     self.fail(match e {
@@ -420,8 +421,7 @@ impl Panel {
                     self.reveal_current();
                 }
             }
-            Dialog::Confirm if index == 1 => self.commit(),
-            _ => {}
+            Dialog::Find => {}
         }
     }
 
@@ -444,31 +444,11 @@ impl Panel {
                 .set(format!("每批最多下载 {MAX_BATCH} 集，请减少选择"));
             return;
         }
-        let quality = self
-            .read(|s| {
-                if s.audio_only() {
-                    format!("仅音频 · {}", s.label(Field::Audio))
-                } else {
-                    s.label(Field::Quality).to_owned()
-                }
-            })
-            .unwrap_or_default();
-        self.picker.set(
-            format!("下载 {count} 集 · {quality}"),
-            vec![
-                Choice::new("取消", "", false),
-                Choice::new("确认下载", "退到后台会暂停", false),
-            ],
-            Some(0),
-        );
-        self.dialog.set(Some(Dialog::Confirm));
+        self.commit();
     }
 
     fn commit(self) {
         let client = self.detail.shell.client.get();
-        let Some(queue) = client.downloads() else {
-            return;
-        };
         let batch = match self.read(Selection::batch) {
             Some(Ok(batch)) => batch,
             Some(Err(reason)) => {
@@ -478,18 +458,32 @@ impl Panel {
             None => return,
         };
         self.committing.set(true);
+        let queue_client = client.clone();
         self.request.start(async move {
-            let result = client.write(move |_| queue.enqueue(batch)).await;
+            let result = client
+                .write(move |_| {
+                    let Some(queue) = queue_client.downloads() else {
+                        return Ok(None);
+                    };
+                    queue.enqueue(batch).map(Some)
+                })
+                .await;
             self.committing.set(false);
             match result {
-                Ok(n) => {
+                Ok(Some(n)) => {
+                    if n != 0 {
+                        self.detail.shell.request_download_notifications().await;
+                    }
                     self.close();
                     self.detail.player.message(if n == 0 {
                         "所选分集已在离线列表中".to_owned()
+                    } else if self.detail.shell.caps.background_download {
+                        format!("已加入 {n} 集，可在离线列表查看进度")
                     } else {
                         format!("已加入 {n} 集，退到后台会暂停")
                     });
                 }
+                Ok(None) => {}
                 Err(e) => {
                     log::warn!("download enqueue: {}", e.diagnostic());
                     self.message.set(describe(&e));
@@ -681,7 +675,7 @@ impl Panel {
             .child(dynamic(move || {
                 self.dialog.get().map(|dialog| match dialog {
                     Dialog::Find => self.find(),
-                    _ => self
+                    Dialog::Choices(_) => self
                         .picker
                         .view(move || self.back(), move |i| self.choose(dialog, i)),
                 })

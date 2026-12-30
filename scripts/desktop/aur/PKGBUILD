@@ -28,6 +28,7 @@ build() {
 package() {
     cd "$srcdir/$pkgname"
     install -Dm755 "${CARGO_TARGET_DIR:-target}/$_cargo_profile/giligili" "$pkgdir/usr/bin/giligili"
+    ln -s giligili "$pkgdir/usr/bin/gili"
     install -Dm755 "$srcdir/mpv/build/libmpv.so.2" "$pkgdir/usr/lib/giligili/libmpv.so.2"
     install -Dm644 "$srcdir/mpv/build/glslang.LICENSE" "$pkgdir/usr/share/licenses/$pkgname/glslang"
     install -Dm644 "$srcdir/mpv/build/libass.LICENSE" "$pkgdir/usr/share/licenses/$pkgname/libass"

@@ -1,17 +1,26 @@
-use std::{fs, io, path::PathBuf, sync::OnceLock};
+#[cfg(any(not(feature = "test-roots"), test))]
+use std::sync::OnceLock;
+#[cfg(feature = "test-roots")]
+use std::sync::RwLock;
+use std::{fs, io, path::PathBuf};
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Roots {
     files: PathBuf,
     cache: PathBuf,
 }
 
+#[cfg(not(feature = "test-roots"))]
 static ROOTS: OnceLock<Option<Roots>> = OnceLock::new();
+
+#[cfg(feature = "test-roots")]
+static ROOTS: RwLock<Option<Option<Roots>>> = RwLock::new(None);
 
 fn requires_explicit_roots(os: &str) -> bool {
     matches!(os, "android" | "ios" | "tvos")
 }
 
+#[cfg(any(not(feature = "test-roots"), test))]
 fn set_roots_in(slot: &OnceLock<Option<Roots>>, files: PathBuf, cache: PathBuf) -> io::Result<()> {
     if !files.is_absolute() || !cache.is_absolute() || files == cache {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "需要独立的绝对路径"));
@@ -25,6 +34,7 @@ fn set_roots_in(slot: &OnceLock<Option<Roots>>, files: PathBuf, cache: PathBuf) 
     Ok(())
 }
 
+#[cfg(any(not(feature = "test-roots"), test))]
 fn roots_in(slot: &OnceLock<Option<Roots>>, explicit_only: bool) -> io::Result<Option<&Roots>> {
     if explicit_only {
         return slot
@@ -36,12 +46,56 @@ fn roots_in(slot: &OnceLock<Option<Roots>>, explicit_only: bool) -> io::Result<O
     Ok(slot.get_or_init(|| None).as_ref())
 }
 
+#[cfg(not(feature = "test-roots"))]
 pub fn set_roots(files: PathBuf, cache: PathBuf) -> io::Result<()> {
     set_roots_in(&ROOTS, files, cache)
 }
 
-fn roots() -> io::Result<Option<&'static Roots>> {
-    roots_in(&ROOTS, requires_explicit_roots(std::env::consts::OS))
+#[cfg(feature = "test-roots")]
+pub fn set_roots(files: PathBuf, cache: PathBuf) -> io::Result<()> {
+    if !files.is_absolute() || !cache.is_absolute() || files == cache {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "需要独立的绝对路径"));
+    }
+    let requested = Roots { files, cache };
+    let mut slot = ROOTS.write().unwrap_or_else(|e| e.into_inner());
+    match slot.as_ref() {
+        None => {
+            *slot = Some(Some(requested));
+            Ok(())
+        }
+        Some(Some(existing)) if *existing == requested => Ok(()),
+        Some(_) => Err(io::Error::new(io::ErrorKind::AlreadyExists, "不可切换运行中的数据目录")),
+    }
+}
+
+#[cfg(feature = "test-roots")]
+pub fn reset_roots_for_test() {
+    *ROOTS.write().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+#[cfg(not(feature = "test-roots"))]
+fn roots() -> io::Result<Option<Roots>> {
+    roots_in(&ROOTS, requires_explicit_roots(std::env::consts::OS)).map(|r| r.cloned())
+}
+
+#[cfg(feature = "test-roots")]
+fn roots() -> io::Result<Option<Roots>> {
+    let explicit_only = requires_explicit_roots(std::env::consts::OS);
+    {
+        let slot = ROOTS.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(bound) = slot.as_ref() {
+            return if explicit_only && bound.is_none() {
+                Err(io::Error::new(io::ErrorKind::NotConnected, "未设置应用私有目录"))
+            } else {
+                Ok(bound.clone())
+            };
+        }
+    }
+    if explicit_only {
+        return Err(io::Error::new(io::ErrorKind::NotConnected, "未设置应用私有目录"));
+    }
+    let mut slot = ROOTS.write().unwrap_or_else(|e| e.into_inner());
+    Ok(slot.get_or_insert(None).clone())
 }
 
 const APPLICATION_DIRECTORY: &str = "giligili";

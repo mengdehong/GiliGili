@@ -1,5 +1,5 @@
 [workspace]
-members = ["../android", "../tvos", "client", "overlay", "../../ui/nsh"]
+members = ["../android", "../tvos", "client", "overlay", "../../ui/nsh", "../../ui/nsh/client"]
 exclude = ["../../outputs/mobile"]
 resolver = "3"
 
@@ -32,7 +32,9 @@ tempfile = "3.27"
 url = "2"
 mobile-client = { path = "client" }
 native-overlay = { path = "overlay" }
+nsh-client = { path = "../../ui/nsh/client" }
 ui-nsh = { path = "../../ui/nsh" }
+getrandom = { version = "0.4", default-features = false }
 nsh-base = { path = "../../outputs/mobile/build/sources/nsh-runtime/crates/nsh-base", default-features = false }
 nsh-core = { path = "../../outputs/mobile/build/sources/nsh-runtime/crates/nsh-core", features = ["svg"] }
 nsh-platform-android = { path = "../../outputs/mobile/build/sources/nsh-runtime/crates/nsh-platform-android", default-features = false, features = ["websocket", "svg"] }
@@ -51,6 +53,9 @@ opt-level = "z"
 lto = "thin"
 strip = "symbols"
 codegen-units = 8
+
+[profile.release.package.aho-corasick]
+opt-level = 3
 
 [profile.release.package.danmaku-core]
 opt-level = 3

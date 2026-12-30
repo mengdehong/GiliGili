@@ -252,7 +252,7 @@ impl CustomColors {
         cx: &mut Context<SettingsView>,
     ) -> Self {
         let fields = [
-            (base.accent, saved.accent),
+            (base.primary_fill(), saved.accent),
             (base.background, saved.background),
             (base.chrome, saved.chrome),
         ]
@@ -341,18 +341,22 @@ impl ThemeEditor {
             .child(hint("预览", cx).mr_1())
             .children(MODES.map(|(next, label)| {
                 let selected = mode == next;
-                ui::chip(("preview-theme", next as usize), "", selected, palette)
-                    .h(CONTROL_HEIGHT)
-                    .toggled(selected)
-                    .accessibility_label(format!("预览{label}主题"))
-                    .child(swatch(Palette::generated(seed_color, next), label))
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        if let Some(Self::Generate { mode, .. }) = &mut view.theme_editor {
-                            *mode = next;
-                            window.refresh();
-                            cx.notify();
-                        }
-                    }))
+                ui::settings::toggle_chip(
+                    ("preview-theme", next as usize),
+                    "",
+                    format!("预览{label}主题"),
+                    selected,
+                    palette,
+                )
+                .px_2p5()
+                .child(swatch(Palette::generated(seed_color, next), label))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    if let Some(Self::Generate { mode, .. }) = &mut view.theme_editor {
+                        *mode = next;
+                        window.refresh();
+                        cx.notify();
+                    }
+                }))
             }));
         let cancel = crate::controls::action_button("cancel-theme")
             .ghost()

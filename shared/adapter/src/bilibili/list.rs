@@ -1,7 +1,12 @@
 mod response;
 pub(super) use response::progress;
 
-use std::num::{NonZeroU32, NonZeroU64};
+use std::{
+    collections::HashSet,
+    num::{NonZeroU32, NonZeroU64},
+    sync::Arc,
+    time::Instant,
+};
 
 use app_core::list::{
     AddedOrder, Cursor, HistoryBusiness, HistoryCategory, HistoryKey, HistoryPosition, Library, List,
@@ -13,7 +18,7 @@ use http::HeaderValue;
 use serde::de::DeserializeOwned;
 
 use self::response::{History, WatchLater};
-use super::{Api, RequestError, SITE};
+use super::{Api, PagedBatch, RequestError, SITE, collect_pages_parallel, http_error, network::HttpError};
 
 const PAGE_SIZE: u64 = 20;
 
@@ -63,7 +68,7 @@ impl Api {
         position: Option<HistoryPosition>,
         cookie: &HeaderValue,
     ) -> Result<ListPage, RequestError> {
-        let mut data = self.history_response(category_name(category), position, cookie)?;
+        let mut data = self.history_response(category_name(category), position, cookie, PAGE_SIZE)?;
         let next = data.next_after(position).map(Cursor::History);
         Ok(ListPage {
             categories: if category.is_none() && position.is_none() {
@@ -81,7 +86,7 @@ impl Api {
         after: Option<HistoryPosition>,
         cookie: &HeaderValue,
     ) -> Result<RecentWatchPage, RequestError> {
-        let data = self.history_response("archive", after, cookie)?;
+        let data = self.history_response("archive", after, cookie, PAGE_SIZE)?;
         Ok(RecentWatchPage {
             next: data.next_after(after),
             entries: data.into_watch_activity(),
@@ -93,11 +98,17 @@ impl Api {
         after: Option<HistoryPosition>,
         cookie: &HeaderValue,
     ) -> Result<PgcWatchPage, RequestError> {
-        let data = self.history_response("archive", after, cookie)?;
-        Ok(PgcWatchPage {
-            next: data.next_after(after),
-            items: data.into_pgc_watches(),
-        })
+        let fetch = || {
+            let data = self.history_response("archive", after, cookie, 30)?;
+            Ok(PgcWatchPage {
+                scanned: data.len(),
+                next: data.next_after(after),
+                items: data.into_pgc_watches(),
+            })
+        };
+        let Some(position) = after else { return fetch() };
+        let key = (super::cache::credential(Some(cookie)), self.transport.revision(), position);
+        self.season_history.get(key, Instant::now, fetch)
     }
 
     fn history_response(
@@ -105,12 +116,13 @@ impl Api {
         category: &str,
         position: Option<HistoryPosition>,
         cookie: &HeaderValue,
+        page_size: u64,
     ) -> Result<History, RequestError> {
         self.list_get(
             "/x/web-interface/history/cursor",
             [
                 ("type", category.into()),
-                ("ps", PAGE_SIZE.to_string()),
+                ("ps", page_size.to_string()),
                 ("max", position.map_or(0, |position| position.item_id).to_string()),
                 ("view_at", position.map_or(0, |position| position.viewed_at.get()).to_string()),
                 (
@@ -148,6 +160,24 @@ impl Api {
         )?;
         let next = next_page(page, data.has_more());
         Ok(ListPage { items: data.into_items(), next, categories: None })
+    }
+
+    fn fetch_watch_later_aids(
+        &self,
+        cookie: &HeaderValue,
+    ) -> Result<Arc<HashSet<NonZeroU64>>, RequestError> {
+        const CONCURRENCY: usize = 6;
+        let aids = collect_pages_parallel(CONCURRENCY, PAGE_SIZE, |page| {
+            let page = u32::try_from(page).ok().and_then(NonZeroU32::new).ok_or_else(|| {
+                RequestError::InvalidResponse("哔哩哔哩返回的稍后再看页数超出范围。".into())
+            })?;
+            let data = self.watch_later_response(WatchLaterQuery::default(), "", page, cookie)?;
+            let has_more = data.has_more(page);
+            let total = data.count();
+            let items = data.aids().collect();
+            Ok(PagedBatch { items, has_more, total })
+        })?;
+        Ok(Arc::new(aids.into_iter().collect()))
     }
 
     fn list_get<T: DeserializeOwned>(
@@ -216,33 +246,31 @@ impl Library for Api {
             .map(|key| format!("{}_{}", key.business, key.kid))
             .collect::<Vec<_>>()
             .join(",");
-        self.web_post(
+        let result = self.web_post(
             "/x/v2/history/delete",
             cookie,
             csrf,
             [("kid", keys), ("jsonp", "jsonp".into())],
             [],
-        )
+        );
+        self.play_infos.clear();
+        result
     }
 
     fn clear_history(&self, cookie: &HeaderValue, csrf: &str) -> Result<(), RequestError> {
-        self.web_post("/x/v2/history/clear", cookie, csrf, [("jsonp", "jsonp".into())], [])
+        let result = self.web_post("/x/v2/history/clear", cookie, csrf, [("jsonp", "jsonp".into())], []);
+        self.play_infos.clear();
+        result
     }
 
     fn watch_later_contains(&self, cookie: &HeaderValue, aid: NonZeroU64) -> Result<bool, RequestError> {
-        let mut page = NonZeroU32::MIN;
-        loop {
-            let data = self.watch_later_response(WatchLaterQuery::default(), "", page, cookie)?;
-            if data.contains(aid) {
-                return Ok(true);
-            }
-            if !data.has_more(page) {
-                return Ok(false);
-            }
-            page = page.checked_add(1).ok_or_else(|| {
-                RequestError::InvalidResponse("哔哩哔哩返回的稍后再看页数超出范围。".into())
-            })?;
+        if app_core::network::ReadContext::current().cancelled() {
+            return Err(http_error(HttpError::Cancelled));
         }
+        let aids = self
+            .watch_later_aids
+            .get(Some(cookie), Instant::now, || self.fetch_watch_later_aids(cookie))?;
+        Ok(aids.contains(&aid))
     }
 
     fn delete_watch_later(
@@ -251,13 +279,15 @@ impl Library for Api {
         csrf: &str,
         aids: &[NonZeroU64],
     ) -> Result<(), RequestError> {
-        self.web_post(
+        let result = self.web_post(
             "/x/v2/history/toview/v2/dels",
             cookie,
             csrf,
             [("resources", watch_later_resources(aids))],
             [],
-        )
+        );
+        self.watch_later_aids.invalidate_cookie(Some(cookie));
+        result
     }
 
     fn clear_watch_later(
@@ -271,7 +301,9 @@ impl Library for Api {
             WatchLaterCleanup::Completed => Some(("clean_type", "2".into())),
             WatchLaterCleanup::All => None,
         };
-        self.web_post("/x/v2/history/toview/clear", cookie, csrf, field, [])
+        let result = self.web_post("/x/v2/history/toview/clear", cookie, csrf, field, []);
+        self.watch_later_aids.invalidate_cookie(Some(cookie));
+        result
     }
 
     fn transfer_watch_later(
@@ -295,7 +327,11 @@ impl Library for Api {
             }
             WatchLaterTransfer::Move => "/x/v2/history/toview/move",
         };
-        self.web_post(endpoint, cookie, csrf, fields, [])
+        let result = self.web_post(endpoint, cookie, csrf, fields, []);
+        if matches!(transfer, WatchLaterTransfer::Move) {
+            self.watch_later_aids.invalidate_cookie(Some(cookie));
+        }
+        result
     }
 }
 

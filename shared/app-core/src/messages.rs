@@ -5,13 +5,7 @@ use crate::{
     links::LinkTarget,
     dynamics::{AlbumId, Person},
 };
-use std::{
-    collections::BTreeMap,
-    num::NonZeroU64,
-    path::PathBuf,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{collections::BTreeMap, num::NonZeroU64, path::PathBuf, sync::Arc, time::UNIX_EPOCH};
 mod notice;
 mod settings;
 pub use notice::*;
@@ -194,7 +188,7 @@ pub struct ReadReceipt {
 #[derive(Debug)]
 pub struct History {
     pub messages: Vec<Message>,
-    pub emotes: BTreeMap<String, String>,
+    pub emotes: BTreeMap<String, Emote>,
     pub next: Option<HistoryCursor>,
     pub receipt: Option<ReadReceipt>,
 }
@@ -303,6 +297,7 @@ impl MessageBody {
 pub enum Outgoing {
     Text(String),
     Image(PathBuf),
+    ImageBytes(Vec<u8>),
     Share(ShareCard),
 }
 
@@ -358,7 +353,7 @@ pub struct InboxOffset {
 }
 
 fn timestamp() -> u64 {
-    SystemTime::now()
+    media_core::time::system_now()
         .duration_since(UNIX_EPOCH)
         .map(|time| time.as_secs())
         .unwrap_or_default()
@@ -398,8 +393,14 @@ impl crate::Application {
 
 pub type MessagesClient = Arc<dyn MessagesSession>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EmoteSource {
+    Panel,
+    Comment(crate::comments::Subject, NonZeroU64),
+}
+
 pub trait MessagesSession: Send + Sync {
-    fn emotes(&self) -> Result<Vec<Emote>, RequestError>;
+    fn emotes(&self, source: EmoteSource) -> Result<Vec<Emote>, RequestError>;
     fn owner(&self) -> NonZeroU64;
     fn account(&self) -> &Account;
     fn history(

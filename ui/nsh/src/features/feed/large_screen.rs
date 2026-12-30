@@ -3,7 +3,7 @@ use crate::kit::navigation as chrome;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LargeContentKind {
-    SpaceAccount(std::num::NonZeroU64, mobile_client::creator::Section),
+    SpaceAccount(std::num::NonZeroU64, nsh_client::creator::Section),
     Grid {
         directory: bool,
         posts: bool,
@@ -25,10 +25,7 @@ impl Browser {
             if route.get() == Browse::Home(Home::Film) {
                 return GridHeader::Film;
             }
-            if matches!(
-                route.get(),
-                Browse::Live(mobile_client::live::Browse::Hot, _)
-            ) {
+            if matches!(route.get(), Browse::Live(nsh_client::live::Browse::Hot, _)) {
                 return GridHeader::Live;
             }
             self.revision.get();
@@ -57,14 +54,20 @@ impl Browser {
                 .map(crate::kit::transition::changes_when(
                     ctx,
                     move || route.get(),
-                    |old, new| match (old, new) {
-                        (Browse::Search(a), Browse::Search(b)) => {
-                            let delta = filters::slide(a, b);
-                            (delta != 0.).then_some(delta)
+                    |old, new| {
+                        if let Some(delta) = subpage_slide(old, new) {
+                            return Some(delta);
                         }
-                        (_, Browse::Creator(_)) => Some(12.),
-                        (Browse::Creator(_), _) => Some(-10.),
-                        _ => None,
+                        match (old, new) {
+                            (Browse::Creator(a), Browse::Creator(b))
+                                if a.mine == b.mine && a.at.uid == b.at.uid =>
+                            {
+                                None
+                            }
+                            (_, Browse::Creator(_)) => Some(12.),
+                            (Browse::Creator(_), _) => Some(-10.),
+                            _ => None,
+                        }
                     },
                 ))
                 .flex_1()
@@ -82,13 +85,11 @@ impl Browser {
                 .child(when(
                     move || matches!(route.get(), Browse::Creator(_)),
                     move || {
-                        dynamic(move || {
-                            if self.route.with(mine::space::own) {
-                                self.space.header(self)
-                            } else {
-                                self.creator.view(self)
-                            }
-                        })
+                        when(
+                            move || self.route.with(mine::space::own),
+                            move || self.space.header(self),
+                        )
+                        .otherwise(move || self.creator.view(self))
                     },
                 ))
                 .child(when(
@@ -182,7 +183,7 @@ impl Browser {
             let page = route.get();
             let library = self.mine_primary(&page).is_some() && !self.history.editing.get();
             untracked(|| match page {
-                Browse::Live(mobile_client::live::Browse::Following, _)
+                Browse::Live(nsh_client::live::Browse::Following, _)
                 | Browse::Channel(Channel::Following(_)) => self.page_title().into_element(),
                 Browse::Live(..) => channels::large_toolbar(self).into_element(),
                 _ if page.tab().and_then(Primary::channel).is_some() => {
@@ -223,8 +224,8 @@ impl Browser {
                         Browse::Social(ref query) if !self.shell.tv => {
                             let is_feed = matches!(
                                 query.stream,
-                                mobile_client::social::Stream::Timeline(_)
-                                    | mobile_client::social::Stream::Following(_)
+                                nsh_client::social::Stream::Timeline(_)
+                                    | nsh_client::social::Stream::Following(_)
                             );
                             chrome::actions()
                                 .child(self.tool_icon(
@@ -233,20 +234,22 @@ impl Browser {
                                     "话题广场",
                                     "social-topics",
                                 ))
-                                .child((is_feed && self.shell.secure_storage).then(move || {
-                                    chrome::toolbar_button(
-                                        ctx,
-                                        COMPOSE,
-                                        "发布动态",
-                                        || false,
-                                        || false,
-                                        move || {
-                                            self.shell.note_touch_input();
-                                            self.social.open_compose(self, None);
-                                        },
-                                    )
-                                    .test_id("social-compose")
-                                }))
+                                .child((is_feed && self.shell.caps.secure_storage).then(
+                                    move || {
+                                        chrome::toolbar_button(
+                                            ctx,
+                                            COMPOSE,
+                                            "发布动态",
+                                            || false,
+                                            || false,
+                                            move || {
+                                                self.shell.note_touch_input();
+                                                self.social.open_compose(self, None);
+                                            },
+                                        )
+                                        .test_id("social-compose")
+                                    },
+                                ))
                         }
                         Browse::Social(_) => view(),
                         Browse::Live(..) if ctx.get().is_tablet() => {
@@ -289,7 +292,7 @@ impl Browser {
                             self.shell.note_touch_input();
                             self.select_tool(RECORD_TOOL);
                         };
-                        if mode == mobile_client::preferences::HistoryMode::Remember {
+                        if mode == nsh_client::preferences::HistoryMode::Remember {
                             chrome::toolbar_button(
                                 ctx,
                                 EYE,

@@ -85,3 +85,79 @@ pub(crate) async fn serve<F, B>(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 128,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn parse_range_enforces_strict_bounds_on_arbitrary_headers(
+            raw in prop_oneof![
+                "[ -~]{0,48}",
+                (any::<u64>(), any::<u64>(), any::<u64>())
+                    .prop_map(|(a, b, c)| format!("bytes {a}-{b}/{c}")),
+                (0u64..=100_000, 0u64..=100_000, 0u64..=100_000)
+                    .prop_map(|(a, b, c)| format!("bytes {a}-{b}/{c}")),
+            ],
+        ) {
+            if let Ok(value) = HeaderValue::from_str(&raw)
+                && let Some(MediaContent::Partial { start, end, total }) = parse_range(&value)
+            {
+                prop_assert!(start <= end && end < total);
+            }
+        }
+
+        #[test]
+        fn parse_range_round_trips_valid_ranges_and_rejects_invalid_ones(
+            start in 0u64..=1_000_000u64,
+            span in 0u64..=1_000_000u64,
+            extra in 1u64..=1_000_000u64,
+        ) {
+            let end = start + span;
+            let total = end + extra;
+            let valid = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")).unwrap();
+            let matched = matches!(
+                parse_range(&valid),
+                Some(MediaContent::Partial { start: s, end: e, total: t })
+                    if s == start && e == end && t == total
+            );
+            prop_assert!(matched);
+            let bad_total = HeaderValue::from_str(&format!("bytes {start}-{end}/{end}")).unwrap();
+            prop_assert!(parse_range(&bad_total).is_none());
+            if span > 0 {
+                let reversed = HeaderValue::from_str(&format!("bytes {end}-{start}/{total}")).unwrap();
+                prop_assert!(parse_range(&reversed).is_none());
+            }
+        }
+
+        #[test]
+        fn media_url_strips_userinfo_without_panicking(
+            scheme in prop_oneof![Just("http"), Just("https")],
+            user in "[a-z0-9]{0,8}",
+            pass in "[a-z0-9]{0,8}",
+            host in prop_oneof![Just("example.com"), Just("cdn.bilivideo.com"), Just("127.0.0.1")],
+            path in "[a-z0-9/_-]{0,20}",
+        ) {
+            let auth = if user.is_empty() && pass.is_empty() {
+                String::new()
+            } else if pass.is_empty() {
+                format!("{user}@")
+            } else {
+                format!("{user}:{pass}@")
+            };
+            let url = Url::parse(&format!("{scheme}://{auth}{host}/{path}")).unwrap();
+            if let Some(clean) = media_url(url) {
+                prop_assert!(clean.username().is_empty());
+                prop_assert!(clean.password().is_none());
+            }
+        }
+    }
+}

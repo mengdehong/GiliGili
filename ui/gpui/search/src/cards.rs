@@ -500,7 +500,7 @@ impl SearchView {
                     .child(profile.flex_1())
                     .pr(ui::rem(24.))
                     .children(focus.as_ref().and(item.uid).map(|uid| {
-                        card_action("search-user-follow-action", self.follow_control(uid, "关注", cx))
+                        card_action("search-user-follow-action", self.follow_control(uid, cx))
                             .flex_none()
                     }))
             }

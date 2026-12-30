@@ -127,6 +127,7 @@ impl MainView {
                     )
                     .map_err(|error| eprintln!("无法启动直播间 {room} 的悬停预览：{error}"))
                     .ok()?;
+                    SuspendedPlayback::release_for_window(window.window_handle().window_id(), cx);
                     view.live_preview.as_mut()?.player = Some(player);
                     Some(updates)
                 });
@@ -186,7 +187,6 @@ impl MainView {
             && window.is_window_hovered()
             && !self.browse_resize.pressed()
             && self.background_playback().is_none()
-            && !SuspendedPlayback::has_entry(cx)
     }
 
     pub(super) fn live_preview_is(&self, id: EntityId) -> bool {

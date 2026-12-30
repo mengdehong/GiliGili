@@ -206,6 +206,7 @@ impl<T: PipSource> PlayerWindow<T> {
             .is_some_and(|window| AnyWindowHandle::from(window) == target)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn is_handoff_in(&self, target: AnyWindowHandle) -> bool {
         match &self.state {
             PipState::Handoff { window, .. } => AnyWindowHandle::from(*window) == target,
@@ -213,6 +214,7 @@ impl<T: PipSource> PlayerWindow<T> {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn promote_to_detached(&mut self, target: AnyWindowHandle) -> bool {
         if !self.is_handoff_in(target) {
             return false;
@@ -578,6 +580,9 @@ impl<T: PipSource> MiniPlayer<T> {
         opening: PipOpen,
         cx: &mut App,
     ) -> Result<Task<Result<OpenedPip<T>, String>>, String> {
+        if !platform::capabilities().multi_window {
+            return Err("当前环境不支持独立画中画窗口。".into());
+        }
         let state = cx.default_global::<PipWindowState>();
         let saved = state.placement;
         let zoom = state.zoom;
@@ -803,6 +808,8 @@ impl<T: PipSource> MiniPlayer<T> {
     }
 
     fn hide_parent(window: &mut Window, _cx: &App) {
+        #[cfg(target_arch = "wasm32")]
+        let _ = window;
         #[cfg(target_os = "macos")]
         hide_after_transition(window, _cx);
         #[cfg(target_os = "linux")]
@@ -813,6 +820,7 @@ impl<T: PipSource> MiniPlayer<T> {
         platform::desktop::minimize_without_activation(window);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn detach(parent: AnyWindowHandle, handle: AnyWindowHandle, source: &WeakEntity<T>, cx: &mut App) {
         let _ = parent.update(cx, |_, window, cx| {
             let _ = source.update(cx, |view, cx| {

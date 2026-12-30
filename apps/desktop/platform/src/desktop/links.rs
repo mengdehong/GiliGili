@@ -1,17 +1,23 @@
-use app_core::links::LinkTarget;
+#[cfg(target_os = "macos")]
+use app_core::cli::LaunchTarget;
+use app_core::{
+    cli::{OPEN_FILE_FLAG, ROOT_URI, parse_bilibili_link, parse_file_url},
+    links::LinkTarget,
+};
 use gpui_kit::Window;
-use std::{ffi::OsString, io, path::PathBuf};
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use std::{ffi::OsString, io};
+use std::path::PathBuf;
 
 #[cfg(any(target_os = "linux", windows))]
 mod ipc;
 #[cfg(target_os = "linux")]
 pub(super) use ipc::remove_appimage_entry;
 #[cfg(any(target_os = "linux", windows))]
-pub use ipc::{Startup, start};
+pub use ipc::{Startup, start, start_with_target};
 
-const MAX_URI_BYTES: usize = 32 * 1024;
-const ROOT_URI: &str = "bilibili://root";
-pub(super) const OPEN_FILE: &str = "--open-file";
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(super) const OPEN_FILE: &str = OPEN_FILE_FLAG;
 
 pub enum Target {
     Link(LinkTarget),
@@ -24,11 +30,13 @@ pub struct Activation {
     token: Option<String>,
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn invalid_link() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "无法识别哔哩哔哩深度链接")
 }
 
-fn open_file_argument(mut args: impl Iterator<Item = OsString>) -> io::Result<PathBuf> {
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(super) fn open_file_argument(mut args: impl Iterator<Item = OsString>) -> io::Result<PathBuf> {
     let path = args
         .next()
         .filter(|path| !path.is_empty() && args.next().is_none())
@@ -38,14 +46,29 @@ fn open_file_argument(mut args: impl Iterator<Item = OsString>) -> io::Result<Pa
     Ok(path)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn link_target(uri: &str) -> Option<Target> {
-    if uri.len() > MAX_URI_BYTES {
-        return None;
+    parse_bilibili_link(uri).map(Target::Link)
+}
+
+#[cfg(target_os = "macos")]
+fn target_from_launch(target: Option<LaunchTarget>) -> io::Result<Option<Target>> {
+    match target {
+        None => Ok(None),
+        Some(LaunchTarget::LocalVideo(path)) => {
+            super::video::validate_path_syntax(&path)?;
+            Ok(Some(Target::LocalVideo(path)))
+        }
+        Some(target) => Ok(target.to_link_target().map(Target::Link)),
     }
-    LinkTarget::parse_app_url(uri).map(Target::Link)
 }
 
 impl Activation {
+    #[cfg(target_os = "macos")]
+    pub fn from_launch_target(target: Option<LaunchTarget>) -> io::Result<Option<Self>> {
+        Ok(target_from_launch(target)?.map(|target| Self { target: Some(target) }))
+    }
+
     #[cfg(target_os = "macos")]
     pub fn from_args(mut args: impl Iterator<Item = OsString>) -> io::Result<Option<Self>> {
         let Some(first) = args.next() else {
@@ -90,31 +113,8 @@ impl Activation {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn file_url_path(uri: &str) -> io::Result<PathBuf> {
-    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "无法识别本地文件 URL");
-    let authority = uri
-        .split_once("://")
-        .and_then(|(_, rest)| rest.split_once('/'))
-        .map(|(authority, _)| authority)
-        .ok_or_else(invalid)?;
-    if (!authority.is_empty() && !authority.eq_ignore_ascii_case("localhost"))
-        || uri.len() > MAX_URI_BYTES
-        || uri
-            .bytes()
-            .any(|byte| byte.is_ascii_control() || matches!(byte, b' ' | b'\\'))
-        || uri.as_bytes().iter().enumerate().any(|(i, byte)| {
-            *byte == b'%'
-                && !uri.as_bytes().get(i + 1..i + 3).is_some_and(|escape| {
-                    escape.iter().all(u8::is_ascii_hexdigit) && !escape.eq_ignore_ascii_case(b"2f")
-                })
-        })
-    {
-        return Err(invalid());
-    }
-    let url = url::Url::parse(uri).map_err(|_| invalid())?;
-    if url.scheme() != "file" || url.query().is_some() || url.fragment().is_some() {
-        return Err(invalid());
-    }
-    let path = url.to_file_path().map_err(|()| invalid())?;
+    let path = parse_file_url(uri)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
     super::video::validate_path_syntax(&path)?;
     Ok(path)
 }
@@ -171,5 +171,11 @@ mod tests {
         assert!(parse(&["--open-file", "x", "y"]).is_err());
         assert!(parse(&["file:///tmp/a.mp4"]).unwrap().is_some());
         assert!(parse(&["bilibili://root"]).unwrap().unwrap().target.is_none());
+        assert!(matches!(
+            Activation::from_url("https://search.bilibili.com/all?keyword=Rust")
+                .unwrap()
+                .target,
+            Some(Target::Link(LinkTarget::Page(_)))
+        ));
     }
 }

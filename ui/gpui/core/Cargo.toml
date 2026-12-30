@@ -1,6 +1,6 @@
 [package]
 name = "ui-core"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
@@ -25,8 +25,8 @@ media-core.workspace = true
 media-output.workspace = true
 platform.workspace = true
 serde.workspace = true
-tokio.workspace = true
 url.workspace = true
+web-time.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

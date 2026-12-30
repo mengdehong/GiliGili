@@ -2,7 +2,7 @@ mod fonts;
 mod palette;
 
 pub use fonts::{InterfaceFonts, PreparedInterfaceFonts};
-pub use palette::{MaterialPreview, Palette, StatusColor};
+pub use palette::{Palette, StatusColor};
 
 use std::{cell::RefCell, time::Duration};
 
@@ -42,7 +42,6 @@ pub fn apply(theme: &ThemeSettings, window: &Window, family: &str, cx: &mut App)
         motion::configure(&mut theme.motion);
 
         apply_colors(theme, palette);
-        theme.tokens = theme.colors.into();
     });
     let player_palette = palette.player();
     cx.set_global(PlayerTheme {
@@ -88,28 +87,6 @@ pub fn apply(theme: &ThemeSettings, window: &Window, family: &str, cx: &mut App)
         .with_motion(motion.with_idle(Duration::ZERO));
     cx.set_global(EdgeScrollbarTheme(RenderScope::default().with_global(edge)));
     cx.set_global(WallpaperTheme::default());
-}
-
-thread_local! {
-    static ROOT_BACKDROPS: std::cell::RefCell<std::collections::HashMap<gpui_kit::AnyWindowHandle, gpui_kit::Rgba>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
-}
-
-pub fn sync_window_backdrop(fill: gpui_kit::Rgba, window: &mut Window, cx: &mut App) {
-    let handle = window.window_handle();
-    let unchanged = ROOT_BACKDROPS.with(|cache| cache.borrow().get(&handle).copied() == Some(fill));
-    if unchanged {
-        return;
-    }
-    if let Some(Some(root)) = window.root::<gpui_kit::component::Root>() {
-        root.update(cx, |root, _| {
-            gpui_kit::Styled::style(root).background = Some(fill.into());
-        });
-        ROOT_BACKDROPS.with(|cache| {
-            cache.borrow_mut().insert(handle, fill);
-        });
-        window.refresh();
-    }
 }
 
 pub struct EdgeScrollbarTheme(RenderScope);
@@ -240,7 +217,7 @@ fn apply_colors(theme: &mut Theme, palette: Palette) {
     let accent = rgb(palette.accent).into();
 
     colors.background = background;
-    colors.list = palette.background_fill().into();
+    colors.list = rgb(palette.background).opacity(palette.interface_alpha()).into();
     colors.list_even = colors.list;
     colors.tab_bar = colors.list;
     colors.tab = colors.list;
@@ -248,7 +225,9 @@ fn apply_colors(theme: &mut Theme, palette: Palette) {
     colors.tab_bar_segmented = palette.segmented_background();
     colors.title_bar = chrome;
     colors.sidebar = chrome;
-    colors.popover = palette.popover_fill().into();
+    colors.popover = rgb(palette.popover)
+        .opacity(if palette.has_wallpaper() { 0.96 } else { 1. })
+        .into();
     colors.muted = palette.surface_fill().into();
     colors.button = palette.control_fill().into();
     colors.border = border;
@@ -299,8 +278,12 @@ fn apply_colors(theme: &mut Theme, palette: Palette) {
     colors.ring = rgb(palette.focus_ring()).into();
     colors.caret = accent;
     colors.primary = rgb(palette.primary_fill()).into();
-    colors.switch = colors.background.blend(colors.foreground.alpha(0.24));
-    colors.switch_thumb = if palette.follows_wallpaper() {
+    colors.switch = if palette.has_generated_colors() {
+        rgb(palette.input).into()
+    } else {
+        colors.background.blend(colors.foreground.alpha(0.24))
+    };
+    colors.switch_thumb = if palette.has_generated_colors() {
         rgb(palette.on_accent()).into()
     } else if palette.is_dark() {
         ink
@@ -361,6 +344,38 @@ mod tests {
     use ui_core::preferences::WallpaperAdjustments;
 
     #[test]
+    fn notification_timeout_resumes_when_pointer_leaves_the_window() {
+        use gpui_kit::{
+            AppContext, Empty, MouseExitEvent, TestAppContext, TestDispatcher,
+            component::{Root, WindowExt},
+            point,
+        };
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|window, cx| {
+            apply(&Default::default(), window, "System", cx);
+            Root::new(cx.new(|_| Empty), window, cx)
+        });
+        cx.update(|window, cx| window.push_notification("已保存", cx));
+        cx.dispatcher.advance_clock(Duration::from_millis(500));
+        let inside = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let settings = &Theme::global(cx).notification;
+            point(
+                window.viewport_size().width - settings.margins.right - settings.width / 2.,
+                settings.margins.top + px(20.),
+            )
+        });
+        cx.simulate_mouse_move(inside, None, Default::default());
+        cx.dispatcher.advance_clock(Duration::from_secs(3));
+        cx.update(|window, cx| assert_eq!(window.notifications(cx).len(), 1));
+        cx.simulate_event(MouseExitEvent::default());
+        cx.dispatcher.advance_clock(Duration::from_secs(3));
+        cx.update(|window, cx| assert!(window.notifications(cx).is_empty()));
+    }
+
+    #[test]
     fn component_surfaces_follow_the_window_and_reset_without_wallpaper() {
         for base in [Palette::LIGHT, Palette::DARK] {
             let mut theme = Theme::default();
@@ -388,7 +403,7 @@ mod tests {
                 assert_eq!(theme.input.a, palette.panel_border().a);
                 assert_eq!(theme.border.a, palette.panel_border().a);
                 assert_eq!(theme.colors.list.a, palette.interface_alpha());
-                assert_eq!(theme.popover.a, palette.popover_fill().a);
+                assert_eq!(theme.popover.a, 0.96);
                 assert_eq!(theme.foreground.a, 1.);
                 assert_eq!(theme.ring.a, 1.);
             }

@@ -1,16 +1,38 @@
 #[cfg(unix)]
 use std::env;
-use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::path::PathBuf;
 
 use app_core::updates::PackageKind;
+#[cfg(not(target_arch = "wasm32"))]
 use tempfile::{Builder, NamedTempFile};
 
 pub struct UpdateTarget(PathBuf);
 
+#[cfg(not(target_arch = "wasm32"))]
+pub struct StagedUpdate(NamedTempFile);
+
+#[cfg(target_arch = "wasm32")]
+pub struct StagedUpdate(std::fs::File);
+
+impl StagedUpdate {
+    pub fn as_file_mut(&mut self) -> &mut std::fs::File {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.0.as_file_mut()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            &mut self.0
+        }
+    }
+}
+
 pub enum Handoff {
     #[cfg(target_os = "macos")]
     Restart(PathBuf),
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", windows, target_arch = "wasm32"))]
     Quit,
 }
 
@@ -36,33 +58,58 @@ impl UpdateTarget {
         } else {
             PackageKind::WindowsX64
         };
+        #[cfg(target_arch = "wasm32")]
+        return PackageKind::AppImageX64;
     }
 
-    pub fn stage(&self) -> Result<NamedTempFile, String> {
-        let mut builder = Builder::new();
-        builder.prefix(".giligili-update-");
-        #[cfg(target_os = "macos")]
-        builder.suffix(".dmg");
-        #[cfg(windows)]
-        builder.suffix(".exe");
+    pub fn stage(&self) -> Result<StagedUpdate, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = &self.0;
+            Err("Web 端不支持应用内安装包更新。".into())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut builder = Builder::new();
+            builder.prefix(".giligili-update-");
+            #[cfg(target_os = "macos")]
+            builder.suffix(".dmg");
+            #[cfg(windows)]
+            builder.suffix(".exe");
 
-        #[cfg(windows)]
-        let dir = update_dir()?;
-        #[cfg(unix)]
-        let dir = self.0.parent().ok_or("找不到应用安装目录。")?;
+            #[cfg(windows)]
+            let dir = update_dir()?;
+            #[cfg(unix)]
+            let dir = self.0.parent().ok_or("找不到应用安装目录。")?;
 
-        builder
-            .tempfile_in(dir)
-            .map_err(|error| format!("无法准备更新目录。{error}"))
+            builder
+                .tempfile_in(dir)
+                .map(StagedUpdate)
+                .map_err(|error| format!("无法准备更新目录。{error}"))
+        }
     }
 
-    pub fn install(self, package: NamedTempFile) -> Result<Handoff, String> {
-        package
-            .as_file()
-            .sync_all()
-            .map_err(|error| format!("无法保存安装包。{error}"))?;
-        install(&self.0, package)
+    pub fn install(self, package: StagedUpdate) -> Result<Handoff, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (self.0, package);
+            Err("Web 端不支持应用内安装包更新。".into())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            package
+                .0
+                .as_file()
+                .sync_all()
+                .map_err(|error| format!("无法保存安装包。{error}"))?;
+            install(&self.0, package.0)
+        }
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn installed_path() -> Option<PathBuf> {
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -121,7 +168,7 @@ fn install(target: &Path, package: NamedTempFile) -> Result<Handoff, String> {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn installed_path() -> Option<PathBuf> {
-    let exe = env::current_exe().ok()?;
+    let exe = env::current_exe().ok()?.canonicalize().ok()?;
     let bundle = exe.parent()?.parent()?.parent()?;
     (bundle.extension().is_some_and(|extension| extension == "app")
         && bundle.join("Contents/MacOS/giligili") == exe)
@@ -178,12 +225,19 @@ fn installed_path() -> Option<PathBuf> {
 }
 
 pub fn update_dir() -> Result<PathBuf, String> {
-    let dir = dirs::cache_dir()
-        .ok_or("找不到更新目录。")?
-        .join(crate::APP_ID)
-        .join("updates");
-    std::fs::create_dir_all(&dir).map_err(|error| format!("无法创建更新目录。{error}"))?;
-    Ok(dir)
+    #[cfg(target_arch = "wasm32")]
+    {
+        Err("Web 端不支持更新目录。".into())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let dir = dirs::cache_dir()
+            .ok_or("找不到更新目录。")?
+            .join(crate::APP_ID)
+            .join("updates");
+        std::fs::create_dir_all(&dir).map_err(|error| format!("无法创建更新目录。{error}"))?;
+        Ok(dir)
+    }
 }
 
 #[cfg(windows)]

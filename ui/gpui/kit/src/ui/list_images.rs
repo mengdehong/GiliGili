@@ -1,4 +1,6 @@
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Instant};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+use ui_core::time::FrameInstant as Instant;
 
 use gpui_kit::{
     AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,

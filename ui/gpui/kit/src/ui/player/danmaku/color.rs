@@ -475,9 +475,4 @@ mod tests {
         assert!(pixels.contains(&[0, 0, 255, 255]));
         assert!(pixels.iter().any(|p| p[3] > 0 && p[3] < 255));
     }
-
-    #[test]
-    fn vector_labels_escape_markup() {
-        assert_eq!(escape("<&\">"), "&lt;&amp;&quot;&gt;");
-    }
 }

@@ -1,23 +1,26 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use ui_core::time::Instant;
 
 use gpui_kit::{
     Context, Div, FontWeight, MouseButton, MouseUpEvent, ScrollDelta, ScrollEvent, ScrollSource,
     Stateful, TouchPhase, Window,
     assets::IconName,
     component::{
-        Icon, Sizable,
+        Sizable,
         button::{Button, ButtonVariants},
     },
     div,
     prelude::*,
-    px, rgb,
+    rgb,
 };
 use media_core::playback::NORMAL_RATE;
 
-use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section, settings::nearest_numeric};
 
 use ui_core::services::CurrentSettings;
 use ui_kit::ui::{
+    numeric, rem,
     page::icon_button,
     player::{vod, current_rate_label},
     tabular_numbers,
@@ -29,7 +32,11 @@ use super::{
     ControlPanel, DetailView,
 };
 
-pub(super) const WIDTH: f32 = 200.;
+pub(super) const WIDTH: f32 = 218.;
+
+fn nearest_rate(value: f64, rates: &[u16]) -> Option<u16> {
+    nearest_numeric(value, rates.iter().map(|&rate| (rate, f64::from(rate) / 100.)))
+}
 
 #[derive(Default)]
 pub(crate) struct SpeedWheel {
@@ -87,23 +94,20 @@ impl DetailView {
         let selected = self.video_options().rate;
         let label = current_rate_label(selected);
         let scale = cx.global::<CurrentSettings>().0.scale().max(1.);
-        div()
-            .id("speed-control")
-            .flex_none()
-            .capture_any_mouse_up(cx.listener(Self::reset_speed))
-            .child(
-                self.control_popover(
-                    "player-speed-popover",
-                    ControlPanel::Speed,
-                    vod::speed_button("speed-menu", label.clone(), cx)
-                        .accessibility_label(format!("倍速 · {label}"))
-                        .when(self.control_menu.active().is_none(), |button| button.tooltip("播放倍速")),
-                    width.min(WIDTH * scale),
-                    (self.control_menu.active() == Some(ControlPanel::Speed))
-                        .then(|| self.speed_options(cx)),
-                    cx,
-                ),
-            )
+        div().id("speed-control").flex_none().child(
+            self.control_popover(
+                "player-speed-popover",
+                ControlPanel::Speed,
+                vod::speed_button("speed-menu", label.clone(), cx)
+                    .capture_any_mouse_up(cx.listener(Self::reset_speed))
+                    .accessibility_label(format!("倍速 · {label}"))
+                    .when(self.control_menu.active().is_none(), |button| button.tooltip("播放倍速")),
+                width.min(WIDTH * scale),
+                (self.control_menu.active() == Some(ControlPanel::Speed))
+                    .then(|| self.speed_options(cx)),
+                cx,
+            ),
+        )
     }
 
     pub fn speed_options(&self, cx: &Context<Self>) -> Div {
@@ -117,6 +121,7 @@ impl DetailView {
             );
         }
         let label = rate_label(selected);
+        let palette = self.palette.player();
         let owner = cx.weak_entity();
         let panel = div()
             .id("speed-panel")
@@ -129,13 +134,26 @@ impl DetailView {
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .pl_2()
-                    .pr_1()
-                    .gap_2()
+                    .gap_1()
+                    .px_1()
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(format!("倍速 {label}"))
+                    .child("倍速")
+                    .child(
+                        numeric::centered_readout(
+                            "speed-value",
+                            "播放倍速",
+                            label.clone(),
+                            palette,
+                            cx.processor(|view, value, _, cx| {
+                                if let Some(rate) = nearest_rate(value, &view.options.rates) {
+                                    view.set_shortcut_rate(rate, cx);
+                                }
+                            }),
+                        )
+                        .w(rem(48.)),
+                    )
+                    .child(div().flex_1())
                     .child(self.speed_actions(selected, cx)),
             )
             .child(
@@ -147,12 +165,12 @@ impl DetailView {
                         id: "speed-scale".into(),
                         stops: self.options.rates.clone(),
                         selected,
-                        normal: NORMAL_RATE,
-                        palette: self.palette.player(),
+                        palette,
                         accessibility_label: format!("播放倍速 · {label}").into(),
-                        tick_caption: Some(|rate, endpoint| {
+                        stop_label: rate_label,
+                        tick_caption: |rate, endpoint| {
                             (endpoint || rate == NORMAL_RATE || rate == 200).then(|| rate_label(rate))
-                        }),
+                        },
                         on_event: Box::new(move |event, _, cx| {
                             let TickSliderEvent::Change(rate) = event;
                             let _ = owner.update(cx, |view, cx| view.set_shortcut_rate(rate, cx));
@@ -170,26 +188,15 @@ impl DetailView {
 
     fn speed_actions(&self, selected: u16, cx: &Context<Self>) -> Div {
         let muted = rgb(self.palette.player().muted);
+        let default = self.options.video.rate;
         div()
             .flex()
             .items_center()
             .gap_1()
             .font_weight(FontWeight::NORMAL)
             .when_else(
-                self.options.video.rate == selected,
-                |row| {
-                    row.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .px_1()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(Icon::new(IconName::Check).size(px(12.)))
-                            .child("默认"),
-                    )
-                },
+                default == selected,
+                |row| row.child(div().px_1().text_xs().text_color(muted).child("默认")),
                 |row| {
                     row.child(
                         Button::new("make-default-rate")
@@ -238,4 +245,14 @@ impl DetailView {
             self.show_controls(window, cx);
         }
     }
+}
+
+#[test]
+fn typed_rates_snap_to_the_users_configured_stops() {
+    let custom = [60, 100, 135, 250];
+    assert_eq!(nearest_rate(1.31, &custom), Some(135));
+    assert_eq!(nearest_rate(1.8, &custom), Some(135));
+    assert_eq!(nearest_rate(0.1, &custom), Some(60));
+    assert_eq!(nearest_rate(4., &custom), Some(250));
+    assert_eq!(nearest_rate(1.5, &[100, 200]), Some(100));
 }

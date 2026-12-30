@@ -11,8 +11,8 @@ use crate::{
 };
 use app_core::favorites::SubscriptionId;
 pub(super) use cloud_history::CloudHistory;
-pub(super) use large_screen::{large_bar, swipe_target};
-use mobile_client::library::{self, Collection, HistoryFilter, Query, Sort};
+pub(super) use large_screen::{history_slide, large_bar, swipe_history, swipe_target};
+use nsh_client::library::{self, HistoryFilter, Query, Sort};
 pub(super) use watch_later::{CleanupMode, WatchLaterBatch};
 
 const LABELS: [&str; 4] = ["本机历史", "稍后再看", "收藏夹", "云端历史"];
@@ -49,7 +49,7 @@ pub(super) fn selection_overlay(
 impl Browser {
     pub(super) fn observe_platform_blocks(self) {
         let shell = self.shell;
-        if !shell.secure_storage {
+        if !shell.caps.secure_storage {
             return;
         }
         effect(move || {
@@ -64,7 +64,7 @@ impl Browser {
         shell.load(
             shell.block_load,
             Priority::Background,
-            mobile_client::blocks::platform,
+            nsh_client::blocks::platform,
             move |result| {
                 if shell.identity_epoch.get_untracked() != epoch {
                     return;
@@ -102,7 +102,7 @@ impl Browser {
             route,
             Browse::Channel(Channel::Following(_))
                 | Browse::Library(
-                    mobile_client::library::Query::Category(
+                    nsh_client::library::Query::Category(
                         app_core::favorites::FavoriteCategory::Pgc(..),
                     ),
                     _,
@@ -125,7 +125,7 @@ impl Browser {
     }
 
     pub(super) fn creator_changed(self, change: crate::library::CreatorChange) {
-        use mobile_client::blocks::Scope;
+        use nsh_client::blocks::Scope;
         if matches!(change.scope, Scope::Platform(_)) {
             self.shell.platform_blocks.with(|uids| {
                 if change.hidden {
@@ -178,7 +178,7 @@ impl Browser {
             (!titles.is_empty()
                 && app_core::feed::preferences::contains_keyword(&titles, &card.title))
                 || (!categories.is_empty()
-                    && mobile_client::catalog::feed::card_feedback(card)
+                    && nsh_client::catalog::feed::card_feedback(card)
                         .categories
                         .iter()
                         .any(|name| {
@@ -244,7 +244,7 @@ impl Browser {
     }
 
     pub(super) fn toggle_watch_later_auto_remove(self) {
-        if !self.shell.tv || !self.shell.secure_storage {
+        if !self.shell.tv || !self.shell.caps.secure_storage {
             return;
         }
         let expected = self.shell.preferences.get_untracked();
@@ -276,7 +276,7 @@ impl Browser {
         bvid: app_core::links::Bvid,
         on_removed: impl FnOnce() + 'static,
     ) {
-        if !self.shell.tv || !self.shell.secure_storage {
+        if !self.shell.tv || !self.shell.caps.secure_storage {
             return;
         }
         let key = bvid.as_str().to_owned();
@@ -294,8 +294,8 @@ impl Browser {
             spawn(async move {
                 let result = client
                     .write(move |app| {
-                        let uid = mobile_client::catalog::engagement::interaction_account(app)?;
-                        mobile_client::catalog::engagement::remove_watch_later(app, &id, uid)
+                        let uid = nsh_client::catalog::engagement::interaction_account(app)?;
+                        nsh_client::catalog::engagement::remove_watch_later(app, &id, uid)
                     })
                     .await;
                 removing.update(|keys| {
@@ -319,7 +319,7 @@ impl Browser {
     }
 
     pub(super) fn remove_watch_later(self, index: usize) {
-        if !self.shell.secure_storage || !self.route.with_untracked(watch_later) {
+        if !self.shell.caps.secure_storage || !self.route.with_untracked(watch_later) {
             return;
         }
         let Some(card) = self.rows.with(|rows| rows.items.get(index).cloned()) else {
@@ -343,8 +343,8 @@ impl Browser {
             spawn(async move {
                 let result = client
                     .write(move |app| {
-                        let uid = mobile_client::catalog::engagement::interaction_account(app)?;
-                        mobile_client::catalog::engagement::remove_watch_later(app, &link.id, uid)
+                        let uid = nsh_client::catalog::engagement::interaction_account(app)?;
+                        nsh_client::catalog::engagement::remove_watch_later(app, &link.id, uid)
                     })
                     .await;
                 removing.update(|keys| {
@@ -451,10 +451,11 @@ pub(super) fn cloud_history(route: &Browse) -> bool {
 }
 
 pub(super) fn history(route: &Browse) -> bool {
-    matches!(
-        route,
-        Browse::History(_) | Browse::Library(Query::History { .. }, _)
-    )
+    discovery::is_history(route)
+        || matches!(
+            route,
+            Browse::History(_) | Browse::Library(Query::History { .. }, _)
+        )
 }
 
 pub(super) fn uses_rows(ctx: UiContext, route: &Browse) -> bool {
@@ -678,7 +679,7 @@ pub(super) fn focus_range(b: Browser, route: &Browse) -> Option<(usize, usize)> 
     if favorites::active(b.shell.policy_untracked(), route) {
         return b.favorites.range(b, route);
     }
-    let (current, _) = controls(route, b.shell.secure_storage)?;
+    let (current, _) = controls(route, b.shell.caps.secure_storage)?;
     let queue = b.count.get_untracked() > 0 && !b.history.editing.get_untracked();
     if b.shell.family == UiFamily::LargeScreen || history(route) {
         if !b.shell.tv
@@ -689,7 +690,7 @@ pub(super) fn focus_range(b: Browser, route: &Browse) -> Option<(usize, usize)> 
         }
         return large_screen::range(b, route, queue);
     }
-    let end = phone_sections(b.shell.secure_storage) + usize::from(configurable(route));
+    let end = phone_sections(b.shell.caps.secure_storage) + usize::from(configurable(route));
     Some((current, end - usize::from(!queue)))
 }
 
@@ -703,10 +704,10 @@ pub(super) fn select(b: Browser, index: usize) {
         return large_screen::activate(b, index);
     }
     let route = b.route.get_untracked();
-    let Some((current, _)) = controls(&route, b.shell.secure_storage) else {
+    let Some((current, _)) = controls(&route, b.shell.caps.secure_storage) else {
         return;
     };
-    let count = phone_sections(b.shell.secure_storage);
+    let count = phone_sections(b.shell.caps.secure_storage);
     let last = count + usize::from(configurable(&route));
     if index == 0 {
         b.history_page();
@@ -731,7 +732,7 @@ pub(super) fn bar(b: Browser) -> View {
 
 fn sections_bar(b: Browser) -> View {
     let ctx = b.shell.ui_ctx;
-    let secure = b.shell.secure_storage;
+    let secure = b.shell.caps.secure_storage;
     let count = phone_sections(secure);
     let compact = move || b.geometry.get().compact;
     let active = move || b.route.with(|r| controls(r, secure).map_or(0, |f| f.0));
@@ -797,7 +798,7 @@ enum Action {
     ChooseSubscriptions,
     NewFolder,
     FolderActions(SubscriptionId),
-    ToggleSubscribe(SubscriptionId, String),
+    Reorder(std::num::NonZeroU64),
     WatchLaterSelect,
     WatchLaterCleanup(CleanupMode),
     CloudHistoryTogglePause,
@@ -975,7 +976,7 @@ impl SheetState {
                     (Choice::new("最近添加", "", !oldest), go(unfinished, false)),
                     (Choice::new("最早添加", "", oldest), go(unfinished, true)),
                 ];
-                if self.b.shell.secure_storage {
+                if self.b.shell.caps.secure_storage {
                     if self.b.count.get_untracked() > 0 {
                         rows.push((
                             Choice::new("批量整理待看", "批量删除或复制/移动到收藏夹", false),
@@ -1022,7 +1023,7 @@ impl SheetState {
                     self.show("记录分类", rows, focus);
                     return;
                 }
-                if self.b.shell.secure_storage {
+                if self.b.shell.caps.secure_storage {
                     let paused = self.b.cloud_history.paused.get_untracked().unwrap_or(false);
                     rows.push((
                         Choice::new(
@@ -1093,61 +1094,7 @@ impl SheetState {
                 }));
                 self.show("收藏夹和排序", rows, folder.then_some(0));
             }
-            Query::Collection(c) => {
-                let mut rows = vec![
-                    (
-                        Choice::new("选择我的收藏夹", "", false),
-                        Action::ChooseFolder,
-                    ),
-                    (
-                        Choice::new("订阅合集", "", false),
-                        Action::ChooseSubscriptions,
-                    ),
-                ];
-                let subscribed = untracked(|| self.b.favorites.is_subscribed(c.id));
-                rows.push((
-                    Choice::new(if subscribed { "取消订阅" } else { "订阅" }, "", false),
-                    Action::ToggleSubscribe(c.id, name.clone()),
-                ));
-                rows.push((
-                    Choice::new("更多操作", "分享或复制链接", false),
-                    Action::FolderActions(c.id),
-                ));
-                if !c.season() || c.search_all.is_some() {
-                    for order in Sort::ALL {
-                        rows.push((
-                            Choice::new(order.label(), "", c.order == order),
-                            Action::Go(
-                                Query::Collection(Collection { order, ..c.clone() }),
-                                name.clone(),
-                            ),
-                        ));
-                    }
-                }
-                if !c.season() || c.search_all.is_none() {
-                    for (reverse, caption) in [(false, "正序"), (true, "倒序")] {
-                        rows.push((
-                            Choice::new(caption, "", reverse == c.reverse),
-                            Action::Go(
-                                Query::Collection(Collection {
-                                    reverse,
-                                    ..c.clone()
-                                }),
-                                name.clone(),
-                            ),
-                        ));
-                    }
-                }
-                self.show(
-                    if name.is_empty() {
-                        label
-                    } else {
-                        name.as_str()
-                    },
-                    rows,
-                    Some(0),
-                );
-            }
+            Query::Collection(c) => self.order(c, name),
             _ => {}
         }
     }
@@ -1255,7 +1202,7 @@ impl SheetState {
             move |app| {
                 let uid = match known_uid {
                     Some(uid) => uid,
-                    None => mobile_client::mine::main_account(app, false)?
+                    None => nsh_client::mine::main_account(app, false)?
                         .map(|acc| acc.mid)
                         .ok_or_else(|| RequestError::SignIn("请先登录主账号。".into()))?,
                 };
@@ -1452,12 +1399,11 @@ impl SheetState {
                 self.b.favorites.load(self.b, false);
                 self.b.sheet.set(Some(Sheet::FavoriteFolder(None)));
             }
+            Some(Action::Reorder(id)) => {
+                self.b.sheet.set(Some(Sheet::FavoriteResourceOrder(id)));
+            }
             Some(Action::FolderActions(id)) => {
                 self.b.sheet.set(Some(Sheet::FavoriteFolderActions(id)));
-            }
-            Some(Action::ToggleSubscribe(id, title)) => {
-                self.b.sheet.set(None);
-                self.b.favorites.toggle_subscription(self.b, id, title);
             }
             Some(Action::WatchLaterSelect) => {
                 self.b.sheet.set(None);
@@ -1484,7 +1430,7 @@ impl SheetState {
 mod tests {
     use super::*;
     use app_core::pgc_browse::BrowseKind;
-    use mobile_client::catalog::channels::FollowQuery;
+    use nsh_client::catalog::channels::FollowQuery;
     use nsh_core::platform::Os;
     use nsh_engine::EngineConfig;
     use nsh_testing::{Headless, windowed_root};
@@ -1619,7 +1565,7 @@ mod tests {
     #[test]
     fn follows_changed_purges_cached_following_tabs_and_reloads_active_route() -> Result<(), String>
     {
-        let private = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let private = crate::fixture_root();
         let root = windowed_root::<FollowsInvalidationFixture>()
             .app_id("io.github.giligili.follows")
             .capabilities_json(
@@ -1631,8 +1577,8 @@ mod tests {
             width: px(360.),
             height: px(740.),
         };
-        cfg.support_dir = Some(private.path().join("runtime"));
-        cfg.data_dir = Some(private.path().join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         cfg.host
             .send(
                 "giligili.environment",
@@ -1640,8 +1586,9 @@ mod tests {
                     "tv": false,
                     "smallest_width_dp": 360,
                     "secure_storage": true,
-                    "files": crate::fixture_storage().join("files"),
-                    "cache": crate::fixture_storage().join("cache")
+                    "offline_replay": true,
+                    "files": private.files(),
+                    "cache": private.cache()
                 }),
             )
             .map_err(|e| e.to_string())?;
@@ -1704,7 +1651,7 @@ mod tests {
                 error: signal(None),
             };
             p.render_subscriptions(None);
-            on_host_event("giligili.key", move |e| {
+            crate::host::on_event(crate::host::KEY, move |e| {
                 let key = e.as_str().unwrap();
                 match key {
                     "mode-folders-back" => {
@@ -1752,7 +1699,7 @@ mod tests {
         use nsh_testing::{Headless, windowed_root};
         use serde_json::json;
 
-        let private = tempfile::tempdir().unwrap();
+        let private = crate::fixture_root();
         let root = windowed_root::<TvSubSheetFixture>()
             .app_id("io.github.giligili.tv.subsheet")
             .capabilities_json(
@@ -1764,8 +1711,8 @@ mod tests {
             width: px(960.),
             height: px(540.),
         };
-        cfg.support_dir = Some(private.path().join("runtime"));
-        cfg.data_dir = Some(private.path().join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         cfg.host
             .send(
                 "giligili.environment",
@@ -1773,8 +1720,9 @@ mod tests {
                     "tv": true,
                     "smallest_width_dp": 540,
                     "secure_storage": true,
-                    "files": crate::fixture_storage().join("files"),
-                    "cache": crate::fixture_storage().join("cache")
+                    "offline_replay": true,
+                    "files": private.files(),
+                    "cache": private.cache()
                 }),
             )
             .unwrap();
@@ -1844,10 +1792,7 @@ mod tests {
         assert!(local == Browse::History("电影".into()));
         assert_eq!(history_heading(&local), "观看记录  ·  电影");
         assert!(HistorySource::Cloud.route(&local) == with_keyword(section(3), "电影"));
-    }
 
-    #[test]
-    fn library_heading_matches_scope_and_secure_storage() {
         assert_eq!(heading(&Browse::History(String::new()), true), "媒体库");
         assert_eq!(
             heading(&Browse::History("rust".into()), true),
@@ -1942,7 +1887,7 @@ mod tests {
                     }
                 })
                 .collect();
-            let watch_later_aids: mobile_client::library::WatchLaterIds = items
+            let watch_later_aids: nsh_client::library::WatchLaterIds = items
                 .iter()
                 .enumerate()
                 .map(|(i, card)| (card.target.key(), NonZeroU64::new(101 + i as u64).unwrap()))
@@ -2002,8 +1947,11 @@ mod tests {
         })
     }
 
-    fn library_ui(width: u16, tv: bool) -> Result<(tempfile::TempDir, Headless), String> {
-        let private = tempfile::tempdir().unwrap();
+    fn library_ui(
+        width: u16,
+        tv: bool,
+    ) -> Result<(mobile_client::IsolatedProcessGuard, Headless), String> {
+        let private = crate::fixture_root();
         let root = windowed_root::<LibraryParityPage>()
             .app_id("io.github.giligili.library.parity")
             .capabilities_json(
@@ -2015,14 +1963,14 @@ mod tests {
             width: px(f32::from(width)),
             height: px(780.),
         };
-        cfg.support_dir = Some(private.path().join("runtime"));
-        cfg.data_dir = Some(private.path().join("state"));
+        cfg.support_dir = Some(private.runtime());
+        cfg.data_dir = Some(private.state());
         cfg.host
             .send(
                 "giligili.environment",
-                json!({"tv":tv,"smallest_width_dp":width,"secure_storage":true,
-                    "files":crate::fixture_storage().join("files"),
-                    "cache":crate::fixture_storage().join("cache")}),
+                json!({"tv":tv,"smallest_width_dp":width,"secure_storage":true,"offline_replay":true,
+                    "files":private.files(),
+                    "cache":private.cache()}),
             )
             .unwrap();
         cfg.host
@@ -2035,8 +1983,6 @@ mod tests {
 
     #[test]
     fn tv_remote_toggles_and_persists_watch_later_auto_remove() -> Result<(), String> {
-        use mobile_client::preferences::Preferences;
-
         let (_private, mut ui) = library_ui(960, true)?;
         let toggle = "id:watch-later-auto-remove";
         ui.wait_for(toggle)?;
@@ -2050,7 +1996,7 @@ mod tests {
             ui.send_host_event("giligili.key", json!("ok"))?;
             ui.wait_for(&format!("text:{message}"))?;
             assert_eq!(
-                Preferences::load()
+                mobile_client::load_preferences()
                     .map_err(|_| "load preferences")?
                     .watch_later_auto_remove,
                 enabled
@@ -2146,7 +2092,7 @@ mod tests {
             assert!(ui.screen().id("id:history-select-0").is_err());
             ui.press("id:history-layout")?;
             ui.wait_for("text:更早")?;
-            ui.wait_for("text:已看 01:05")?;
+            ui.wait_for("text:继续 01:05")?;
             ui.press("id:history-edit")?;
             ui.press("id:history-select-completed")?;
             ui.wait_for("text:已选 1")?;

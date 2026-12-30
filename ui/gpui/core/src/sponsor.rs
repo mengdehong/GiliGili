@@ -1,4 +1,4 @@
-use std::time::Instant;
+use crate::time::Instant;
 
 use app_core::segments::{Attempt, Connection, ConnectionError, Preferences};
 use gpui_kit::{App, AppContext, Entity, Global};

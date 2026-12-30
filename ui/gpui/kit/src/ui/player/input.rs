@@ -1,7 +1,6 @@
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, time::Duration};
+
+use ui_core::time::FrameInstant as Instant;
 
 use gpui_kit::{
     App, ClickEvent, FocusHandle, KeyBinding, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke,

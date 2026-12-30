@@ -1,4 +1,6 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use ui_core::time::FrameInstant as Instant;
 
 use gpui_kit::{
     AnyElement, Bounds, ContentMask, Context, Div, Hsla, LineCap, LineJoin, PathBuilder, PathStyle,

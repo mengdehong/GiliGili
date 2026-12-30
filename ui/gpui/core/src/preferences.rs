@@ -18,7 +18,7 @@ use crate::{
     navigation::{Destination, FeedTab, FilmTab, HomeTab, LiveTab, MineTab, PgcMode},
     shortcuts::ShortcutBindings,
 };
-use platform::desktop::{SidebarPrefs, WindowMaterial, WindowPrefs};
+use platform::desktop::{SidebarPrefs, WindowPrefs};
 pub use ui_model::grid::{CardDensity, DynamicsGrid, GridKind};
 pub use ui_model::navigation::{NavigationLayout, Placement};
 
@@ -316,12 +316,6 @@ pub struct ThemeSettings {
     previous_light_theme: Option<LightTheme>,
     #[serde(skip_serializing_if = "Option::is_none")]
     previous_dark_theme: Option<DarkTheme>,
-    #[serde(skip_serializing_if = "WindowMaterial::is_solid")]
-    pub material: WindowMaterial,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub material_opacity: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub material_effect: Option<u8>,
 }
 
 impl ThemeSettings {
@@ -447,6 +441,7 @@ impl ThemeSettings {
 }
 
 pub use app_core::comments::{InteractionPrefs, Preferences as CommentPrefs};
+pub use ui_model::comments::FoldLimit;
 
 pub use app_core::favorites::Preferences as VideoPrefs;
 
@@ -772,13 +767,19 @@ fn legacy_watch_sync_choice() -> Option<bool> {
     Some(false)
 }
 
+static INSTALLED_CHANNEL: std::sync::OnceLock<UpdateChannel> = std::sync::OnceLock::new();
+
+pub fn init_update_channel(version: &str) {
+    INSTALLED_CHANNEL.get_or_init(|| UpdateChannel::installed(version));
+}
+
 impl Default for Settings {
     fn default() -> Self {
         let (home_card_width, list_card_width) = CardDensity::default().widths();
         Self {
             window: WindowPrefs::default(),
             auto_check_updates: true,
-            update_channel: UpdateChannel::installed(),
+            update_channel: INSTALLED_CHANNEL.get().copied().unwrap_or(UpdateChannel::Stable),
             shortcuts: ShortcutBindings::default(),
             navigation: NavigationPrefs::default(),
             theme: ThemeSettings::default(),
@@ -1356,19 +1357,6 @@ mod tests {
     }
 
     #[test]
-    fn startup_update_check_defaults_on_and_remembers_opt_out() {
-        let mut settings: Settings = serde_json::from_str("{}").unwrap();
-        assert!(settings.auto_check_updates);
-        assert_eq!(settings.update_channel, super::UpdateChannel::installed());
-        settings.update_channel = super::UpdateChannel::Preview;
-        settings.auto_check_updates = false;
-        let restored: Settings =
-            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
-        assert!(!restored.auto_check_updates);
-        assert_eq!(restored.update_channel, super::UpdateChannel::Preview);
-    }
-
-    #[test]
     fn settings_remember_the_custom_feed_width_in_auto_mode() {
         let settings = Settings {
             feed_max_width: super::GridWidth::default()
@@ -1746,37 +1734,5 @@ mod tests {
         assert_eq!(loaded.media.screenshot.format, super::media::ScreenshotFormat::Webp);
         assert_eq!(loaded.media.screenshot.quality, 60);
         assert_eq!(loaded.media.screenshot.template, "{time}_{id}");
-    }
-}
-
-#[cfg(test)]
-mod material_persistence_tests {
-    use super::*;
-
-    #[test]
-    fn switching_material_preserves_explicit_values_in_serialized_settings() {
-        let mut theme = ThemeSettings {
-            material: WindowMaterial::AcrylicThin,
-            material_opacity: Some(18),
-            material_effect: Some(100),
-            ..ThemeSettings::default()
-        };
-        theme.material = WindowMaterial::Mica;
-        let json = serde_json::to_string(&theme).unwrap();
-        let loaded: ThemeSettings = serde_json::from_str(&json).unwrap();
-        assert_eq!(loaded.material, WindowMaterial::Mica);
-        assert_eq!(loaded.material_opacity, Some(18));
-        assert_eq!(loaded.material_effect, Some(100));
-    }
-
-    #[test]
-    fn default_settings_omit_material_fields() {
-        let theme = ThemeSettings::default();
-        let json = serde_json::to_string(&theme).unwrap();
-        assert!(!json.contains("material"));
-        let loaded: ThemeSettings = serde_json::from_str(&json).unwrap();
-        assert_eq!(loaded.material, WindowMaterial::Solid);
-        assert_eq!(loaded.material_opacity, None);
-        assert_eq!(loaded.material_effect, None);
     }
 }

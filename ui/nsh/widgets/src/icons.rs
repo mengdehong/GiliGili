@@ -1,3 +1,14 @@
+#[rustfmt::skip]
+#[path = "../../../../shared/ui-model/src/motion/glyph.rs"]
+pub(crate) mod glyph;
+#[path = "icon_motion.rs"]
+mod motion;
+pub(crate) use motion::IconMotion;
+
+#[path = "brand.rs"]
+mod brand;
+pub use brand::{BRAND_MARK, Brand};
+
 use nsh_core::{element::ImageSrc, prelude::*};
 
 pub const REPOST: &str = include_str!("../../../../assets/icons/custom/repost.svg");
@@ -29,7 +40,7 @@ macro_rules! icons {
 
 icons!(
     INFO: "info-circle", THUMB: "thumbs-up", LIKED: "thumbs-up-solid", STAR: "star", STAR_SOLID: "star-solid", HEART: "heart", HEART_SOLID: "heart-solid", SHARE: "share-ios",
-    COMMENT: "chat-bubble-empty", SCAN_LINE: "scan-qr-code", MEDAL: "medal", NOTES: "notes", QR_CODE: "qr-code", CPU: "cpu", NETWORK: "network-right",
+    COMMENT: "chat-bubble-empty", REPLY: "chat-bubble", SCAN_LINE: "scan-qr-code", MEDAL: "medal", NOTES: "notes", QR_CODE: "qr-code", CPU: "cpu", NETWORK: "network-right",
     PLUS: "plus", CHEVRON_UP: "nav-arrow-up", CHEVRON_DOWN: "nav-arrow-down",
     TROPHY: "trophy", CALENDAR: "calendar", FLAME: "fire-flame",
     MEDIA_IMAGE: "media-image",
@@ -40,6 +51,7 @@ icons!(
     COPY: "copy", EDIT: "edit-pencil", COMPOSE: "page-edit", LOG_IN: "log-in", ERASE: "trash", DONE: "check",
     SAVE: "bookmark", SAVE_SOLID: "bookmark-solid", LIST: "list", SHIELD: "shield",
     SOUND: "sound-high", MUTE: "sound-off", HEADSET: "headset", AIRPLAY: "airplay", HD_DISPLAY: "hd-display", TIMER: "timer",
+    SUN: "sun-light", CHECK_CIRCLE: "check-circle", WARNING_CIRCLE: "warning-circle",
     ACTIVITY: "activity", BROADCAST: "antenna-signal", ANIME: "tv", FILM: "cinema-old",
     LIVE: "antenna-signal", FILTER: "filter-list", STATS: "stats-report", CLOCK: "clock",
     NEXT: "skip-next", PREV: "skip-prev",
@@ -61,8 +73,15 @@ pub const LOCK: &str = include_str!("../../../../assets/icons/custom/lock.svg");
 pub const UNLOCK: &str = include_str!("../../../../assets/icons/custom/unlock.svg");
 /// Speedometer playback-rate glyph (distinct from `clock.svg` sleep timer).
 pub const SPEED: &str = include_str!("../../../../assets/icons/custom/speed.svg");
-pub const BRAND_MARK: &str = include_str!("../../../../assets/brand/mark.svg");
 pub const MORE: &str = include_str!("../../../../assets/icons/custom/more.svg");
+
+pub fn triple_icon() -> &'static str {
+    glyph::TRIPLE.svg(false)
+}
+
+pub(crate) fn artwork(source: &str) -> Option<&'static glyph::Glyph> {
+    glyph::lookup(source).or_else(|| (triple_icon() == source).then_some(&glyph::TRIPLE))
+}
 
 pub fn icon(
     source: &'static str,
@@ -77,7 +96,7 @@ pub fn icon_bold(
     size: f32,
     tint: impl Fn() -> Rgba + 'static,
 ) -> impl IntoElement {
-    let bold = source.replace(r#"stroke-width="1.5""#, r#"stroke-width="2""#);
+    let bold = glyph::bold_svg(source);
     svg(ImageSrc::svg_markup(&bold))
         .size(px(size))
         .flex_none()
@@ -133,14 +152,13 @@ pub fn rotating_chevron(
         .child(icon(CHEVRON_DOWN, size, tint))
 }
 
-pub fn pop_icon(
-    glyph: impl Fn() -> &'static str + Copy + 'static,
+pub(crate) fn pop_icon<E: IntoElement>(
     active: impl Fn() -> bool + Copy + 'static,
     size: f32,
-    tint: impl Fn() -> Rgba + Copy + 'static,
+    draw: impl Fn(f32) -> E + 'static,
 ) -> impl IntoElement {
     let scale = animated_value(1.);
-    let previous = stored(active());
+    let previous = stored(untracked(active));
     let pop = Animation::sequence([
         Animation::timing(
             &scale,
@@ -159,7 +177,10 @@ pub fn pop_icon(
     effect(move || {
         let now = active();
         let was = previous.replace(now);
-        if now && !was && !reduce_motion() {
+        if reduce_motion() {
+            pop.stop();
+            scale.set(1.);
+        } else if now && !was {
             scale.set(crate::tokens::motion::CONFIRM_POP_START_SCALE);
             let _ = pop.start();
         }
@@ -170,7 +191,7 @@ pub fn pop_icon(
         .items_center()
         .justify_center()
         .bind_scale(&scale)
-        .child(dynamic(move || icon(glyph(), size, tint)))
+        .child(dynamic(move || draw(size)))
 }
 
 pub fn toggle_icon(
@@ -179,9 +200,19 @@ pub fn toggle_icon(
     size: f32,
     tint: impl Fn() -> Rgba + Copy + 'static,
 ) -> impl IntoElement {
+    toggle(IconMotion::new(), glyph, motion, size, tint)
+}
+
+pub(crate) fn toggle(
+    animation: IconMotion,
+    glyph: impl Fn() -> &'static str + Copy + 'static,
+    motion: impl Fn() -> ToggleMotion + Copy + 'static,
+    size: f32,
+    tint: impl Fn() -> Rgba + Copy + 'static,
+) -> impl IntoElement {
     let scale = animated_value(1.);
     let shift = animated_value(0.);
-    let previous = stored(glyph());
+    let previous = stored(untracked(glyph));
     let pulse = Animation::sequence([
         Animation::timing(
             &scale,
@@ -208,7 +239,18 @@ pub fn toggle_icon(
     effect(move || {
         let now = glyph();
         let was = previous.replace(now);
-        if now == was || reduce_motion() {
+        if reduce_motion() {
+            pulse.stop();
+            shake.stop();
+            scale.set(1.);
+            shift.set(0.);
+            return;
+        }
+        if now == was {
+            return;
+        }
+        if motion() != ToggleMotion::None && glyph::lookup(now).is_some() {
+            animation.activate();
             return;
         }
         match motion() {
@@ -230,5 +272,5 @@ pub fn toggle_icon(
         .justify_center()
         .bind_scale(&scale)
         .bind_translate_x(&shift)
-        .child(dynamic(move || icon(glyph(), size, tint)))
+        .child(dynamic(move || animation.icon(glyph(), size, false, tint)))
 }

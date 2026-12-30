@@ -1,4 +1,5 @@
 use ui_core::network::{Priority, ReadExecutor};
+use ui_core::time::Instant;
 use std::{
     cell::OnceCell,
     collections::BTreeMap,
@@ -9,7 +10,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use app_core::{
@@ -17,7 +18,8 @@ use app_core::{
     accounts::{Identity, Purpose},
     pgc::{FollowStatus, SeasonLink},
     pgc_browse::{
-        FollowChange, FollowFilter, FollowLibrary, FollowSort, FollowWatchHistory, FollowedSeason,
+        FollowChange, FollowFilter, FollowLibrary, FollowSort, FollowWatchHistory, FollowWatchTargets,
+        FollowedSeason,
     },
     snapshots::{self, FOLLOW_POLICY, SnapshotStore},
 };
@@ -765,6 +767,24 @@ impl MainView {
         let is_cancelled = cancel.clone();
         let persist_revision = api.snapshots().revision();
         let task = cx.spawn(async move |view, cx| {
+            let targets = Arc::new(FollowWatchTargets::default());
+            let history_targets = targets.clone();
+            let history_stop = Arc::new(AtomicBool::new(false));
+            let history_stop_flag = history_stop.clone();
+            let history_cancel = is_cancelled.clone();
+            let history_request = api.clone();
+            let history_cookie = identity.account().cookie.clone();
+            let history_task = cx.background_executor().spawn_read(Priority::Interactive, async move {
+                FollowLibrary::watch_history_for(
+                    history_request.season_directory(),
+                    &history_cookie,
+                    &history_targets,
+                    || {
+                        history_cancel.load(Ordering::Relaxed)
+                            || history_stop_flag.load(Ordering::Relaxed)
+                    },
+                )
+            });
             let request = api.clone();
             let cancel = is_cancelled.clone();
             let result = cx
@@ -777,12 +797,13 @@ impl MainView {
                         FollowFilter::All,
                         || cancel.load(Ordering::Relaxed),
                     )
-                    .map(|library| library.map(|library| (identity, library)))
                 })
                 .await;
-            let (identity, library) = match result {
+            let library = match result {
                 Ok(Some(loaded)) => loaded,
                 Ok(None) => {
+                    history_stop.store(true, Ordering::Relaxed);
+                    drop(history_task);
                     let _ = view.update(cx, |view, cx| {
                         view.pgc_library.list_mut(kind).abort_fetch(None);
                         cx.notify();
@@ -790,6 +811,8 @@ impl MainView {
                     return;
                 }
                 Err(error) => {
+                    history_stop.store(true, Ordering::Relaxed);
+                    drop(history_task);
                     let _ = view.update(cx, |view, cx| {
                         view.pgc_library.list_mut(kind).abort_fetch(Some(error));
                         cx.notify();
@@ -798,6 +821,7 @@ impl MainView {
                 }
             };
             let seasons = library.items.iter().map(|item| item.id).collect();
+            targets.set(seasons);
             let Ok(replacement) = view.update(cx, |view, cx| {
                 let list = view.pgc_library.list_mut(kind);
                 let replacement = list.stage(library);
@@ -806,20 +830,11 @@ impl MainView {
                 }
                 replacement
             }) else {
+                history_stop.store(true, Ordering::Relaxed);
+                drop(history_task);
                 return;
             };
-            let request = api.clone();
-            let history = cx
-                .background_executor()
-                .spawn_read(Priority::Background, async move {
-                    FollowLibrary::watch_history(
-                        request.season_directory(),
-                        identity.account().cookie,
-                        seasons,
-                        || is_cancelled.load(Ordering::Relaxed),
-                    )
-                })
-                .await;
+            let history = history_task.await;
             let _ = view.update(cx, |view, cx| {
                 let list = view.pgc_library.list_mut(kind);
                 let complete = history.is_complete();
@@ -1024,7 +1039,7 @@ impl MainView {
                 .shadow_md()
                 .border_1()
                 .border_color(palette.panel_border())
-                .bg(palette.popover_fill())
+                .bg(rgb(palette.popover))
                 .text_sm()
         };
         Some(
@@ -1407,7 +1422,7 @@ impl MainView {
                         .rounded_full()
                         .p_0()
                         .size(size)
-                        .bg(palette.popover_fill())
+                        .bg(rgb(palette.popover))
                         .border_color(palette.panel_border())
                         .text_color(rgb(palette.ink))
                         .tab_stop(false)
@@ -1583,7 +1598,9 @@ mod tests {
             _: Option<HistoryPosition>,
             _: &HeaderValue,
         ) -> Result<PgcWatchPage, RequestError> {
-            self.0.clone().map(|items| PgcWatchPage { items, next: None })
+            self.0
+                .clone()
+                .map(|items| PgcWatchPage { scanned: items.len(), items, next: None })
         }
 
         fn pgc_recommendations(

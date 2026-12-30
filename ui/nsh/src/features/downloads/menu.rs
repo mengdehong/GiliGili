@@ -1,14 +1,17 @@
 //! Snapshot the user's choices before displaying them. Completing another
 //! transfer while a picker is open must not displace the selected episode.
 use media_core::playlist::Order;
-use mobile_client::playlist::LocalEntries;
+use nsh_client::playlist::LocalEntries;
 
 use super::*;
 use crate::picker::Choice;
+use ui_nsh_widgets::downloads::Phase;
 
 #[derive(Clone, Copy)]
 enum Action {
     Play(Order, bool),
+    Current(Phase),
+    Remove,
     Pause,
     Resume,
     ClearPositions,
@@ -28,6 +31,8 @@ impl Action {
             Self::Play(Order::Forward, _) => PLAYLIST,
             Self::Play(Order::Reverse, _) => REVERSE,
             Self::Play(Order::Shuffle, _) => SHUFFLE,
+            Self::Current(phase) => phase.primary_icon(),
+            Self::Remove => ERASE,
             Self::Pause => PAUSE,
             Self::Resume => PLAY,
             Self::ClearPositions => HISTORY,
@@ -58,8 +63,12 @@ impl Manager {
         if self.work.get_untracked().is_busy() || !self.active.get_untracked() {
             return;
         }
+        let row_menu = selected.is_some() && !self.shell.policy().is_tv();
+        if row_menu && self.selecting.get_untracked() {
+            return;
+        }
         if let Some(key) = &selected {
-            self.focus.set(Focus::Row(key.clone(), false));
+            self.focus.set(Focus::Row(key.clone(), row_menu));
         } else {
             self.focus.set(Focus::Actions);
         }
@@ -175,6 +184,30 @@ impl Manager {
                 "更新音量均衡",
                 "仅此集 · 需要联网".into(),
             );
+        } else if row_menu {
+            let Some((name, transfer)) = self.rows.with_untracked(|rows| {
+                rows.iter()
+                    .find(|r| Some(&r.key) == selected.as_ref())
+                    .map(|r| {
+                        (
+                            r.title.clone(),
+                            rows::transfer(r, false, self.waiting_for_wifi.get_untracked()),
+                        )
+                    })
+            }) else {
+                return;
+            };
+            if transfer.phase == Phase::Removing {
+                return;
+            }
+            title = name;
+            if transfer.phase != Phase::DeleteFailed {
+                push(
+                    Action::Current(transfer.phase),
+                    transfer.phase.primary(),
+                    transfer.status(ui_model::format::format_bytes),
+                );
+            }
         } else if self.filtered() {
             push(Action::ClearFilter, "清除搜索", "返回全部离线任务".into());
         } else {
@@ -232,6 +265,10 @@ impl Manager {
                         .icon(Action::Refresh.icon()),
                 );
             }
+        }
+        if row_menu {
+            actions.push(Action::Remove);
+            choices.push(Choice::new("删除离线任务", "仅此项", false).icon(Action::Remove.icon()));
         }
         self.picker.set(title, choices, None);
         self.modal
@@ -298,6 +335,22 @@ impl Manager {
             Action::Play(order, here) => {
                 if let Some(queue) = menu.queue.and_then(|q| q.start(order, here)) {
                     self.nav.start_queue(queue);
+                }
+            }
+            Action::Current(phase) => {
+                if let Some(key) = menu.selected
+                    && self.rows.with_untracked(|items| {
+                        items
+                            .iter()
+                            .any(|r| r.key == key && rows::phase(&r.state) == phase)
+                    })
+                {
+                    self.primary(key);
+                }
+            }
+            Action::Remove => {
+                if let Some(key) = menu.selected {
+                    self.confirm(key);
                 }
             }
             Action::Pause => self.queue_action(ui_nsh_widgets::downloads::QueueAction::Pause),

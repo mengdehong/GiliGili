@@ -1,8 +1,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+use ui_core::time::Instant;
 
 use app_core::space::relations::{ConnectionEdit, FollowState, GroupId, RelationUser, RelationshipChange};
 use gpui_kit::{Context, Window};

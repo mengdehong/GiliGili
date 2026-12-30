@@ -185,6 +185,19 @@ impl DetailView {
         ))
     }
 
+    pub(super) fn dismiss_empty_danmaku_list(&mut self) {
+        if self.online_danmaku_list_available() {
+            return;
+        }
+        if self.sidebar_tab == Some(SidebarTab::Danmaku) {
+            self.sidebar_tab = None;
+        }
+        if self.control_menu.active() == Some(ControlPanel::DanmakuList) {
+            self.close_control_panel();
+        }
+        self.danmaku.list = None;
+    }
+
     pub(crate) fn show_danmaku_list(&mut self, popover: bool, cx: &mut Context<Self>) {
         if self.bind_danmaku(cx).is_none() {
             return;
@@ -195,7 +208,7 @@ impl DetailView {
             self.sidebar_tab = Some(SidebarTab::Danmaku);
         }
         if self.playback_kind().supports_online_danmaku() {
-            self.danmaku.refresh_account(&self.api);
+            self.danmaku.refresh_account(&self.api, cx);
         }
         let page = self.danmaku_position().map_or(1, segment_index);
         self.open_danmaku_list(page, cx);
@@ -667,7 +680,7 @@ impl DetailView {
                     sidebar_tool_button("danmaku-refresh", "refresh", "刷新列表")
                         .disabled(refresh_disabled || state.write.is_some())
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.danmaku.refresh_account(&view.api);
+                            view.danmaku.refresh_account(&view.api, cx);
                             view.danmaku.notice = None;
                             view.fetch_danmaku_index(true, cx);
                             view.fetch_danmaku_segment(page, SegmentRequest::Refresh, cx);
@@ -929,9 +942,9 @@ impl DetailView {
             cx.notify();
             return None;
         }
-        let inserted = self.danmaku_quick_mut(cx)?.exact.insert(content.to_owned());
+        let inserted = self.danmaku_quick_mut(cx)?.insert_exact(content.to_owned());
         if inserted {
-            self.danmaku.rebuild_cues();
+            self.danmaku.rebuild_cues_and_clear_overlay(cx);
             cx.notify();
         }
         Some(inserted)
@@ -1089,10 +1102,10 @@ impl DetailView {
                                 .values_mut()
                                 .filter(|page| page.rows.iter().any(|row| row.id == id))
                             {
-                                Arc::make_mut(&mut page.rows).retain(|row| row.id != id);
+                                page.mutate_rows(|rows| rows.retain(|row| row.id != id));
                             }
                         }
-                        state.rebuild_cues();
+                        state.rebuild_cues_and_clear_overlay(cx);
                         if let Some(list) = &mut state.list
                             && list.selected == Some(id)
                         {
@@ -1125,6 +1138,9 @@ impl DetailView {
                 }
                 if success && let Some(list) = &mut state.list {
                     list.report = None;
+                }
+                if success && recall {
+                    view.dismiss_empty_danmaku_list();
                 }
                 cx.notify();
             });

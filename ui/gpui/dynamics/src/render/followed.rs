@@ -1,6 +1,6 @@
 use app_core::{
     accounts::Purpose,
-    dynamics::{Person, Source},
+    dynamics::{FollowedAuthor, Source},
 };
 use gpui_kit::{
     Context, Div, ElementId,
@@ -18,7 +18,7 @@ use gpui_kit::{
 
 use ui_kit::ui;
 
-use super::super::{Body, DynamicsView, feed::Feed};
+use super::super::{Body, DynamicsEvent, DynamicsView, feed::Feed};
 
 const AVATAR_SIZE: f32 = 22.;
 
@@ -38,7 +38,8 @@ impl DynamicsView {
                         .take(18)
                         .map(|c| if c.is_ascii() { 7. } else { 14. })
                         .sum::<f32>();
-                    size(px((54. + units.min(120.)) * self.scale), px(30. * self.scale))
+                    let badge = if author.room.is_some() { 48. } else { 0. };
+                    size(px((54. + units.min(120.) + badge) * self.scale), px(30. * self.scale))
                 })
                 .collect::<Vec<_>>();
             std::rc::Rc::new(sizes)
@@ -54,18 +55,25 @@ impl DynamicsView {
                         let author = feed.followed.rows.get(index)?;
                         let person = &author.person;
                         let id = person.id;
-                        let label = if author.has_update {
+                        let room = author.room;
+                        let label = if room.is_some() {
+                            format!("{}，直播中，进入直播间", person.name)
+                        } else if author.has_update {
                             format!("{}，有新动态", person.name)
                         } else {
                             person.name.clone()
                         };
                         let chip = view
                             .followed_chip(format!("dynamic-up-{id}"), source == Source::Followed(id))
-                            .accessibility_label(label)
-                            .tooltip(person.name.clone())
-                            .child(view.followed_identity(person, author.has_update))
+                            .accessibility_label(label.clone())
+                            .tooltip(label)
+                            .child(view.followed_identity(author))
                             .on_click(cx.listener(move |view, _, _, cx| {
-                                view.choose_followed_author(Some(id), cx);
+                                if let Some(room) = room {
+                                    cx.emit(DynamicsEvent::Live(room));
+                                } else {
+                                    view.choose_followed_author(Some(id), cx);
+                                }
                             }));
                         Some(div().w_full().min_w_0().pr_1().child(chip.max_w_full()))
                     })
@@ -180,7 +188,8 @@ impl DynamicsView {
             })
     }
 
-    fn followed_identity(&self, person: &Person, has_update: bool) -> Div {
+    fn followed_identity(&self, author: &FollowedAuthor) -> Div {
+        let person = &author.person;
         let avatar = div()
             .relative()
             .size(ui::rem(AVATAR_SIZE))
@@ -198,7 +207,7 @@ impl DynamicsView {
                     .text_color(rgb(self.palette.muted))
                     .child(Icon::new(IconName::User).size(ui::rem(14.)))
             })
-            .when(has_update, |avatar| {
+            .when(author.room.is_none() && author.has_update, |avatar| {
                 avatar.child(
                     div()
                         .absolute()
@@ -209,13 +218,22 @@ impl DynamicsView {
                         .bg(rgb(self.palette.primary_fill())),
                 )
             });
-        div().flex().items_center().min_w_0().gap_1p5().child(avatar).child(
-            div()
-                .min_w_0()
-                .max_w(ui::rem(120.))
-                .truncate()
-                .child(person.name.clone()),
-        )
+        div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .gap_1p5()
+            .child(avatar)
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(ui::rem(120.))
+                    .truncate()
+                    .child(person.name.clone()),
+            )
+            .when(author.room.is_some(), |row| {
+                row.child(ui::badge(self.palette, "直播中", Some(self.palette.danger), false))
+            })
     }
 }
 

@@ -21,7 +21,9 @@ impl Installation {
     pub(super) fn detect() -> Option<Self> {
         let bundle = bundle()?;
         let identity = identity(&bundle).ok()?;
-        let removal = if bundle
+        let removal = if crate::desktop::launchers::homebrew_manages(&bundle) {
+            Removal::Homebrew
+        } else if bundle
             .parent()
             .is_some_and(|parent| access(parent, Access::WRITE_OK | Access::EXEC_OK).is_ok())
         {
@@ -67,7 +69,7 @@ impl Installation {
     }
 }
 
-fn bundle() -> Option<PathBuf> {
+pub(super) fn bundle() -> Option<PathBuf> {
     let bundle = crate::updates::installed_path()?;
     let identifier = NSBundle::mainBundle().bundleIdentifier()?;
     (identifier.to_string() == "io.github.wenmou.giligili").then_some(bundle)

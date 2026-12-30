@@ -3,7 +3,7 @@ use gpui_kit::{
     TouchPhase, Window,
     component::{
         button::Button,
-        slider::{Slider, SliderEvent, SliderState, SliderValue},
+        slider::{SliderEvent, SliderState, SliderValue},
     },
     div,
     prelude::*,
@@ -11,7 +11,7 @@ use gpui_kit::{
 use media_core::playback::{Volume, VolumeSteps};
 pub use media_core::playback::VolumeChange;
 
-use crate::ui::{self, Palette};
+use crate::ui::{self, Palette, numeric};
 
 pub use media_core::playback::VOLUME_STEP as STEP;
 pub const MENU_WIDTH: f32 = 180.;
@@ -20,6 +20,7 @@ pub const MENU_WIDTH: f32 = 180.;
 pub enum VolumeAction {
     Preview(f32),
     Commit(f32),
+    SetLevel(u16),
     Step(f32),
     ToggleMute,
 }
@@ -109,6 +110,12 @@ impl VolumeControl {
                 None
             }
             VolumeAction::Commit(fraction) => Some(self.adjust(volume, fraction)),
+            VolumeAction::SetLevel(level) => {
+                self.muted = false;
+                volume.level = level.min(volume.limit);
+                self.sync_slider(*volume, window, cx);
+                Some(volume.level)
+            }
             VolumeAction::Step(delta) => {
                 let Some(fraction) = self.stepped(*volume, delta) else {
                     return VolumeChange::between(previous, previous);
@@ -144,6 +151,26 @@ impl VolumeControl {
             .then_some(f32::from(level) / f32::from(volume.limit.max(1)))
     }
 
+    fn readout<T: 'static>(
+        &self,
+        volume: Volume,
+        palette: Palette,
+        handle: VolumeHandler<T>,
+        cx: &Context<T>,
+    ) -> Div {
+        numeric::readout(
+            "volume-value",
+            "音量",
+            format!("{}%", self.effective(volume).level),
+            palette,
+            cx.processor(move |view, value: f64, window, cx| {
+                handle(view, VolumeAction::SetLevel(value.round() as u16), window, cx);
+            }),
+        )
+        .w(ui::rem(48.))
+        .debug_selector(|| "volume-value".into())
+    }
+
     pub(crate) fn inline<T: 'static>(
         &self,
         volume: Volume,
@@ -151,6 +178,7 @@ impl VolumeControl {
         cx: &Context<T>,
     ) -> Div {
         let level = self.effective(volume).level;
+        let palette = Palette::DARK.player();
         let (icon, label) = if level == 0 {
             ("sound-off", "取消静音 (M)")
         } else {
@@ -168,12 +196,12 @@ impl VolumeControl {
                     handle(view, VolumeAction::ToggleMute, window, cx);
                 },
             )))
-            .child(
-                div()
-                    .w(ui::rem(82.))
-                    .child(Slider::new(&self.slider).horizontal().accessibility_label("音量")),
-            )
-            .child(div().w(ui::rem(38.)).text_right().child(format!("{level}%")))
+            .child(div().w(ui::rem(72.)).px(ui::rem(6.)).child(numeric::slider(
+                &self.slider,
+                "音量",
+                palette,
+            )))
+            .child(self.readout(volume, palette, handle, cx))
     }
 
     pub fn menu<T: 'static>(
@@ -192,13 +220,14 @@ impl VolumeControl {
         } else {
             "sound-high"
         };
-        let label = if background_muted && level > 0 {
+        let other_window = background_muted && level > 0;
+        let label = if other_window {
             format!("音量 {level}% · 其他窗口正在发声")
         } else {
             format!("音量 {level}%")
         };
         let trigger =
-            trigger("player-volume-button", icon, label.clone()).on_scroll(scroll_listener(handle, cx));
+            trigger("player-volume-button", icon, label).on_scroll(scroll_listener(handle, cx));
         if !menu.open {
             return (trigger, None);
         }
@@ -208,11 +237,21 @@ impl VolumeControl {
             .flex_col()
             .gap_2()
             .font_features(ui::tabular_numbers())
-            .child(label)
             .child(
                 div()
-                    .px_3()
-                    .child(Slider::new(&self.slider).horizontal().accessibility_label("音量")),
+                    .flex()
+                    .items_center()
+                    .child("音量")
+                    .child(div().flex_1())
+                    .child(self.readout(volume, menu.palette, handle, cx)),
+            )
+            .when(other_window, |panel| {
+                panel.child(ui::caption(menu.palette).text_xs().child("其他窗口正在发声"))
+            })
+            .child(
+                div()
+                    .px(ui::rem(6.))
+                    .child(numeric::slider(&self.slider, "音量", menu.palette)),
             )
             .child(
                 ui::chip("player-mute", if muted { "取消静音" } else { "静音" }, muted, menu.palette)
@@ -251,4 +290,57 @@ fn scroll_listener<T: 'static>(
         };
         handle(view, VolumeAction::Step(delta), window, cx);
     })
+}
+
+#[cfg(all(test, debug_assertions))]
+#[test]
+fn typing_a_volume_unmutes_and_syncs_the_boosted_slider() {
+    use gpui_kit::{Modifiers, TestAppContext, TestDispatcher, component::Root};
+
+    struct Mixer {
+        control: VolumeControl,
+        volume: Volume,
+        saved: Vec<u16>,
+    }
+    impl Mixer {
+        fn handle(&mut self, action: VolumeAction, window: &mut Window, cx: &mut Context<Self>) {
+            let change = self.control.apply(action, &mut self.volume, window, cx);
+            self.saved.extend(change.committed);
+            cx.notify();
+        }
+    }
+    impl Render for Mixer {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.control.inline(self.volume, Self::handle, cx)
+        }
+    }
+
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let (root, cx) = app.add_window_view(|window, cx| {
+        let mixer = cx.new(|cx| {
+            let volume = Volume { limit: 200, ..Volume::default() };
+            let mut control = VolumeControl::new(volume, window, cx, Mixer::handle);
+            control.restore_mute(true, volume, window, cx);
+            Mixer { control, volume, saved: Vec::new() }
+        });
+        Root::new(mixer, window, cx)
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let mixer = cx.read(|cx| root.read(cx).view().clone().downcast::<Mixer>().unwrap());
+    for (input, level) in [("150", 150), ("999", 200), ("-20", 0)] {
+        let at = cx.debug_bounds("volume-value").unwrap().center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.simulate_input(input);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let mixer = mixer.read(cx);
+            assert!(!mixer.control.muted());
+            assert_eq!(mixer.volume.level, level);
+            assert_eq!(mixer.control.slider.read(cx).value().end(), mixer.volume.fraction());
+        });
+    }
+    assert_eq!(cx.read(|cx| mixer.read(cx).saved.clone()), [150, 200, 0]);
 }

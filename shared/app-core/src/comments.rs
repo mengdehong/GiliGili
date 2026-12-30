@@ -199,7 +199,7 @@ pub struct Author {
     pub id: Option<NonZeroU64>,
     pub name: String,
     pub avatar: Option<String>,
-    pub level: Option<u32>,
+    pub level: Option<crate::space::UserLevel>,
     pub vip: bool,
     pub verified: bool,
     pub medal: Option<FanMedal>,
@@ -221,8 +221,9 @@ pub struct Emote {
     pub size: EmoteSize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum EmoteSize {
+    #[default]
     Small,
     Large,
 }
@@ -248,12 +249,15 @@ pub struct EmotePanel {
 
 impl EmotePanel {
     pub fn new(packages: Vec<EmotePackage>) -> Self {
-        Self { packages, fetched_at: SystemTime::now() }
+        Self {
+            packages,
+            fetched_at: media_core::time::system_now(),
+        }
     }
 
     pub fn fresh(&self, uid: Option<NonZeroU64>) -> bool {
-        self.fetched_at
-            .elapsed()
+        media_core::time::system_now()
+            .duration_since(self.fetched_at)
             .is_ok_and(|age| age < crate::snapshots::emote_policy(uid).fresh_for)
     }
 }
@@ -611,6 +615,19 @@ mod reply_export_tests {
         assert_eq!(rows.first().unwrap().id.get(), 2);
         assert_eq!(rows.last().unwrap().id.get(), 101);
     }
+
+    #[test]
+    fn blocked_author_is_filtered_for_roots_and_replies() {
+        let uid = NonZeroU64::MIN;
+        let prefs = Preferences::default();
+        for root in [None, Some(uid)] {
+            let mut item = comment(2, 0);
+            item.root = root;
+            item.author.id = Some(uid);
+            assert!(!prefs.allows(&item, None, |id| id == uid));
+            assert!(prefs.allows(&item, None, |_| false));
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -796,6 +813,13 @@ pub trait Comments {
     fn upload_comment_picture(
         &self,
         path: &Path,
+        account: &CommentAccount,
+    ) -> Result<Picture, RequestError>;
+
+    fn upload_comment_picture_bytes(
+        &self,
+        filename: &str,
+        bytes: &[u8],
         account: &CommentAccount,
     ) -> Result<Picture, RequestError>;
 

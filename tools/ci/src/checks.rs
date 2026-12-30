@@ -89,6 +89,8 @@ pub fn check(group: &str, mode: &str, snapshot: Option<&Snapshot<'_>>) -> Result
                 mobile,
                 "--check",
                 "-p",
+                "nsh-client",
+                "-p",
                 "mobile-client",
                 "-p",
                 "ui-nsh",

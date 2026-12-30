@@ -22,6 +22,7 @@ fn KitFixture() -> impl IntoElement {
         ..ControlStyle::default()
     });
     tokens::provide_palette(computed(move || UiPalette {
+        accent_fill: Some(rgb(0xff9cb4)),
         surface: if signed_in.get() {
             rgb(0x123456)
         } else {
@@ -117,14 +118,19 @@ fn disabled_button_rejects_activation() -> Result {
         core.commit()
             .is_none_or(|next| !contains(&next, "No items"))
     );
-    Ok(())
-}
-
-#[test]
-fn sheet_row_exposes_summary_selection_and_disabled_state() -> Result {
-    let (_, batch) = mount()?;
-    let (_, props) = find(&batch, "Speed 1.5×")?;
-    assert!(props.accessibility.state.selected && props.accessibility.state.disabled);
+    let (_, row_props) = find(&batch, "Speed 1.5×")?;
+    assert!(row_props.accessibility.state.selected && row_props.accessibility.state.disabled);
+    assert!(contains(&batch, "Private"));
+    let button = find(&batch, "Sign in")?.0;
+    assert_eq!(
+        style_of(&batch, button)?.background_color,
+        rgb(0xff9cb4).to_packed()
+    );
+    core.component_event(button, EventKind::Press, &EventPayload::None);
+    assert!(contains(
+        &core.commit().ok_or("sign-in action failed")?,
+        "No items"
+    ));
     Ok(())
 }
 
@@ -141,22 +147,6 @@ fn tabs_keep_badges_separate_and_move_selection_on_press() -> Result {
     let next = core.commit().ok_or("selection did not change")?;
     assert!(!find(&next, "One")?.1.accessibility.state.selected);
     assert!(find(&next, "Two")?.1.accessibility.state.selected);
-    Ok(())
-}
-
-#[test]
-fn sign_in_notice_invokes_action() -> Result {
-    let (mut core, batch) = mount()?;
-    assert!(contains(&batch, "Private"));
-    core.component_event(
-        find(&batch, "Sign in")?.0,
-        EventKind::Press,
-        &EventPayload::None,
-    );
-    assert!(contains(
-        &core.commit().ok_or("sign-in action failed")?,
-        "No items"
-    ));
     Ok(())
 }
 
@@ -339,7 +329,7 @@ fn tablet_controls_show_check_and_accent_underline_with_quiet_switch_thumb() -> 
             .items
             .iter()
             .any(|item| matches!(item, MountItem::ViewStyle {id, style}
-        if *id == thumb && style.background_color == rgb(0xffffff).to_packed()))
+        if *id == thumb && style.background_color == palette.ink.to_packed()))
     );
     assert!(
         batch
@@ -355,65 +345,58 @@ fn tablet_controls_show_check_and_accent_underline_with_quiet_switch_thumb() -> 
     );
     core.component_event(id, EventKind::Press, &EventPayload::None);
     let next = core.commit().ok_or("no toggle")?;
-    let moved = frame_of(&next, thumb)?;
-    assert_eq!(moved.origin.y, thumb_frame.origin.y);
+    let offset = |batch: &MountBatch| -> Result<f32> {
+        Ok(style_of(batch, thumb)?
+            .transform
+            .ops()
+            .iter()
+            .find(|op| op.kind == nsh_core::TransformKind::TranslateX)
+            .map_or(0., |op| op.value))
+    };
+    assert!(frame_of(&next, thumb).is_err());
     assert_eq!(
-        moved.origin.x + moved.size.width + thumb_frame.origin.x,
+        thumb_frame.origin.x * 2. + thumb_frame.size.width + px(offset(&next)?),
         track_frame.size.width
     );
     assert_eq!(
         find(&next, "Option")?.1.accessibility.state.checked,
         Some(nsh_core::Checked::True)
     );
-    assert!(next.items.iter().any(|item| matches!(
+    let mark = *children_of(&batch, id).last().ok_or("missing check")?;
+    assert_eq!(style_of(&batch, mark)?.opacity, 0.);
+    assert_eq!(style_of(&next, mark)?.opacity, 1.);
+    let glyphs = children_of(&batch, mark);
+    assert!(batch.items.iter().any(|item| matches!(
         item,
         MountItem::Create {
-            kind: nsh_core::ViewKind::Image | nsh_core::ViewKind::Canvas,
+            id, kind: nsh_core::ViewKind::Image | nsh_core::ViewKind::Canvas,
             ..
-        }
+        } if glyphs.contains(id)
     )));
     Ok(())
 }
 
 #[test]
-fn switch_colors_match_glacier_light_and_dark_with_white_thumb() {
-    let light_surface = rgb(0xfafcff);
-    let light_accent = rgb(0x165d95);
-    let light_ink = rgb(0x192e40);
-
-    let (light_on, light_on_thumb) =
-        crate::controls::switch_colors(light_surface, light_accent, light_ink, true, false);
-    let (light_off, light_off_thumb) =
-        crate::controls::switch_colors(light_surface, light_accent, light_ink, false, false);
-
-    assert_eq!(light_on_thumb, rgb(0xffffff));
-    assert_eq!(light_off_thumb, rgb(0xffffff));
-    assert_ne!(light_on, light_accent);
-    assert!(light_on.b > light_on.g && light_on.g > light_on.r);
-    assert!(light_on.r > light_accent.r && light_on.g > light_accent.g);
-    assert!((light_off.a - 0.16).abs() < 0.01);
-
+fn switches_follow_desktop_contrast_and_custom_theme() {
+    use crate::controls::switch_colors;
+    let light = light_glacier_palette();
     let dark = UiPalette::default();
-    let (dark_on, dark_on_thumb) =
-        crate::controls::switch_colors(dark.surface, dark.accent, dark.ink, true, false);
-    let (dark_off, dark_off_thumb) =
-        crate::controls::switch_colors(dark.surface, dark.accent, dark.ink, false, false);
-    let (tv_off, tv_off_thumb) =
-        crate::controls::switch_colors(dark.surface, dark.accent, dark.ink, false, true);
-
-    assert_eq!(dark_on_thumb, rgb(0xffffff));
-    assert_eq!(dark_off_thumb, rgb(0xffffff));
-    assert_eq!(tv_off_thumb, rgb(0xffffff));
-    assert!(dark_on.b > dark_on.g && dark_on.g > dark_on.r);
-    assert!((dark_off.a - 0.16).abs() < 0.01);
-    assert!((tv_off.a - 0.24).abs() < 0.01);
-}
-
-#[test]
-fn notice_actions_use_primary_for_sign_in_and_outlined_for_empty_or_error() {
-    assert_eq!(Notice::SignIn.action_variant(), ButtonVariant::Primary);
-    assert_eq!(Notice::Empty.action_variant(), ButtonVariant::Outlined);
-    assert_eq!(Notice::Error.action_variant(), ButtonVariant::Outlined);
+    for (p, thumb) in [(light, light.surface), (dark, dark.ink)] {
+        assert_eq!(
+            switch_colors(&p, true),
+            (p.background.blend(p.accent.opacity(0.62)), thumb)
+        );
+        assert_eq!(
+            switch_colors(&p, false),
+            (p.background.blend(p.ink.opacity(0.24)), thumb)
+        );
+        let custom = UiPalette {
+            accent_fill: Some(p.success),
+            ..p
+        };
+        assert_eq!(switch_colors(&custom, true), (p.success, p.on_accent));
+        assert_eq!(switch_colors(&custom, false), (p.input, p.on_accent));
+    }
 }
 
 #[component]
@@ -442,32 +425,81 @@ fn stacked_segments_fill_trough_with_equal_width_options() -> Result {
     );
     core.mount_root(&Root::of::<EqualSegmentsFixture>());
     let batch = core.commit().ok_or("missing segments")?;
-    let mut widths = Vec::new();
+    let mut frames = Vec::new();
     for i in 0..3 {
-        let target = format!("seg-option-{i}");
-        let id = batch
-            .items
-            .iter()
-            .find_map(|item| match item {
-                MountItem::ViewProps { id, props }
-                    if props.test_id.as_deref() == Some(target.as_str()) =>
-                {
-                    Some(*id)
-                }
-                _ => None,
-            })
-            .ok_or("missing segment option")?;
-        let width = batch
-            .items
-            .iter()
-            .find_map(|item| match item {
-                MountItem::Frame { id: fid, frame } if *fid == id => Some(frame.size.width.0),
-                _ => None,
-            })
-            .ok_or("missing segment frame")?;
-        widths.push(width);
+        let id = find_by_test_id(&batch, &format!("seg-option-{i}"))?;
+        frames.push(frame_of(&batch, id)?);
     }
-    assert!(widths.iter().all(|w| (*w - 118.).abs() < 2.), "{widths:?}");
+    let inset = crate::settings::SEGMENT_INSET;
+    let widths: Vec<f32> = frames.iter().map(|f| f.size.width.0).collect();
+    assert!(
+        widths.iter().all(|w| (*w - widths[0]).abs() <= 1.),
+        "{widths:?}"
+    );
+    assert!(
+        (widths.iter().sum::<f32>() - (362. - 4. * inset)).abs() <= 1.,
+        "{widths:?}"
+    );
+    for pair in frames.windows(2) {
+        let gap = pair[1].origin.x.0 - (pair[0].origin.x.0 + pair[0].size.width.0);
+        assert!((gap - inset).abs() <= 1., "{frames:?}");
+    }
+    Ok(())
+}
+
+#[component]
+fn WrappedSegmentsFixture() -> impl IntoElement {
+    let selected = signal(0usize);
+    view().size_full().child(
+        crate::settings::segments(
+            "wrap",
+            vec!["浅色".into(), "深色".into(), "玄石".into(), "星海".into()],
+            move || selected.get(),
+            true,
+            true,
+            |_| view().size(px(12.)),
+            || true,
+            move |i, _| selected.set(i),
+        )
+        .test_id("wrap-trough"),
+    )
+}
+
+#[test]
+fn wrapped_segments_keep_concentric_trough_gaps() -> Result {
+    let mut core = Core::new(
+        ApproxTextEngine,
+        Size {
+            width: px(320.),
+            height: px(160.),
+        },
+    );
+    core.mount_root(&Root::of::<WrappedSegmentsFixture>());
+    let batch = core.commit().ok_or("missing wrapped segments")?;
+    let inset = crate::settings::SEGMENT_INSET;
+    let trough = find_by_test_id(&batch, "wrap-trough")?;
+    assert_eq!(
+        style_of(&batch, trough)?.border_radius,
+        px(crate::tokens::radius::MD)
+    );
+    let rows = children_of(&batch, trough);
+    assert_eq!(rows.len(), 2);
+    let row0 = frame_of(&batch, rows[0])?;
+    let row1 = frame_of(&batch, rows[1])?;
+    let row_gap = row1.origin.y.0 - (row0.origin.y.0 + row0.size.height.0);
+    assert!((row_gap - inset).abs() <= 1., "{row0:?} {row1:?}");
+    let frames: Vec<_> = (0..4)
+        .map(|i| {
+            let id = find_by_test_id(&batch, &format!("wrap-option-{i}"))?;
+            frame_of(&batch, id)
+        })
+        .collect::<Result<_>>()?;
+    assert!((frames[0].size.width.0 - frames[1].size.width.0).abs() <= 1.);
+    assert!((frames[0].size.width.0 - frames[2].size.width.0).abs() <= 1.);
+    let col_gap_0 = frames[1].origin.x.0 - (frames[0].origin.x.0 + frames[0].size.width.0);
+    let col_gap_1 = frames[3].origin.x.0 - (frames[2].origin.x.0 + frames[2].size.width.0);
+    assert!((col_gap_0 - inset).abs() <= 1., "{frames:?}");
+    assert!((col_gap_1 - inset).abs() <= 1., "{frames:?}");
     Ok(())
 }
 
@@ -543,6 +575,7 @@ fn light_glacier_palette() -> UiPalette {
         hover: rgb(0xe0ebf4),
         pressed: rgb(0xd4e2ef),
         accent: rgb(0x165d95),
+        accent_fill: None,
         player_accent: rgb(0x5ab8ff),
         accent_hover: rgb(0x226da5),
         accent_active: rgb(0x124f80),
@@ -555,6 +588,8 @@ fn light_glacier_palette() -> UiPalette {
         warning_tint: rgb(0xf5eddc),
         success: rgb(0x1f7a4c),
         info_tint: rgb(0xe6eff5),
+        author_badge: rgb(0x0071bf),
+        author_badge_tint: rgb(0xe3f3ff),
         segment_trough: rgb(0x192e40).opacity(0.06),
         segment_thumb: rgb(0xfafcff),
         segment_thumb_border: rgb(0x192e40).opacity(0.08),
@@ -691,14 +726,27 @@ fn light_phone_design_system_tokens_shadows_radii_and_hit_targets() -> Result {
     });
     assert!(thumb_has_white_shadow);
 
-    let has_glacier_blue_text = batch.items.iter().any(|item| match item {
+    let has_selected_ink = batch.items.iter().any(|item| match item {
         MountItem::Text { text, .. } if text.text == "热门" => text
             .spans
             .first()
-            .is_some_and(|s| s.style.color == light.accent.to_packed()),
+            .is_some_and(|s| s.style.color == light.ink.to_packed()),
         _ => false,
     });
-    assert!(has_glacier_blue_text);
+    assert!(has_selected_ink);
+
+    let thumb = children_of(&batch, trough_id)
+        .into_iter()
+        .find(|&id| {
+            style_of(&batch, id)
+                .is_ok_and(|s| s.background_color == light.segment_thumb.to_packed())
+        })
+        .ok_or("missing shared selection indicator")?;
+    let new_id = find_by_test_id(&batch, "seg-new")?;
+    assert_eq!(frame_of(&batch, thumb)?, frame_of(&batch, hot_id)?);
+    core.component_event(new_id, EventKind::Press, &EventPayload::None);
+    let switched = core.commit().ok_or("missing selection change")?;
+    assert_eq!(frame_of(&switched, thumb)?, frame_of(&batch, new_id)?);
 
     let flt0 = find_by_test_id(&batch, "flt-0")?;
     assert_eq!(frame_of(&batch, flt0)?.size.height, px(44.));
@@ -732,6 +780,22 @@ fn light_phone_design_system_tokens_shadows_radii_and_hit_targets() -> Result {
     let check_props = props_of(&batch, check_id)?;
     assert_eq!(check_style.border_radius, px(tokens::radius::SM));
     assert_eq!(check_props.hit_slop.top, px(7.));
+    let mark = *children_of(&batch, check_id)
+        .last()
+        .ok_or("missing check")?;
+    let check_width = frame_of(&batch, check_id)?.size.width;
+    assert!(frame_of(&batch, mark)?.size.width > px(0.));
+    core.component_event(check_id, EventKind::Press, &EventPayload::None);
+    let unchecked = core.commit().ok_or("no change to check")?;
+    assert_eq!(
+        props_of(&unchecked, check_id)?.accessibility.state.checked,
+        Some(nsh_core::Checked::False)
+    );
+    assert_eq!(style_of(&unchecked, mark)?.opacity, 0.);
+    assert_eq!(
+        frame_of(&unchecked, check_id).map_or(check_width, |f| f.size.width),
+        check_width
+    );
 
     let drag_wrap = find_by_test_id(&batch, "drag-wrap")?;
     let drag_bar = *children_of(&batch, drag_wrap)
@@ -976,7 +1040,8 @@ fn Tier0FoundationWidgetFixture() -> impl IntoElement {
     view()
         .size_full()
         .flex_col()
-        .child(crate::settings::phone(cats, body))
+        .child(view().w_full().h(px(56.)).child(cats))
+        .child(body)
         .child(crate::nav_shell::destinations(
             rail_ctx,
             view(),
@@ -1111,4 +1176,123 @@ fn tier0_widgets_align_settings_compact_nav_indicator_avatar_speed_grid_and_shee
     });
     assert!(backdrop_absorbs_wheel);
     Ok(())
+}
+
+#[component]
+fn IconButtonPlateFixture() -> impl IntoElement {
+    let phone = computed(|| ControlStyle {
+        layout: crate::tokens::ControlLayout::Phone,
+        scale: crate::tokens::ControlScale::HANDHELD,
+        ..ControlStyle::default()
+    });
+    let tablet = computed(ControlStyle::default);
+    view()
+        .size_full()
+        .flex_row()
+        .child(
+            crate::nav_shell::toolbar_action(
+                || 48.,
+                phone,
+                crate::icons::BACK,
+                "返回",
+                || false,
+                || false,
+                || true,
+                || {},
+            )
+            .test_id("phone-toolbar-back"),
+        )
+        .child(
+            crate::controls::icon_button(
+                tablet,
+                crate::icons::MORE_HORIZ,
+                "更多",
+                || false,
+                || false,
+                || {},
+            )
+            .test_id("tablet-icon-more"),
+        )
+}
+
+#[test]
+fn icon_and_toolbar_buttons_keep_touch_target_with_compact_visual_plate() -> Result {
+    let mut core = Core::new(
+        ApproxTextEngine,
+        Size {
+            width: px(390.),
+            height: px(200.),
+        },
+    );
+    core.mount_root(&Root::of::<IconButtonPlateFixture>());
+    let batch = core.commit().ok_or("missing icon button fixture")?;
+    for (id, expected_outer) in [("phone-toolbar-back", 42.), ("tablet-icon-more", 44.)] {
+        let button = find_by_test_id(&batch, id)?;
+        let outer = frame_of(&batch, button)?;
+        assert_eq!(
+            outer.size,
+            Size::new(px(expected_outer), px(expected_outer))
+        );
+        let plate = children_of(&batch, button)
+            .into_iter()
+            .next()
+            .ok_or("missing inner plate")?;
+        let inner = frame_of(&batch, plate)?;
+        assert_eq!(inner.size, Size::new(px(32.), px(32.)));
+        assert_eq!(
+            style_of(&batch, plate)?.border_radius,
+            px(crate::tokens::radius::SM)
+        );
+    }
+    Ok(())
+}
+
+#[component]
+fn SliderSample() -> impl IntoElement {
+    let draft = signal(None);
+    view()
+        .child(crate::settings::slider(
+            "字幕大小",
+            vec!["小".into(), "标准".into(), "大".into()],
+            true,
+            crate::settings::SliderStyle::Standard,
+            || 1,
+            draft,
+            || "标准".into(),
+            || true,
+            |_| {},
+            |readout| view().child(text(move || readout.get())),
+        ))
+        .child(view().label("预览").on_press(move || draft.set(Some(2))))
+        .child(view().label("取消预览").on_press(move || draft.set(None)))
+}
+
+#[test]
+fn slider_announces_the_visible_value_during_preview_and_after_cancellation() -> Result {
+    let mut core = Core::new(ApproxTextEngine, Size::new(px(300.), px(160.)));
+    core.mount_root(&Root::of::<SliderSample>());
+    let initial = core.commit().ok_or("missing slider")?;
+    let slider = find(&initial, "字幕大小")?.0;
+    let check = |batch: &MountBatch, index, expected: &str| -> Result {
+        let range = props_of(batch, slider)?
+            .accessibility
+            .value
+            .as_ref()
+            .ok_or("missing range")?;
+        assert_eq!(range.now, Some(index));
+        assert_eq!(range.text.as_deref(), Some(expected));
+        assert!(contains(batch, expected));
+        Ok(())
+    };
+    check(&initial, 1., "标准")?;
+    check(
+        &crate::test_support::press(&mut core, &initial, "预览")?,
+        2.,
+        "大",
+    )?;
+    check(
+        &crate::test_support::press(&mut core, &initial, "取消预览")?,
+        1.,
+        "标准",
+    )
 }

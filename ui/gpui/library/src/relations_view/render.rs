@@ -178,8 +178,7 @@ impl RelationsView {
                 })),
             Read::Ready(_) => button("space-follow")
                 .outline()
-                .icon(IconName::Plus)
-                .label("关注")
+                .label(ui_core::space::FOLLOW_LABEL)
                 .disabled(self.edit.is_editing())
                 .on_click(window.listener_for(entity, |view, _, window, cx| {
                     view.change_relationship("关注", Follow, window, cx);

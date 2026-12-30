@@ -72,7 +72,7 @@ impl Player {
             ))
             .child(self.skip_button())
             .child(self.resume_button())
-            .child(dynamic(move || self.hold.indicator()))
+            .child(dynamic(move || self.hold.indicator(true)))
             .child(dynamic(move || self.levels.indicator()))
             .child(dynamic(move || {
                 self.hint.get().map(|s| {
@@ -180,7 +180,7 @@ impl Player {
             .left_0()
             .right_0()
             .pt(move || px(ctx.get().fullscreen_hud_insets().top))
-            .child(top_scrim(132.))
+            .child(top_scrim(96.))
             .child(
                 hud_bar_container(ctx, true)
                     .child(

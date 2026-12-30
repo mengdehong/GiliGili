@@ -94,7 +94,7 @@ impl Editor {
     }
 
     pub(super) fn copy_sponsor_user_id(self) {
-        if !self.shell.clipboard {
+        if !self.shell.caps.clipboard {
             return;
         }
         let user_id = self

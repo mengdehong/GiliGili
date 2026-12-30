@@ -97,7 +97,7 @@ pub fn destinations<T: Copy + 'static>(
             scale: p.rail_scale(),
             width: p.rail_width(),
             collapsed: p.metrics().rail_width,
-            expanded: f32::from(mobile_client::preferences::SidebarWidths::RAIL_DEFAULT)
+            expanded: f32::from(nsh_client::preferences::SidebarWidths::RAIL_DEFAULT)
                 * p.rail_scale(),
             preview: !p.shows_rail_labels(),
             height: p.content_height() - p.top_bar_height(),
@@ -123,7 +123,7 @@ pub fn destinations<T: Copy + 'static>(
                     profile.get().map(|mut p| {
                         p.avatar = p
                             .avatar
-                            .and_then(|url| mobile_client::rich::thumbnail(&url, 96));
+                            .and_then(|url| nsh_client::rich::thumbnail(&url, 96));
                         p
                     })
                 })
@@ -218,6 +218,7 @@ pub fn toolbar_at(
             .child(
                 view()
                     .flex_1()
+                    .when(ctx.get_untracked().is_phone(), |v| v.h_full())
                     .pl(move || px(shift.get().max(0.)))
                     .pr(move || px((-shift.get()).max(0.)))
                     .min_w_0()

@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use http::HeaderValue;
 use media_core::playlist::Order;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     num::{NonZeroU32, NonZeroU64},
     sync::{
         Mutex,
@@ -139,6 +139,8 @@ pub struct ListItem {
     pub progress: Option<Progress>,
     pub duration: Option<Duration>,
     pub viewed_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_live: Option<bool>,
     pub queueable: bool,
 }
 
@@ -196,14 +198,14 @@ impl WatchLaterQueue {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct HistoryPosition {
     pub item_id: u64,
     pub viewed_at: NonZeroU64,
     pub business: Option<HistoryBusiness>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum HistoryBusiness {
     Video,
     Season,
@@ -291,13 +293,13 @@ impl FirstPage<'_> {
         &self,
         mode: SnapshotLoad,
         fetch: impl FnOnce() -> Result<ListPage, RequestError>,
-    ) -> Result<(ListPage, bool), RequestError> {
+    ) -> Result<(ListPage, bool, u64), RequestError> {
         let revision = self.store.revision();
         let request = {
             let mut generation = self.generation.lock().unwrap_or_else(|error| error.into_inner());
             let (cached, refresh) = mode.plan(|| self.snapshot.read(self.store));
             if let Some(page) = cached {
-                return Ok((page, refresh));
+                return Ok((page, refresh, *generation));
             }
             *generation += 1;
             *generation
@@ -307,8 +309,21 @@ impl FirstPage<'_> {
         if *generation == request {
             self.snapshot.write_at(self.store, revision, &page);
         }
-        Ok((page, false))
+        Ok((page, false, request))
     }
+}
+
+fn later_ids(page: &ListPage) -> impl Iterator<Item = NonZeroU64> + '_ {
+    page.items.iter().filter_map(|item| match item.key {
+        Some(ListKey::WatchLater(aid)) => Some(aid),
+        _ => None,
+    })
+}
+
+fn matches_index(page: &ListPage, index: &[NonZeroU64]) -> bool {
+    let mut saved = index.iter().copied();
+    later_ids(page).all(|aid| saved.next() == Some(aid))
+        && (page.next.is_some() == saved.next().is_some())
 }
 
 impl Application {
@@ -405,11 +420,69 @@ impl Application {
             }
             _ => return fetch().map(|page| (page, false)),
         };
-        page.load(mode, fetch)
+        let (result, stale, _) = page.load(mode, fetch)?;
+        if matches!(list, List::WatchLater(_)) && mode == SnapshotLoad::Refresh {
+            let index = snapshots::watch_later_index(uid);
+            if let Some(ids) = index.read(self.snapshots()).into_value()
+                && !matches_index(&result, &ids)
+            {
+                index.remove(self.snapshots());
+            }
+        }
+        Ok((result, stale))
+    }
+
+    pub fn watch_later_index(
+        &self,
+        uid: NonZeroU64,
+        cookie: &HeaderValue,
+        refresh: bool,
+    ) -> Result<Vec<NonZeroU64>, RequestError> {
+        let first = self.later_page(uid);
+        let key = snapshots::watch_later_index(uid);
+        let revision = first.store.revision();
+        if !refresh && let Some(ids) = key.read(first.store).into_value() {
+            return Ok(ids);
+        }
+        let context = crate::network::ReadContext::current();
+        let list = List::WatchLater(WatchLaterQuery::default());
+        let fetch = || self.library().content_list(list, "", None, cookie);
+        let mode = if refresh {
+            SnapshotLoad::Refresh
+        } else {
+            SnapshotLoad::Open
+        };
+        let (mut page, stale, mut generation) = first.load(mode, fetch)?;
+        if stale {
+            (page, _, generation) = first.load(SnapshotLoad::Refresh, fetch)?;
+        }
+        let mut ids = Vec::new();
+        let mut number = NonZeroU32::MIN;
+        loop {
+            ids.extend(later_ids(&page));
+            let Some(next) = page.next else { break };
+            if context.cancelled() {
+                return Err(RequestError::Unavailable("稍后再看读取已取消".into()));
+            }
+            let Cursor::Page(n) = next else {
+                return Err(RequestError::InvalidResponse("稍后再看分页无效".into()));
+            };
+            if n <= number || n.get() > 256 {
+                return Err(RequestError::InvalidResponse("稍后再看分页无效".into()));
+            }
+            number = n;
+            page = self.library().content_list(list, "", Some(&next), cookie)?;
+        }
+        let current = first.generation.lock().unwrap_or_else(|e| e.into_inner());
+        if *current == generation && !context.cancelled() {
+            key.write_at(first.store, revision, &ids);
+        }
+        Ok(ids)
     }
 
     pub fn invalidate_watch_later(&self, uid: NonZeroU64) {
         self.later_page(uid).invalidate();
+        snapshots::watch_later_index(uid).remove(self.snapshots());
     }
 
     pub fn invalidate_history(&self, uid: NonZeroU64) {
@@ -915,15 +988,28 @@ impl ListAction {
     pub fn start(
         self,
         entries: &[Episode],
-        resume_with_recency: impl Fn(&Bvid) -> Option<(i64, ResumePoint)>,
+        load_resumes: impl FnOnce(&[Bvid]) -> HashMap<Bvid, (i64, ResumePoint)>,
     ) -> Option<PlaylistStart> {
         let last = entries.len().checked_sub(1)?;
         let recent = || {
+            let resolved: Vec<_> = entries.iter().map(|episode| episode.link.id.bvid()).collect();
+            let mut unique = Vec::new();
+            let mut seen = HashSet::new();
+            for bvid in resolved.iter().flatten() {
+                if seen.insert(bvid.as_ref()) {
+                    unique.push(bvid.as_ref().clone());
+                }
+            }
+            if unique.is_empty() {
+                return None;
+            }
+            let resumes = load_resumes(&unique);
             entries
                 .iter()
+                .zip(&resolved)
                 .enumerate()
-                .filter_map(|(index, episode)| {
-                    let (recency, point) = resume_with_recency(episode.link.id.bvid()?.as_ref())?;
+                .filter_map(|(index, (episode, bvid))| {
+                    let &(recency, point) = resumes.get(bvid.as_deref()?)?;
                     episode.link.part.is_none_or(|part| part == point.part).then_some((
                         recency,
                         episode.link.part.is_some(),
@@ -982,10 +1068,17 @@ mod tests {
                 progress: None,
                 duration: None,
                 viewed_at: None,
+                is_live: None,
                 queueable: id != 4,
             })
             .collect();
         let page = ListPage { items, next: queue.next.clone(), categories: None };
+        let mut ids = later_ids(&page).collect::<Vec<_>>();
+        assert!(!matches_index(&page, &ids));
+        ids.push(NonZeroU64::MIN);
+        assert!(matches_index(&page, &ids));
+        ids.swap(0, 1);
+        assert!(!matches_index(&page, &ids));
         let episodes = queue.accept(page);
         assert_eq!(episodes.iter().map(|item| &*item.title).collect::<Vec<_>>(), ["2", "5"]);
         assert!(queue.next.is_none());
@@ -1001,15 +1094,24 @@ mod tests {
             duration: None,
         };
         let start = ListAction::Continue
-            .start(&[episode], |bvid| {
-                (bvid.as_str() == "BV17x411w7KC").then_some((
-                    1,
-                    ResumePoint {
-                        cid: NonZeroU64::MIN,
-                        part: NonZeroU32::MIN,
-                        position: Duration::from_secs(30),
-                    },
-                ))
+            .start(&[episode], |bvids| {
+                bvids
+                    .iter()
+                    .filter(|bvid| bvid.as_str() == "BV17x411w7KC")
+                    .map(|bvid| {
+                        (
+                            bvid.clone(),
+                            (
+                                1,
+                                ResumePoint {
+                                    cid: NonZeroU64::MIN,
+                                    part: NonZeroU32::MIN,
+                                    position: Duration::from_secs(30),
+                                },
+                            ),
+                        )
+                    })
+                    .collect()
             })
             .unwrap();
         assert!(!start.from_beginning);
@@ -1030,6 +1132,6 @@ mod tests {
         assert_eq!(start.index, entries.len() - 1);
         assert_eq!(start.order, Order::Reverse);
         assert!(start.from_beginning);
-        assert!(ListAction::Reverse.start(&[], |_| None).is_none());
+        assert!(ListAction::Reverse.start(&[], |_| HashMap::new()).is_none());
     }
 }

@@ -35,7 +35,11 @@ mod watch_sync;
 use std::{
     collections::HashSet,
     num::{NonZeroU32, NonZeroU64},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
     time::Duration,
 };
 
@@ -51,7 +55,7 @@ use app_core::{CoverSize, SupporterAccess};
 use app_core::network::{NetworkFailure, NetworkPrefs};
 pub(crate) use app_core::{
     Collection, Episode, RequestError, SITE, VideoDetail, VideoPart, bili_image_host, https_url,
-    image_url, original_image_url,
+    image_url, original_image_url, sized_cover_url, width_cover_url,
 };
 
 use self::links::{Bvid, VideoId, VideoLink};
@@ -105,14 +109,38 @@ impl Origin {
     }
 }
 
+type FavoriteSubscriptionsCache = cache::KeyedReads<
+    (NonZeroU64, cache::CredentialDigest),
+    Arc<HashSet<app_core::favorites::SubscriptionId>>,
+    RequestError,
+>;
+
+type SeasonHistoryCache = cache::KeyedReads<
+    (cache::CredentialDigest, u64, app_core::list::HistoryPosition),
+    app_core::pgc_browse::PgcWatchPage,
+    RequestError,
+>;
+
+type RelationListsCache = cache::KeyedReads<
+    (space::relations::CachedRelationList, NonZeroU64, cache::CredentialDigest),
+    Arc<[space::relations::RawUser]>,
+    RequestError,
+>;
+
 #[derive(Clone)]
 pub(crate) struct Api {
     budget: crate::MediaBudget,
+    version: &'static str,
     transport: Transport,
     cache: Arc<dyn ResponseCache>,
     recent_details: Arc<cache::RecentDetails>,
     wbi_keys: Arc<cache::CookieReads<[u8; 64], signing::WbiError>>,
     blocklists: Arc<cache::CookieReads<HashSet<NonZeroU64>, RequestError>>,
+    favorite_subscriptions: Arc<FavoriteSubscriptionsCache>,
+    watch_later_aids: Arc<cache::CookieReads<Arc<HashSet<NonZeroU64>>, RequestError>>,
+    relation_lists: Arc<RelationListsCache>,
+    season_history: Arc<SeasonHistoryCache>,
+    play_infos: Arc<cache::TimedReads<cache::PlayInfoKey, Arc<subtitles::WirePlayInfo>, RequestError>>,
 }
 
 #[derive(Clone, Copy)]
@@ -204,14 +232,21 @@ impl Api {
         prefs: &NetworkPrefs,
         cache: Arc<dyn ResponseCache>,
         budget: crate::MediaBudget,
+        version: &'static str,
     ) -> Self {
         Self {
             budget,
+            version,
             transport: Transport::new(prefs),
             cache,
             recent_details: Arc::default(),
             wbi_keys: Arc::new(cache::CookieReads::new(signing::WBI_KEY_TTL)),
             blocklists: Arc::new(cache::CookieReads::new(Duration::from_secs(60))),
+            favorite_subscriptions: Arc::new(cache::KeyedReads::new(Duration::from_secs(60), 16)),
+            watch_later_aids: Arc::new(cache::CookieReads::new(Duration::from_secs(60))),
+            season_history: Arc::new(cache::KeyedReads::new(Duration::from_secs(60), 24)),
+            relation_lists: Arc::new(cache::KeyedReads::new(Duration::from_secs(60), 16)),
+            play_infos: Arc::new(cache::TimedReads::new(Duration::from_secs(15), 16)),
         }
     }
 
@@ -327,18 +362,6 @@ impl Api {
         Ok(envelope)
     }
 
-    fn signed_player_request(
-        &self,
-        bvid: &Bvid,
-        cid: NonZeroU64,
-        referer: &str,
-        cookie: Option<&HeaderValue>,
-    ) -> Result<Request<'_>, RequestError> {
-        let query =
-            self.sign_wbi_query([("bvid", bvid.to_string()), ("cid", cid.to_string())], cookie)?;
-        Ok(self.envelope_request("/x/player/wbi/v2", referer, query, cookie))
-    }
-
     fn envelope_request(
         &self,
         endpoint: &str,
@@ -378,6 +401,11 @@ impl app_core::Catalog for Api {
         self.recent_details.clear();
         self.wbi_keys.clear();
         self.blocklists.clear();
+        self.favorite_subscriptions.clear();
+        self.watch_later_aids.clear();
+        self.relation_lists.clear();
+        self.season_history.clear();
+        self.play_infos.clear();
     }
 
     fn release_disk_backed_cache(&self) {
@@ -393,6 +421,7 @@ impl app_core::Catalog for Api {
         self.cache.set_persist_enabled(enabled);
         self.transport.invalidate();
         self.recent_details.clear();
+        self.play_infos.clear();
     }
 
     fn detail_for_playback(
@@ -478,8 +507,7 @@ impl app_core::Assets for Api {
     }
 
     fn width_cover(&self, url: &str, width: std::num::NonZeroU16) -> Result<Arc<[u8]>, RequestError> {
-        let url = original_image_url(url);
-        self.fetch_cover(url.map(|url| resize_cover_url(url, &format!("{width}w"))), 4 * 1024 * 1024)
+        self.fetch_cover(width_cover_url(url, width), 4 * 1024 * 1024)
     }
 
     fn original_cover(&self, url: &str) -> Result<Arc<[u8]>, RequestError> {
@@ -502,6 +530,105 @@ impl app_core::Assets for Api {
         std::io::copy(&mut response, output)
             .map_err(|error| RequestError::Retryable(error.to_string()))?;
         Ok(())
+    }
+}
+
+pub(super) struct PagedBatch<T> {
+    pub(super) items: Vec<T>,
+    pub(super) has_more: bool,
+    pub(super) total: Option<u64>,
+}
+
+pub(super) fn collect_pages_parallel<T: Send>(
+    concurrency: usize,
+    page_size: u64,
+    fetch: impl Fn(u64) -> Result<PagedBatch<T>, RequestError> + Sync,
+) -> Result<Vec<T>, RequestError> {
+    const MAX_PLANNED_PAGES: u64 = 200;
+    let first = fetch(1)?;
+    let mut items = first.items;
+    if !first.has_more {
+        return Ok(items);
+    }
+    let workers = concurrency.max(1);
+    let context = app_core::network::ReadContext::current();
+    let fetch_range = |start: u64, end: u64| -> Vec<(u64, Result<PagedBatch<T>, RequestError>)> {
+        let count = usize::try_from(end.saturating_sub(start).saturating_add(1)).unwrap_or(workers);
+        let threads = workers.min(count).max(1);
+        let next = AtomicU64::new(start);
+        let earliest_error = AtomicU64::new(u64::MAX);
+        let results = Mutex::new(Vec::with_capacity(count));
+        thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    context.run(|| {
+                        loop {
+                            if context.cancelled() {
+                                break;
+                            }
+                            let page = next.fetch_add(1, Ordering::Relaxed);
+                            if page > end || page >= earliest_error.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let result = fetch(page);
+                            if result.is_err() {
+                                earliest_error.fetch_min(page, Ordering::Relaxed);
+                            }
+                            let mut guard =
+                                results.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            guard.push((page, result));
+                        }
+                    });
+                });
+            }
+        });
+        let mut collected = results.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+        collected.sort_unstable_by_key(|(page, _)| *page);
+        collected
+    };
+
+    let mut next_page = 2_u64;
+    if let Some(total) = first.total
+        && page_size > 0
+    {
+        let planned_last = total
+            .div_ceil(page_size)
+            .min(next_page.saturating_add(MAX_PLANNED_PAGES - 1));
+        if planned_last >= next_page {
+            let pages = fetch_range(next_page, planned_last);
+            if context.cancelled() {
+                return Err(http_error(HttpError::Cancelled));
+            }
+            for (_, result) in pages {
+                let batch = result?;
+                items.extend(batch.items);
+                if !batch.has_more {
+                    return Ok(items);
+                }
+            }
+            next_page = planned_last.saturating_add(1);
+        }
+    }
+
+    loop {
+        if context.cancelled() {
+            return Err(http_error(HttpError::Cancelled));
+        }
+        let batch_end = next_page.saturating_add(workers as u64 - 1);
+        let pages = fetch_range(next_page, batch_end);
+        if context.cancelled() {
+            return Err(http_error(HttpError::Cancelled));
+        }
+        for (_, result) in pages {
+            let batch = result?;
+            items.extend(batch.items);
+            if !batch.has_more {
+                return Ok(items);
+            }
+        }
+        next_page = batch_end
+            .checked_add(1)
+            .ok_or_else(|| RequestError::InvalidResponse("分页页码超出范围。".into()))?;
     }
 }
 
@@ -879,63 +1006,9 @@ fn cover_url(url: &str) -> Option<Url> {
     sized_cover_url(url, CoverSize::VIDEO)
 }
 
-fn cover_dimensions(size: CoverSize) -> (u16, u16) {
-    const VIDEO_WIDTHS: &[u16] = &[
-        96, 112, 128, 144, 160, 176, 192, 224, 256, 288, 320, 384, 448, 512, 576, 640, 704, 768, 864,
-        960, 1088, 1216, 1360, 1536,
-    ];
-    const POSTER_WIDTHS: &[u16] = &[
-        96, 108, 120, 144, 168, 192, 216, 240, 288, 336, 360, 432, 504, 576, 648, 720, 816, 912, 1020,
-        1152, 1296, 1440, 1536,
-    ];
-    let (width, height) = (size.width.get(), size.height.get());
-    if width < 96 {
-        return (width, height);
-    }
-    if width == height {
-        let step = if width < 192 { 8 } else { 16 };
-        let side = width.checked_next_multiple_of(step).unwrap_or(width);
-        return (side, side);
-    }
-    let (widths, x, y) = if size.is_video() {
-        (VIDEO_WIDTHS, 16, 9)
-    } else if (u32::from(width) * 4).abs_diff(u32::from(height) * 3) <= 5 {
-        (POSTER_WIDTHS, 3, 4)
-    } else {
-        return (width, height);
-    };
-    widths
-        .iter()
-        .map(|&w| (w, w / x * y))
-        .find(|&(w, h)| w >= width && h >= height)
-        .unwrap_or((width, height))
-}
-
-pub fn sized_cover_url(url: &str, size: CoverSize) -> Option<Url> {
-    let (width, height) = cover_dimensions(size);
-    Some(resize_cover_url(image_url(url)?, &format!("{width}w_{height}h_1c")))
-}
-
-fn resize_cover_url(mut url: Url, resize: &str) -> Url {
-    let path = url.path();
-    let path = path
-        .split_once('@')
-        .and_then(|(original, suffix)| {
-            let dimensions = suffix.strip_suffix("_1c.webp")?;
-            let (width, height) = dimensions.split_once("w_")?;
-            width.parse::<std::num::NonZeroU16>().ok()?;
-            height.strip_suffix('h')?.parse::<std::num::NonZeroU16>().ok()?;
-            Some(original)
-        })
-        .unwrap_or(path);
-    let is_image = path.ends_with(".jpg")
-        || path.ends_with(".jpeg")
-        || path.ends_with(".png")
-        || path.ends_with(".webp");
-    if bili_image_host(&url) && is_image && !path.contains('@') && url.query().is_none() {
-        url.set_path(&format!("{path}@{resize}.webp"));
-    }
-    url
+fn avatar_url(url: &str) -> Option<Url> {
+    let side = std::num::NonZeroU16::new(128)?;
+    sized_cover_url(url, CoverSize { width: side, height: side })
 }
 
 fn http_error(error: HttpError) -> RequestError {
@@ -996,10 +1069,7 @@ fn api_error(code: i32, message: Option<String>) -> RequestError {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CoverSize, Detail, Envelope, HttpError, RequestError, canonical_bvid, http_error,
-        links::VideoLink, original_image_url, sized_cover_url,
-    };
+    use super::{Detail, Envelope, HttpError, RequestError, canonical_bvid, http_error, links::VideoLink};
 
     #[test]
     fn required_data_distinguishes_invalid_responses_from_platform_rejection() {
@@ -1130,66 +1200,6 @@ mod tests {
                 error.to_string(),
                 "哔哩哔哩限制了此内容的播放，请在 B 站查看大会员或地区要求。"
             );
-        }
-    }
-
-    fn cover_size(width: u16, height: u16) -> CoverSize {
-        CoverSize {
-            width: width.try_into().unwrap(),
-            height: height.try_into().unwrap(),
-        }
-    }
-
-    #[test]
-    fn nearby_cover_sizes_share_cdn_requests_without_changing_crops() {
-        let cover = "//i0.hdslb.com/cover.jpg";
-        let request = |width, height| sized_cover_url(cover, cover_size(width, height)).unwrap();
-        for (width, height) in [(384, 512), (398, 529), (423, 564), (432, 576)] {
-            assert_eq!(request(width, height).path(), "/cover.jpg@432w_576h_1c.webp");
-        }
-        assert_ne!(request(433, 577), request(432, 576));
-        assert_eq!(request(433, 244), request(434, 244));
-        assert_eq!(request(192, 109), request(193, 109));
-        assert_eq!(request(575, 323), request(576, 324));
-        assert_eq!(request(612, 345), request(640, 360));
-        for side in 369..=384 {
-            assert_eq!(request(side, side), request(384, 384));
-        }
-        assert_ne!(request(385, 385), request(384, 384));
-        assert_eq!(request(376, 375).path(), "/cover.jpg@376w_375h_1c.webp");
-        assert_eq!(request(384, 384).path(), "/cover.jpg@384w_384h_1c.webp");
-        assert_eq!(request(384, 480).path(), "/cover.jpg@384w_480h_1c.webp");
-    }
-
-    #[test]
-    fn display_sizes_replace_prior_cover_crops_without_rewriting_other_transforms() {
-        let cover = "//i0.hdslb.com/cover.jpg@300w_400h_1c.webp";
-        assert_eq!(
-            sized_cover_url(cover, cover_size(240, 320)).unwrap().as_str(),
-            "https://i0.hdslb.com/cover.jpg@240w_320h_1c.webp"
-        );
-        for url in [
-            "https://i0.hdslb.com/cover.jpg@300w_400h_1c.webp?token=fixture",
-            "https://example.com/cover.jpg@300w_400h_1c.webp",
-            "https://i0.hdslb.com/cover.jpg@other.webp",
-        ] {
-            assert_eq!(sized_cover_url(url, cover_size(240, 320)).unwrap().as_str(), url);
-        }
-    }
-
-    #[test]
-    fn uses_the_original_bilibili_image_for_cover_exports() {
-        assert_eq!(
-            original_image_url("//i0.hdslb.com/bfs/archive/cover.jpg@640w_360h_1c.webp")
-                .unwrap()
-                .as_str(),
-            "https://i0.hdslb.com/bfs/archive/cover.jpg"
-        );
-        for url in [
-            "https://i0.hdslb.com/bfs/archive/cover.jpg@640w.webp?token=fixture",
-            "https://example.com/cover.jpg@640w.webp",
-        ] {
-            assert_eq!(original_image_url(url).unwrap().as_str(), url);
         }
     }
 
@@ -1354,5 +1364,700 @@ mod tests {
             VideoLink::parse("https://www.bilibili.com/video/av64831882?p=2").unwrap()
         );
         assert_eq!(episodes[2].link, VideoLink::parse("BV1Q541167Qg").unwrap());
+    }
+
+    mod api_batch_cache_tests {
+        use std::{
+            collections::HashMap,
+            convert::Infallible,
+            net::SocketAddr,
+            num::NonZeroU64,
+            sync::{
+                Arc, Mutex,
+                atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+            },
+            thread,
+            time::SystemTime,
+        };
+
+        use app_core::{
+            Catalog, NetworkPrefs,
+            accounts::{Account, Cookies, LoginMethod, Session},
+            cache::{CacheStats, Key, ResponseCache},
+            danmaku::DanmakuService,
+            favorites::{Favorites, SubscriptionId},
+            feed::FeedActions,
+            history::{WatchPoint, WatchProgress},
+            links::{Bvid, VideoId},
+            list::{HistoryKey, Library, WatchLaterCleanup, WatchLaterTransfer},
+            network::{Priority, ReadScope},
+            space::relations::{ConnectionEdit, RelationEdit, RelationList, RelationshipChange},
+            subtitles::Subtitles,
+            timeline::Timeline,
+            video::VideoAccount,
+            watch_sync::{WatchRemote, WatchReport},
+        };
+        use http::{HeaderValue, Request, Response, StatusCode};
+        use http_body_util::Full;
+        use hyper::{
+            body::{Bytes, Incoming},
+            server::conn::http1,
+            service::service_fn,
+        };
+        use hyper_util::rt::TokioIo;
+        use serde_json::json;
+        use tokio::net::TcpListener;
+
+        use crate::bilibili::{Api, space::SpaceClient};
+
+        struct StubCache(AtomicU64);
+
+        impl ResponseCache for StubCache {
+            fn stats(&self) -> CacheStats {
+                CacheStats {
+                    image_bytes: 0,
+                    network_bytes: 0,
+                    memory_bytes: 0,
+                    disk_bytes: 0,
+                    max_bytes: 64 * 1024 * 1024,
+                }
+            }
+            fn generation(&self) -> u64 {
+                self.0.load(Ordering::Relaxed)
+            }
+            fn clear(&self) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+            fn set_max_bytes(&self, _: u64) {}
+            fn set_persist_enabled(&self, _: bool) {}
+            fn lookup(&self, _: Key) -> (u64, Option<Arc<[u8]>>) {
+                (self.generation(), None)
+            }
+            fn store(&self, _: u64, _: Key, _: Arc<[u8]>, _: SystemTime) {}
+        }
+
+        struct MockState {
+            requests: Mutex<HashMap<String, usize>>,
+            omit_fav_count: AtomicBool,
+            fail_fav: AtomicBool,
+            fail_writes: AtomicBool,
+            guest_nav_no_keys: AtomicBool,
+            fav_total: AtomicUsize,
+            watch_later_total: AtomicUsize,
+            mutual_total: AtomicUsize,
+            quiet_total: AtomicUsize,
+            last_play_time: AtomicU64,
+        }
+
+        impl MockState {
+            fn new() -> Self {
+                Self {
+                    requests: Mutex::new(HashMap::new()),
+                    omit_fav_count: AtomicBool::new(false),
+                    fail_fav: AtomicBool::new(false),
+                    fail_writes: AtomicBool::new(false),
+                    guest_nav_no_keys: AtomicBool::new(false),
+                    fav_total: AtomicUsize::new(85),
+                    watch_later_total: AtomicUsize::new(85),
+                    mutual_total: AtomicUsize::new(85),
+                    quiet_total: AtomicUsize::new(45),
+                    last_play_time: AtomicU64::new(12_000),
+                }
+            }
+
+            fn count(&self, path: &str) -> usize {
+                *self.requests.lock().unwrap().get(path).unwrap_or(&0)
+            }
+
+            fn total_requests(&self) -> usize {
+                self.requests.lock().unwrap().values().sum()
+            }
+
+            fn reset(&self) {
+                self.requests.lock().unwrap().clear();
+            }
+        }
+
+        struct MockApi {
+            addr: SocketAddr,
+            state: Arc<MockState>,
+            stop: Option<tokio::sync::oneshot::Sender<()>>,
+            thread: Option<thread::JoinHandle<()>>,
+        }
+
+        impl Drop for MockApi {
+            fn drop(&mut self) {
+                if let Some(stop) = self.stop.take() {
+                    let _ = stop.send(());
+                }
+                if let Some(thread) = self.thread.take() {
+                    let _ = thread.join();
+                }
+            }
+        }
+
+        impl MockApi {
+            fn start() -> Self {
+                let state = Arc::new(MockState::new());
+                let server_state = Arc::clone(&state);
+                let (addr_tx, addr_rx) = std::sync::mpsc::channel();
+                let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel();
+                let thread = thread::spawn(move || {
+                    let rt = tokio::runtime::Builder::new_multi_thread()
+                        .worker_threads(2)
+                        .enable_all()
+                        .build()
+                        .unwrap();
+                    rt.block_on(async move {
+                        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                        let _ = addr_tx.send(listener.local_addr().unwrap());
+                        loop {
+                            tokio::select! {
+                                _ = &mut stop_rx => break,
+                                accepted = listener.accept() => {
+                                    let Ok((stream, _)) = accepted else { break };
+                                    let st = Arc::clone(&server_state);
+                                    tokio::spawn(async move {
+                                        let io = TokioIo::new(stream);
+                                        let svc = service_fn(move |req| {
+                                            let st = Arc::clone(&st);
+                                            async move { serve(req, st).await }
+                                        });
+                                        let _ = http1::Builder::new()
+                                            .keep_alive(true)
+                                            .serve_connection(io, svc)
+                                            .await;
+                                    });
+                                }
+                            }
+                        }
+                    });
+                });
+                let addr = addr_rx.recv().unwrap();
+                Self {
+                    addr,
+                    state,
+                    stop: Some(stop_tx),
+                    thread: Some(thread),
+                }
+            }
+
+            fn api(&self) -> Api {
+                let prefs = NetworkPrefs { http2: false, retry_count: 0, ..Default::default() };
+                let mut api = Api::with_network(
+                    &prefs,
+                    Arc::new(StubCache(AtomicU64::new(1))),
+                    crate::MediaBudget::Standard,
+                    "0.0.0",
+                );
+                api.transport.api_origin = Some(format!("http://{}", self.addr));
+                api
+            }
+        }
+
+        async fn serve(
+            req: Request<Incoming>,
+            state: Arc<MockState>,
+        ) -> Result<Response<Full<Bytes>>, Infallible> {
+            let path = req.uri().path().to_owned();
+            let params: HashMap<String, String> = req
+                .uri()
+                .query()
+                .map(|q| {
+                    url::form_urlencoded::parse(q.as_bytes())
+                        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let has_cookie = req.headers().contains_key(http::header::COOKIE);
+            *state.requests.lock().unwrap().entry(path.clone()).or_insert(0) += 1;
+
+            let body = match path.as_str() {
+                "/x/web-interface/nav" => {
+                    if !has_cookie && state.guest_nav_no_keys.load(Ordering::Relaxed) {
+                        json!({ "code": -101, "data": {} }).to_string()
+                    } else {
+                        json!({
+                            "code": if has_cookie { 0 } else { -101 },
+                            "data": {
+                                "wbi_img": {
+                                    "img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+                                    "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"
+                                }
+                            }
+                        })
+                        .to_string()
+                    }
+                }
+                "/x/v3/fav/folder/collected/list" => {
+                    if state.fail_fav.load(Ordering::Relaxed) {
+                        json!({ "code": -500, "message": "temporary error" }).to_string()
+                    } else {
+                        let up_mid: u64 = params.get("up_mid").and_then(|v| v.parse().ok()).unwrap_or(1);
+                        let pn: usize = params.get("pn").and_then(|v| v.parse().ok()).unwrap_or(1);
+                        let ps: usize = params.get("ps").and_then(|v| v.parse().ok()).unwrap_or(20);
+                        let total = state.fav_total.load(Ordering::Relaxed);
+                        let start = (pn.saturating_sub(1)) * ps;
+                        let end = (start + ps).min(total);
+                        let base = up_mid * 1000;
+                        let list: Vec<_> = (start..end)
+                            .map(|i| json!({ "id": base + i as u64 + 1, "type": 21, "state": 0 }))
+                            .collect();
+                        let mut data = json!({ "list": list, "has_more": end < total });
+                        if !state.omit_fav_count.load(Ordering::Relaxed) {
+                            data["count"] = json!(total);
+                        }
+                        json!({ "code": 0, "data": data }).to_string()
+                    }
+                }
+                "/x/v2/history/toview/web" => {
+                    let pn: usize = params.get("pn").and_then(|v| v.parse().ok()).unwrap_or(1);
+                    let ps: usize = params.get("ps").and_then(|v| v.parse().ok()).unwrap_or(20);
+                    let total = state.watch_later_total.load(Ordering::Relaxed);
+                    let start = (pn.saturating_sub(1)) * ps;
+                    let end = (start + ps).min(total);
+                    let list: Vec<_> =
+                        (start..end).map(|i| json!({ "aid": 20_000 + i as u64 })).collect();
+                    json!({ "code": 0, "data": { "count": total, "list": list } }).to_string()
+                }
+                "/x/relation/friends" | "/x/relation/whispers" => {
+                    let total = if path.ends_with("friends") {
+                        state.mutual_total.load(Ordering::Relaxed)
+                    } else {
+                        state.quiet_total.load(Ordering::Relaxed)
+                    };
+                    let base = if path.ends_with("friends") {
+                        100_000_u64
+                    } else {
+                        200_000_u64
+                    };
+                    let list: Vec<_> = (0..total)
+                        .map(|i| json!({ "mid": base + i as u64 + 1, "uname": format!("u{i}") }))
+                        .collect();
+                    json!({ "code": 0, "data": { "list": list, "total": total } }).to_string()
+                }
+                "/x/player/wbi/v2" | "/x/player/v2" => {
+                    let cid: u64 = params.get("cid").and_then(|v| v.parse().ok()).unwrap_or(11);
+                    let login_mid = if has_cookie { 42 } else { 0 };
+                    let subtitles = if has_cookie && path.ends_with("/wbi/v2") {
+                        json!([{
+                            "lan": "zh-CN",
+                            "lan_doc": "中文",
+                            "subtitle_url": "//i0.hdslb.com/sub.json",
+                            "type": 0
+                        }])
+                    } else {
+                        json!([])
+                    };
+                    json!({
+                        "code": 0,
+                        "data": {
+                            "aid": 64831882,
+                            "cid": cid,
+                            "login_mid": login_mid,
+                            "last_play_cid": cid,
+                            "last_play_time": state.last_play_time.load(Ordering::Relaxed),
+                            "subtitle": { "subtitles": subtitles },
+                            "view_points": [{ "type": 2, "from": 0, "to": 30, "content": "Intro" }],
+                            "dm_mask": { "cid": cid, "fps": 30, "mask_url": "" }
+                        }
+                    })
+                    .to_string()
+                }
+                "/x/v3/fav/season/fav"
+                | "/x/v3/fav/season/unfav"
+                | "/x/v2/history/toview/add"
+                | "/x/v2/history/toview/v2/dels"
+                | "/x/v2/history/toview/clear"
+                | "/x/v2/history/toview/copy"
+                | "/x/v2/history/toview/move"
+                | "/x/v2/history/delete"
+                | "/x/v2/history/clear"
+                | "/x/relation/modify"
+                | "/x/v2/history/report" => {
+                    if state.fail_writes.load(Ordering::Relaxed) {
+                        return Ok(Response::builder()
+                            .status(StatusCode::INTERNAL_SERVER_ERROR)
+                            .header("content-type", "application/json")
+                            .body(Full::new(Bytes::from_static(b"{}")))
+                            .unwrap());
+                    }
+                    json!({ "code": 0, "data": null }).to_string()
+                }
+                _ => json!({ "code": -404, "message": "not found" }).to_string(),
+            };
+            Ok(Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "application/json")
+                .body(Full::new(Bytes::from(body)))
+                .unwrap())
+        }
+
+        #[test]
+        fn favorite_subscriptions_cache_isolates_accounts_and_invalidates_on_write_and_clear() {
+            let server = MockApi::start();
+            let api = server.api();
+            let cookie_a = HeaderValue::from_static("SESSDATA=acct_a; bili_jct=csrf_a");
+            let cookie_b = HeaderValue::from_static("SESSDATA=acct_b; bili_jct=csrf_b");
+            let acct_a = VideoAccount {
+                mid: NonZeroU64::new(1).unwrap(),
+                cookie: &cookie_a,
+                csrf: Some("csrf_a"),
+                access_key: None,
+            };
+            let acct_b = VideoAccount {
+                mid: NonZeroU64::new(2).unwrap(),
+                cookie: &cookie_b,
+                csrf: Some("csrf_b"),
+                access_key: None,
+            };
+
+            let target_a = SubscriptionId::Season(NonZeroU64::new(1085).unwrap());
+            let target_b = SubscriptionId::Season(NonZeroU64::new(2085).unwrap());
+            let missing = SubscriptionId::Season(NonZeroU64::new(999_999).unwrap());
+
+            assert!(api.is_favorite_subscription(&acct_a, target_a).unwrap());
+            assert_eq!(server.state.count("/x/v3/fav/folder/collected/list"), 5);
+            assert!(!api.is_favorite_subscription(&acct_a, missing).unwrap());
+            assert!(!api.is_favorite_subscription(&acct_a, target_b).unwrap());
+            assert_eq!(server.state.count("/x/v3/fav/folder/collected/list"), 5);
+
+            assert!(api.is_favorite_subscription(&acct_b, target_b).unwrap());
+            assert_eq!(server.state.count("/x/v3/fav/folder/collected/list"), 10);
+
+            api.set_favorite_subscription(&acct_a, target_a, false).unwrap();
+            server.state.reset();
+            assert!(api.is_favorite_subscription(&acct_b, target_b).unwrap());
+            assert_eq!(server.state.count("/x/v3/fav/folder/collected/list"), 0);
+            assert!(api.is_favorite_subscription(&acct_a, target_a).unwrap());
+            assert_eq!(server.state.count("/x/v3/fav/folder/collected/list"), 5);
+
+            api.clear_cache();
+            server.state.omit_fav_count.store(true, Ordering::Relaxed);
+            server.state.fail_fav.store(true, Ordering::Relaxed);
+            assert!(api.is_favorite_subscription(&acct_a, target_a).is_err());
+            server.state.fail_fav.store(false, Ordering::Relaxed);
+            server.state.reset();
+            assert!(api.is_favorite_subscription(&acct_a, target_a).unwrap());
+            assert!(server.state.count("/x/v3/fav/folder/collected/list") >= 5);
+            let after_refill = server.state.count("/x/v3/fav/folder/collected/list");
+            assert!(api.is_favorite_subscription(&acct_a, target_a).unwrap());
+            assert_eq!(server.state.count("/x/v3/fav/folder/collected/list"), after_refill);
+        }
+
+        #[test]
+        fn watch_later_contains_cache_invalidates_on_mutations_but_not_copy() {
+            let server = MockApi::start();
+            let api = server.api();
+            let cookie = HeaderValue::from_static("SESSDATA=wl_acct; bili_jct=wl_csrf");
+            let uid = NonZeroU64::new(42).unwrap();
+            let present = NonZeroU64::new(20_084).unwrap();
+            let missing = NonZeroU64::new(999_999).unwrap();
+
+            assert!(api.watch_later_contains(&cookie, present).unwrap());
+            assert_eq!(server.state.count("/x/v2/history/toview/web"), 5);
+            assert!(!api.watch_later_contains(&cookie, missing).unwrap());
+            assert_eq!(server.state.count("/x/v2/history/toview/web"), 5);
+
+            api.transfer_watch_later(
+                &cookie,
+                "wl_csrf",
+                &[present],
+                NonZeroU64::MIN,
+                WatchLaterTransfer::Copy,
+                uid,
+            )
+            .unwrap();
+            assert!(api.watch_later_contains(&cookie, present).unwrap());
+            assert_eq!(server.state.count("/x/v2/history/toview/web"), 5);
+
+            for mutate in [
+                Box::new(|api: &Api| api.watch_later(&cookie, "wl_csrf", &VideoId::Av(present)))
+                    as Box<dyn Fn(&Api) -> Result<(), app_core::RequestError>>,
+                Box::new(|api: &Api| api.delete_watch_later(&cookie, "wl_csrf", &[present])),
+                Box::new(|api: &Api| {
+                    api.clear_watch_later(&cookie, "wl_csrf", WatchLaterCleanup::Completed)
+                }),
+                Box::new(|api: &Api| {
+                    api.transfer_watch_later(
+                        &cookie,
+                        "wl_csrf",
+                        &[present],
+                        NonZeroU64::MIN,
+                        WatchLaterTransfer::Move,
+                        uid,
+                    )
+                }),
+            ] {
+                mutate(&api).unwrap();
+                server.state.reset();
+                assert!(api.watch_later_contains(&cookie, present).unwrap());
+                assert_eq!(server.state.count("/x/v2/history/toview/web"), 5);
+            }
+
+            api.clear_cache();
+            server.state.reset();
+            assert!(api.watch_later_contains(&cookie, present).unwrap());
+            assert_eq!(server.state.count("/x/v2/history/toview/web"), 5);
+        }
+
+        #[test]
+        fn mutual_fans_and_quiet_following_cache_and_invalidate_on_relation_edits() {
+            let server = MockApi::start();
+            let api = server.api();
+            let uid = NonZeroU64::new(42).unwrap();
+            let target = NonZeroU64::new(99).unwrap();
+            let cookies = Cookies::parse("SESSDATA=rel_sess; bili_jct=rel_csrf").unwrap();
+            let session = Session::new(
+                Account {
+                    mid: uid,
+                    name: "user".into(),
+                    method: LoginMethod::Cookie,
+                },
+                cookies,
+                None,
+            );
+            let space = SpaceClient::new(api.clone(), Some(session), None);
+
+            let mut total_mutual = 0;
+            for page in 1..=5_u64 {
+                let result = space
+                    .relation_list(&RelationList::MutualFans(uid), NonZeroU64::new(page).unwrap())
+                    .unwrap();
+                assert_eq!(result.has_more, page < 5);
+                total_mutual += result.users.len();
+            }
+            assert_eq!(total_mutual, 85);
+            assert_eq!(server.state.count("/x/relation/friends"), 1);
+
+            let mut total_quiet = 0;
+            for page in 1..=3_u64 {
+                let result = space
+                    .relation_list(&RelationList::QuietFollowing(uid), NonZeroU64::new(page).unwrap())
+                    .unwrap();
+                assert_eq!(result.has_more, page < 3);
+                total_quiet += result.users.len();
+            }
+            assert_eq!(total_quiet, 45);
+            assert_eq!(server.state.count("/x/relation/whispers"), 1);
+
+            space
+                .edit_relations(uid, RelationEdit::Relationship(target, RelationshipChange::Unfollow))
+                .unwrap();
+            server.state.reset();
+            let _ = space
+                .relation_list(&RelationList::MutualFans(uid), NonZeroU64::MIN)
+                .unwrap();
+            let _ = space
+                .relation_list(&RelationList::QuietFollowing(uid), NonZeroU64::MIN)
+                .unwrap();
+            assert_eq!(server.state.count("/x/relation/friends"), 1);
+            assert_eq!(server.state.count("/x/relation/whispers"), 1);
+
+            let batch = space
+                .edit_connections(
+                    uid,
+                    ConnectionEdit::Relationship(RelationshipChange::RemoveFan),
+                    [target].into(),
+                )
+                .unwrap();
+            assert_eq!(batch.completed.len(), 1);
+            server.state.reset();
+            let _ = space
+                .relation_list(&RelationList::MutualFans(uid), NonZeroU64::MIN)
+                .unwrap();
+            assert_eq!(server.state.count("/x/relation/friends"), 1);
+
+            api.clear_cache();
+            server.state.reset();
+            let _ = space
+                .relation_list(&RelationList::MutualFans(uid), NonZeroU64::MIN)
+                .unwrap();
+            assert_eq!(server.state.count("/x/relation/friends"), 1);
+        }
+
+        #[test]
+        fn video_open_consumers_share_single_player_request_with_guest_fallback_and_invalidation() {
+            let server = MockApi::start();
+            let api = server.api();
+            let uid = NonZeroU64::new(42).unwrap();
+            let bvid = Bvid::parse("BV1B7411m7LV").unwrap();
+            let cid = NonZeroU64::new(11).unwrap();
+            let other_cid = NonZeroU64::new(22).unwrap();
+            let cookie = HeaderValue::from_static("SESSDATA=play_sess; bili_jct=play_csrf");
+
+            thread::scope(|scope| {
+                let h1 = scope.spawn(|| api.read_watch_point(uid, &bvid, cid, &cookie).unwrap());
+                let h2 = scope.spawn(|| {
+                    api.subtitle_tracks(&bvid, NonZeroU64::new(64831882), cid, Some(&cookie))
+                        .unwrap()
+                });
+                let h3 = scope.spawn(|| api.video_chapters(&bvid, cid, Some(&cookie)).unwrap());
+                let h4 = scope.spawn(|| api.danmaku_mask(&bvid, cid, Some(&cookie)).unwrap());
+                let h5 = scope.spawn(|| api.last_watched_part(&bvid, cid, &cookie).unwrap());
+                assert_eq!(
+                    h1.join().unwrap(),
+                    Some(WatchPoint {
+                        cid,
+                        progress: WatchProgress::At(std::time::Duration::from_secs(12)),
+                    })
+                );
+                assert_eq!(h2.join().unwrap().len(), 1);
+                assert_eq!(h3.join().unwrap().len(), 1);
+                assert!(h4.join().unwrap().is_none());
+                assert_eq!(h5.join().unwrap(), Some(cid));
+            });
+            assert_eq!(server.state.count("/x/player/wbi/v2"), 1);
+            assert_eq!(server.state.count("/x/player/v2"), 0);
+
+            assert_eq!(api.video_chapters(&bvid, cid, Some(&cookie)).unwrap().len(), 1);
+            assert_eq!(server.state.count("/x/player/wbi/v2"), 1);
+
+            assert_eq!(api.video_chapters(&bvid, other_cid, Some(&cookie)).unwrap().len(), 1);
+            assert_eq!(server.state.count("/x/player/wbi/v2"), 2);
+
+            server.state.last_play_time.store(45_000, Ordering::Relaxed);
+            api.report_watch(
+                &WatchReport {
+                    season: None,
+                    bvid: bvid.clone(),
+                    aid: NonZeroU64::new(64831882).unwrap(),
+                    point: WatchPoint {
+                        cid,
+                        progress: WatchProgress::At(std::time::Duration::from_secs(45)),
+                    },
+                },
+                &cookie,
+                "play_csrf",
+            )
+            .unwrap();
+            assert_eq!(
+                api.read_watch_point(uid, &bvid, cid, &cookie).unwrap(),
+                Some(WatchPoint {
+                    cid,
+                    progress: WatchProgress::At(std::time::Duration::from_secs(45)),
+                })
+            );
+            assert_eq!(server.state.count("/x/player/wbi/v2"), 3);
+
+            server.state.reset();
+            assert_eq!(api.video_chapters(&bvid, cid, None).unwrap().len(), 1);
+            assert!(api.danmaku_mask(&bvid, cid, None).unwrap().is_none());
+            assert_eq!(server.state.count("/x/player/wbi/v2"), 1);
+            assert_eq!(server.state.count("/x/player/v2"), 0);
+
+            api.clear_cache();
+            server.state.guest_nav_no_keys.store(true, Ordering::Relaxed);
+            server.state.reset();
+            assert_eq!(api.video_chapters(&bvid, cid, None).unwrap().len(), 1);
+            assert!(api.danmaku_mask(&bvid, cid, None).unwrap().is_none());
+            assert_eq!(server.state.count("/x/player/wbi/v2"), 0);
+            assert_eq!(server.state.count("/x/player/v2"), 1);
+        }
+
+        #[test]
+        fn pre_cancelled_context_avoids_network_io_and_write_errors_still_invalidate() {
+            let server = MockApi::start();
+            let api = server.api();
+            let uid = NonZeroU64::new(42).unwrap();
+            let target = NonZeroU64::new(99).unwrap();
+            let bvid = Bvid::parse("BV1B7411m7LV").unwrap();
+            let cid = NonZeroU64::new(11).unwrap();
+            let cookie = HeaderValue::from_static("SESSDATA=cancel_sess; bili_jct=cancel_csrf");
+            let account = VideoAccount {
+                mid: uid,
+                cookie: &cookie,
+                csrf: Some("cancel_csrf"),
+                access_key: None,
+            };
+            let cookies = Cookies::parse("SESSDATA=cancel_sess; bili_jct=cancel_csrf").unwrap();
+            let session = Session::new(
+                Account {
+                    mid: uid,
+                    name: "user".into(),
+                    method: LoginMethod::Cookie,
+                },
+                cookies,
+                None,
+            );
+            let space = SpaceClient::new(api.clone(), Some(session), None);
+
+            let scope = ReadScope::default();
+            scope.cancel();
+            scope.context(Priority::Interactive).run(|| {
+                assert!(
+                    api.is_favorite_subscription(&account, SubscriptionId::Season(target))
+                        .is_err()
+                );
+                assert!(api.watch_later_contains(&cookie, target).is_err());
+                assert!(
+                    space
+                        .relation_list(&RelationList::MutualFans(uid), NonZeroU64::MIN)
+                        .is_err()
+                );
+                assert!(
+                    space
+                        .relation_list(&RelationList::QuietFollowing(uid), NonZeroU64::MIN)
+                        .is_err()
+                );
+                assert!(api.read_watch_point(uid, &bvid, cid, &cookie).is_err());
+                assert!(api.video_chapters(&bvid, cid, Some(&cookie)).is_err());
+            });
+            assert_eq!(server.state.total_requests(), 0);
+
+            assert!(api.read_watch_point(uid, &bvid, cid, &cookie).unwrap().is_some());
+            assert_eq!(server.state.count("/x/player/wbi/v2"), 1);
+
+            api.delete_history(
+                &cookie,
+                "cancel_csrf",
+                &[HistoryKey { business: "archive".into(), kid: cid }],
+            )
+            .unwrap();
+            assert!(api.read_watch_point(uid, &bvid, cid, &cookie).unwrap().is_some());
+            assert_eq!(server.state.count("/x/player/wbi/v2"), 2);
+
+            api.clear_history(&cookie, "cancel_csrf").unwrap();
+            assert!(api.read_watch_point(uid, &bvid, cid, &cookie).unwrap().is_some());
+            assert_eq!(server.state.count("/x/player/wbi/v2"), 3);
+
+            server.state.fail_writes.store(true, Ordering::Relaxed);
+            assert!(
+                api.report_watch(
+                    &WatchReport {
+                        season: None,
+                        bvid: bvid.clone(),
+                        aid: NonZeroU64::new(64831882).unwrap(),
+                        point: WatchPoint {
+                            cid,
+                            progress: WatchProgress::At(std::time::Duration::from_secs(30)),
+                        },
+                    },
+                    &cookie,
+                    "cancel_csrf",
+                )
+                .is_err()
+            );
+            assert!(api.read_watch_point(uid, &bvid, cid, &cookie).unwrap().is_some());
+            assert_eq!(server.state.count("/x/player/wbi/v2"), 4);
+
+            server.state.reset();
+            let _ = space
+                .relation_list(&RelationList::MutualFans(uid), NonZeroU64::MIN)
+                .unwrap();
+            assert_eq!(server.state.count("/x/relation/friends"), 1);
+            assert!(
+                space
+                    .edit_relations(
+                        uid,
+                        RelationEdit::Relationship(target, RelationshipChange::Unfollow),
+                    )
+                    .is_err()
+            );
+            let _ = space
+                .relation_list(&RelationList::MutualFans(uid), NonZeroU64::MIN)
+                .unwrap();
+            assert_eq!(server.state.count("/x/relation/friends"), 2);
+        }
     }
 }

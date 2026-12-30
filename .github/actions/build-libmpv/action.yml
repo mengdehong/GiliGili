@@ -3,24 +3,35 @@ description: Restore or build the playback libraries for the release target
 runs:
   using: composite
   steps:
+    - name: Resolve Windows playback library versions
+      id: windows-deps
+      if: runner.os == 'Windows'
+      shell: msys2 {0}
+      run: |
+        pkgs=(lcms2 zimg libass shaderc spirv-cross)
+        out=$(LC_ALL=C pacman -Si "${pkgs[@]/#/$MINGW_PACKAGE_PREFIX-}" | awk '/^Version[[:space:]]*:/ {print $3}')
+        count=$(printf '%s\n' "$out" | awk 'NF {n++} END {print n + 0}')
+        test "$count" -eq "${#pkgs[@]}"
+        versions=$(printf '%s\n' "$out" | tr -d '\r' | paste -sd- - | tr ',:' '__')
+        echo "versions=$versions" >> "$GITHUB_OUTPUT"
+
     - name: Configure playback libraries
       id: playback-deps
       shell: bash
       run: |
         case "$RUNNER_OS" in
-          Linux) packages=(fribidi harfbuzz freetype2 fontconfig gnutls libva vdpau alsa libpulse) ;;
+          Linux)
+            packages=(fribidi harfbuzz freetype2 fontconfig gnutls libva vdpau alsa libpulse)
+            versions=$(pkg-config --modversion lcms2 zimg "${packages[@]}" | tr -d '\r' | paste -sd- -)
+            ;;
           macOS)
             versions=$(plutil -extract LSMinimumSystemVersion raw scripts/desktop/macos/Info.plist)
             echo "MACOSX_DEPLOYMENT_TARGET=$versions" >> "$GITHUB_ENV"
             ;;
           Windows)
-            export PATH="$(cygpath -u "$MINGW_BIN"):$PATH"
-            packages=(libass shaderc spirv-cross-c-shared)
+            versions="${{ steps.windows-deps.outputs.versions }}"
             ;;
         esac
-        if [[ "$RUNNER_OS" != macOS ]]; then
-          versions=$(pkg-config --modversion lcms2 zimg "${packages[@]}" | tr -d '\r' | paste -sd- -)
-        fi
         echo "platform=$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
         echo "versions=$versions" >> "$GITHUB_OUTPUT"
         mpv="$RUNNER_TEMP/mpv"
@@ -40,7 +51,41 @@ runs:
     - name: Install macOS playback build tools
       if: steps.library.outputs.cache-hit != 'true' && runner.os == 'macOS' && runner.arch == 'ARM64' && runner.environment == 'github-hosted'
       shell: bash
-      run: brew install autoconf automake libtool pkgconf ninja
+      run: |
+        pkgs=(autoconf automake libtool pkgconf ninja)
+        if [[ "$RUST_TARGET" == x86_64-* ]]; then
+          pkgs+=(nasm)
+        fi
+        brew install "${pkgs[@]}"
+
+    - name: Install Intel macOS playback build tools
+      if: steps.library.outputs.cache-hit != 'true' && runner.os == 'macOS' && runner.arch == 'X64' && runner.environment == 'github-hosted'
+      shell: bash
+      env:
+        MACPORTS_URL: https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
+        MACPORTS_SHA256: 87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63
+      run: |
+        if [[ ! -x /opt/local/bin/port ]]; then
+          installer="$RUNNER_TEMP/macports.pkg"
+          curl --fail --location --retry 3 --output "$installer" "$MACPORTS_URL"
+          printf '%s  %s\n' "$MACPORTS_SHA256" "$installer" | shasum -a 256 --check
+          sudo installer -pkg "$installer" -target /
+          sudo /opt/local/bin/port -N sync
+        fi
+        sudo /opt/local/bin/port -N install autoconf automake libtool pkgconfig nasm ninja
+        echo /opt/local/bin >> "$GITHUB_PATH"
+
+    - name: Install Windows playback build tools
+      if: steps.library.outputs.cache-hit != 'true' && runner.os == 'Windows'
+      shell: msys2 {0}
+      run: |
+        packages=(vulkan-headers ninja pkgconf python python-jinja libass lcms2 zimg libiconv zlib shaderc spirv-cross)
+        if [[ $MSYSTEM == CLANGARM64 ]]; then
+          packages+=(clang llvm lld)
+        else
+          packages+=(nasm)
+        fi
+        bash scripts/desktop/windows/install-msys2 make diffutils tar xz curl "${packages[@]/#/$MINGW_PACKAGE_PREFIX-}"
 
     - name: Cache libmpv sources
       if: steps.library.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
@@ -59,7 +104,7 @@ runs:
         fi
         args=()
         if [[ $RUNNER_OS == macOS ]]; then args=(--target "$RUST_TARGET"); fi
-        cargo run --locked -p xtask "${args[@]}" -- build-libmpv "${{ steps.playback-deps.outputs.root }}"
+        cargo run --profile ci --locked -p xtask "${args[@]}" -- build-libmpv "${{ steps.playback-deps.outputs.root }}"
 
     - name: Save playback library before building the app
       if: steps.library.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'

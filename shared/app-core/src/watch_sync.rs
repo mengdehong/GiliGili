@@ -1,15 +1,18 @@
 use std::{
     num::{NonZeroU32, NonZeroU64},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use http::HeaderValue;
-use media_core::playback::{Phase, Status};
+use media_core::{
+    playback::{Phase, Status},
+    time::Instant,
+};
 
 use crate::{
     Application, RequestError, VideoPart,
     accounts::{AccountScope, Buvid, Identity, Purpose, Session},
-    history::{RemotePlaybackActivity, WatchPoint, WatchProgress},
+    history::{RemotePlaybackActivity, WatchPoint, WatchProgress, resumable_position},
     links::Bvid,
     list::{HistoryPosition, Progress},
 };
@@ -252,7 +255,7 @@ pub fn resolve_resume(
         WatchProgress::At(position) if part.duration.is_some_and(|duration| position > duration) => {
             return None;
         }
-        WatchProgress::At(position) => position,
+        WatchProgress::At(position) => resumable_position(position).unwrap_or(Duration::ZERO),
         WatchProgress::Completed => Duration::ZERO,
     };
     Some(ResolvedResume { cid: part.cid, part: part.number, position })
@@ -791,5 +794,35 @@ mod tests {
         );
         point.cid = NonZeroU64::new(3).unwrap();
         assert_eq!(resolve_resume(&parts, None, point), None);
+        point = WatchPoint {
+            cid: parts[1].cid,
+            progress: WatchProgress::At(Duration::from_millis(900)),
+        };
+        assert_eq!(
+            resolve_resume(&parts, None, point),
+            Some(ResolvedResume {
+                cid: parts[1].cid,
+                part: parts[1].number,
+                position: Duration::ZERO,
+            })
+        );
+        point.progress = WatchProgress::At(Duration::from_secs(4));
+        assert_eq!(
+            resolve_resume(&parts, None, point),
+            Some(ResolvedResume {
+                cid: parts[1].cid,
+                part: parts[1].number,
+                position: Duration::ZERO,
+            })
+        );
+        point.progress = WatchProgress::At(Duration::from_secs(5));
+        assert_eq!(
+            resolve_resume(&parts, None, point),
+            Some(ResolvedResume {
+                cid: parts[1].cid,
+                part: parts[1].number,
+                position: Duration::from_secs(5),
+            })
+        );
     }
 }

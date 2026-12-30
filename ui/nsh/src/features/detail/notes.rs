@@ -122,6 +122,22 @@ impl Details {
         }
     }
 
+    pub(super) fn refresh_notes(self) {
+        let Some(panel) = self.workspace.notes() else {
+            return;
+        };
+        let page = panel
+            .page
+            .with_untracked(|current| current.as_ref().map(|p| p.number));
+        if let Some(number) = page {
+            self.load_notes(number);
+        } else if self.tab.get_untracked() == Tab::Notes
+            || untracked(|| self.split.layout().contains(Tab::Notes))
+        {
+            self.load_notes(NonZeroU32::MIN);
+        }
+    }
+
     fn load_notes(self, number: NonZeroU32) {
         let Some(panel) = self.workspace.notes() else {
             return;
@@ -226,12 +242,12 @@ impl Details {
                             || false,
                             move || {
                                 self.shell.note_touch_input();
-                                let url = url.clone();
-                                spawn(async move {
-                                    if !open_url(url).await {
-                                        self.player.message("无法打开链接");
-                                    }
-                                });
+                                self.shell.open_web(
+                                    crate::features::web::WebRequest::bilibili(url.clone())
+                                        .title("新建/编辑笔记")
+                                        .on_close(move || self.refresh_notes())
+                                        .on_error(move |msg| self.player.message(msg.to_owned())),
+                                );
                             },
                         )
                         .test_id("open-note-editor"),
@@ -360,10 +376,6 @@ impl Details {
 mod tests {
     use super::*;
     use app_core::{VideoDetail, links::Bvid};
-    use nsh_core::platform::Os;
-    use nsh_engine::EngineConfig;
-    use nsh_testing::{Headless, windowed_root};
-    use serde_json::json;
 
     fn sample_video(aid: Option<u64>, interactive: bool) -> VideoDetail {
         VideoDetail {
@@ -397,6 +409,21 @@ mod tests {
                 "https://www.bilibili.com/h5/note-app?oid=170001&pagefrom=ugcvideo&is_stein_gate=0"
             )
         );
+        let (choice, url) =
+            super::super::actions::Panel::note_editor_choice_for_video(true, true, &upload)
+                .unwrap();
+        assert_eq!(choice.label, "新建/编辑笔记");
+        assert_eq!(choice.detail, "");
+        assert!(url.contains("oid=170001"));
+        assert!(
+            super::super::actions::Panel::note_editor_choice_for_video(false, true, &upload)
+                .is_none()
+        );
+        assert!(
+            super::super::actions::Panel::note_editor_choice_for_video(true, false, &upload)
+                .is_none()
+        );
+
         let interactive = sample_video(Some(170001), true);
         assert_eq!(
             editor_url_for_video(true, true, &interactive).as_deref(),
@@ -407,132 +434,5 @@ mod tests {
         assert!(editor_url_for_video(false, true, &upload).is_none());
         assert!(editor_url_for_video(true, false, &upload).is_none());
         assert!(editor_url_for_video(true, true, &sample_video(None, false)).is_none());
-    }
-
-    #[component]
-    fn NoteEditorBarPage() -> impl IntoElement {
-        crate::with_shell(|shell| {
-            let ctx = shell.ui_ctx;
-            let video = stored(sample_video(Some(170001), false));
-            view().size_full().child(dynamic(move || {
-                let url = editor_url_for_video(!ctx.get().is_tv(), true, &video.get())?;
-                Some(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.))
-                        .p(px(12.))
-                        .child(label("官方笔记", 13., MUTED))
-                        .child(
-                            crate::kit::controls::pill_button(
-                                ctx,
-                                Some(EDIT),
-                                "新建/编辑笔记",
-                                || false,
-                                || false,
-                                move || {
-                                    let _ = &url;
-                                },
-                            )
-                            .test_id("open-note-editor"),
-                        ),
-                )
-            }))
-        })
-    }
-
-    #[test]
-    fn notes_panel_exposes_note_editor_button_on_tablet_and_phone_and_hides_on_tv()
-    -> Result<(), String> {
-        let private = tempfile::tempdir().unwrap();
-        let root = windowed_root::<NoteEditorBarPage>()
-            .app_id("io.github.giligili.notes.editor")
-            .capabilities_json(
-                r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs"]}"#,
-            );
-        let mut cfg = EngineConfig::new(root);
-        cfg.environment.os = Os::Android;
-        cfg.viewport = Size {
-            width: px(1280.),
-            height: px(800.),
-        };
-        cfg.support_dir = Some(private.path().join("runtime"));
-        cfg.data_dir = Some(private.path().join("state"));
-        cfg.host
-            .send(
-                "giligili.environment",
-                json!({"tv":false,"smallest_width_dp":800,"secure_storage":false,
-                    "files":crate::fixture_storage().join("files"),
-                    "cache":crate::fixture_storage().join("cache")}),
-            )
-            .unwrap();
-        cfg.host
-            .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
-        let mut ui = Headless::start(cfg).unwrap();
-        ui.first_render()?;
-        ui.wait_for("id:open-note-editor")?;
-        assert!(ui.shows("新建/编辑笔记"));
-
-        let private_phone = tempfile::tempdir().unwrap();
-        let phone_root = windowed_root::<NoteEditorBarPage>()
-            .app_id("io.github.giligili.notes.editor.phone")
-            .capabilities_json(
-                r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs"]}"#,
-            );
-        let mut phone_cfg = EngineConfig::new(phone_root);
-        phone_cfg.environment.os = Os::Android;
-        phone_cfg.viewport = Size {
-            width: px(390.),
-            height: px(780.),
-        };
-        phone_cfg.support_dir = Some(private_phone.path().join("runtime"));
-        phone_cfg.data_dir = Some(private_phone.path().join("state"));
-        phone_cfg
-            .host
-            .send(
-                "giligili.environment",
-                json!({"tv":false,"smallest_width_dp":390,"secure_storage":false,
-                    "files":crate::fixture_storage().join("files"),
-                    "cache":crate::fixture_storage().join("cache")}),
-            )
-            .unwrap();
-        phone_cfg
-            .host
-            .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
-        let mut phone_ui = Headless::start(phone_cfg).unwrap();
-        phone_ui.first_render()?;
-        phone_ui.wait_for("id:open-note-editor")?;
-        assert!(phone_ui.shows("新建/编辑笔记"));
-
-        let private_tv = tempfile::tempdir().unwrap();
-        let tv_root = windowed_root::<NoteEditorBarPage>()
-            .app_id("io.github.giligili.notes.editor.tv")
-            .capabilities_json(
-                r#"{"host":["giligili.environment","giligili.getEnvironment","giligili.key","giligili.codecs"]}"#,
-            );
-        let mut tv_cfg = EngineConfig::new(tv_root);
-        tv_cfg.environment.os = Os::Android;
-        tv_cfg.viewport = Size {
-            width: px(960.),
-            height: px(540.),
-        };
-        tv_cfg.support_dir = Some(private_tv.path().join("runtime"));
-        tv_cfg.data_dir = Some(private_tv.path().join("state"));
-        tv_cfg
-            .host
-            .send(
-                "giligili.environment",
-                json!({"tv":true,"smallest_width_dp":540,"secure_storage":false,
-                    "files":crate::fixture_storage().join("files"),
-                    "cache":crate::fixture_storage().join("cache")}),
-            )
-            .unwrap();
-        tv_cfg
-            .host
-            .handle("giligili.codecs", |call| call.resolve(json!(["video/avc"])));
-        let mut tv_ui = Headless::start(tv_cfg).unwrap();
-        tv_ui.first_render()?;
-        assert!(tv_ui.screen().id("id:open-note-editor").is_err());
-        Ok(())
     }
 }

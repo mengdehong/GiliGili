@@ -7,7 +7,7 @@ use crate::{
     tokens::{self, ControlScale, TypeScale},
 };
 use app_core::space::content::{ContentKind, SpaceTab, Tab as SpaceSection};
-use mobile_client::creator::{self, Location, Query, Shelf};
+use nsh_client::creator::{self, Location, Query, Shelf};
 
 #[derive(Default, Clone, PartialEq, Eq)]
 struct Profile {
@@ -15,7 +15,7 @@ struct Profile {
     name: String,
     avatar: Option<String>,
     banner: Option<String>,
-    level: Option<u8>,
+    level: Option<ui_nsh_widgets::space::Level>,
     stats: String,
     bio: String,
     subtitle: String,
@@ -34,6 +34,7 @@ fn compact_stats(followers: Option<u64>, following: Option<u64>) -> String {
 #[derive(Clone, Copy)]
 pub(super) struct Header {
     data: Signal<Profile>,
+    recent: Stored<Option<Recent<Rc<creator::Profile>>>>,
     pub(super) owner: Stored<Option<NonZeroU64>>,
     request: Task,
 }
@@ -176,6 +177,7 @@ impl Header {
     pub(super) fn new() -> Self {
         Self {
             data: signal(Profile::default()),
+            recent: stored(None),
             owner: stored(None),
             request: Task::new(),
         }
@@ -205,6 +207,51 @@ impl Header {
         self.data.with_untracked(|profile| profile.room)
     }
 
+    fn read(
+        self,
+        shell: Shell,
+        task: Task,
+        uid: NonZeroU64,
+        refresh: bool,
+        done: impl FnOnce(Result<Rc<creator::Profile>, RequestError>) + 'static,
+    ) {
+        let owner = shell.identity_epoch.get_untracked();
+        let epoch = nsh_client::snapshots::epoch();
+        if !refresh
+            && let Some(profile) = self.recent.with(|cache| {
+                cache
+                    .as_ref()?
+                    .get(owner)
+                    .filter(|profile| profile.uid == uid)
+                    .cloned()
+            })
+        {
+            task.cancel();
+            done(Ok(profile));
+            return;
+        }
+        shell.load(
+            task,
+            Priority::Interactive,
+            move |app| creator::profile(app, uid),
+            move |result| {
+                if shell.identity_epoch.get_untracked() != owner || self.owner.get() != Some(uid) {
+                    return;
+                }
+                let result = result.and_then(|profile| {
+                    if profile.uid != uid {
+                        return Err(RequestError::InvalidResponse("UP 主资料与请求不符".into()));
+                    }
+                    let profile = Rc::new(profile);
+                    self.recent
+                        .replace(Some(Recent::new(owner, epoch, profile.clone())));
+                    Ok(profile)
+                });
+                done(result);
+            },
+        );
+    }
+
     pub(super) fn load(self, shell: Shell, uid: NonZeroU64, refresh: bool) {
         if self.owner.get() == Some(uid) && !refresh {
             return;
@@ -212,10 +259,11 @@ impl Header {
         if self.owner.replace(Some(uid)) != Some(uid) {
             self.data.set(Profile::default());
         }
-        shell.load(
+        self.read(
+            shell,
             self.request,
-            Priority::Interactive,
-            move |app| creator::profile(app, uid),
+            uid,
+            refresh,
             move |result| match result {
                 Ok(profile) => self.apply(&profile, shell.tv),
                 Err(e) => self.failed(&e),
@@ -241,7 +289,7 @@ impl Header {
         let avatar = profile
             .avatar
             .as_deref()
-            .and_then(|url| mobile_client::rich::thumbnail(url, 160));
+            .and_then(|url| nsh_client::rich::thumbnail(url, 160));
         let name = profile.name.clone();
         let room = profile
             .live
@@ -272,8 +320,11 @@ impl Header {
         self.data.set(Profile {
             tabs,
             name,
-            banner: profile.banner.as_deref().and_then(catalog::image_source),
-            level: profile.level,
+            banner: profile
+                .banner
+                .as_deref()
+                .and_then(|url| nsh_client::rich::width_thumbnail(url, 1280)),
+            level: profile.level.and_then(crate::kit::user_level),
             avatar,
             stats,
             bio,
@@ -293,10 +344,11 @@ impl Header {
             mode: Load::Refresh,
             refreshing: mode == Load::Refresh && b.count.get_untracked() > 0,
         });
-        b.shell.load(
+        self.read(
+            b.shell,
             b.request,
-            Priority::Interactive,
-            move |app| creator::profile(app, uid),
+            uid,
+            mode == Load::Refresh,
             move |result| {
                 let profile = match result {
                     Ok(profile) => {
@@ -331,7 +383,7 @@ impl Header {
                 if let Some(profile) = profile
                     && shelf == Shelf::Overview
                 {
-                    b.display(creator::overview(profile).into(), mode);
+                    b.display(creator::overview(Rc::unwrap_or_clone(profile)).into(), mode);
                     b.load.set(FeedLoad::Idle);
                 } else {
                     b.fetch(Load::Open);
@@ -360,78 +412,55 @@ impl Header {
     fn banner_actions(
         self,
         browser: Browser,
-        q: Query,
+        uid: NonZeroU64,
         room: Option<NonZeroU64>,
-        on_scrim: bool,
+        top: bool,
     ) -> Option<View> {
         let ctx = browser.shell.ui_ctx;
-        let uid = q.at.uid;
         let other = browser.main_uid() != Some(uid);
-        let show_follow = other && browser.shell.secure_storage;
-        let show_whisper = !browser.shell.tv && other && browser.shell.secure_storage;
-        let show_more = browser.shell.clipboard || browser.shell.secure_storage;
+        let show_follow = !top && other && browser.shell.caps.secure_storage;
+        let show_whisper = !browser.shell.tv && other && browser.shell.caps.secure_storage;
+        let show_more = browser.shell.caps.clipboard || browser.shell.caps.secure_storage;
         if !(show_follow || show_whisper || room.is_some() || show_more) {
             return None;
         }
-        let follow = browser.follows.creator_button(browser, uid, on_scrim);
+        let follow = show_follow.then(|| browser.follows.creator_button(browser, uid, true));
         let whisper = show_whisper.then(|| {
             let press = move || {
                 browser.shell.note_touch_input();
                 browser.sheet.set(Some(Sheet::Chat(uid)));
             };
-            if on_scrim {
-                ui_nsh_widgets::space::scrim_button(
-                    ctx,
-                    None,
-                    "私信",
-                    || false,
-                    || false,
-                    || true,
-                    press,
-                )
-            } else {
-                ui_nsh_widgets::controls::button(
-                    ctx,
-                    None,
-                    "私信",
-                    ui_nsh_widgets::controls::ButtonVariant::Outlined,
-                    || false,
-                    || false,
-                    || true,
-                    press,
-                )
-            }
+            ui_nsh_widgets::space::scrim_button(
+                ctx,
+                Some(CHAT),
+                "私信",
+                || false,
+                || false,
+                || true,
+                press,
+            )
             .test_id("creator-whisper")
         });
         let live = room.map(|room| {
             let focused = move || {
+                let shelf = browser.route.with(|route| match route {
+                    Browse::Creator(q) => q.at.shelf,
+                    _ => Shelf::Videos,
+                });
                 browser.focused(Focus::Filter(
-                    self.tabs(browser, q.at.shelf).items.len() + usize::from(q.at.shelf.playable()),
+                    self.tabs(browser, shelf).items.len() + usize::from(shelf.playable()),
                 ))
             };
             let press = move || browser.open(Target::Live(room));
-            if on_scrim {
-                ui_nsh_widgets::space::scrim_button(
-                    ctx,
-                    Some(LIVE),
-                    "直播中",
-                    focused,
-                    || false,
-                    || true,
-                    press,
-                )
-            } else {
-                ui_nsh_widgets::controls::button(
-                    ctx,
-                    Some(LIVE),
-                    "直播中",
-                    ui_nsh_widgets::controls::ButtonVariant::Quiet,
-                    focused,
-                    || true,
-                    || true,
-                    press,
-                )
-            }
+            ui_nsh_widgets::space::scrim_button(
+                ctx,
+                Some(LIVE),
+                "直播中",
+                focused,
+                || false,
+                || true,
+                press,
+            )
             .test_id("creator-live")
         });
         let more = show_more.then(|| {
@@ -439,32 +468,32 @@ impl Header {
                 browser.shell.note_touch_input();
                 browser.sheet.set(Some(Sheet::Space));
             };
-            if on_scrim {
-                ui_nsh_widgets::space::scrim_icon_button(
-                    ctx,
-                    MORE_HORIZ,
-                    "空间操作",
-                    || false,
-                    press,
-                )
-            } else {
-                ui_nsh_widgets::space::outlined_icon_button(
-                    ctx,
-                    MORE_HORIZ,
-                    "空间操作",
-                    || false,
-                    press,
-                )
-            }
-            .test_id("creator-actions")
+            ui_nsh_widgets::space::scrim_icon_button(ctx, MORE_HORIZ, "空间操作", || false, press)
+                .test_id("creator-actions")
         });
-        let bar = if on_scrim {
-            ui_nsh_widgets::space::scrim_actions()
-        } else {
-            view().flex_row().flex_wrap().items_center().gap(px(6.))
+        let show_dock_stats = move || {
+            !top && ctx.get().content_height() > 460. && self.data.with(|p| !p.stats.is_empty())
         };
         Some(
-            bar.test_id("creator-banner-actions")
+            ui_nsh_widgets::space::scrim_actions()
+                .test_id("creator-banner-actions")
+                .child(when(show_dock_stats, move || {
+                    view()
+                        .flex_none()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.))
+                        .pl(px(6.))
+                        .child(
+                            text(move || self.data.with(|p| p.stats.clone()))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(tokens::player::INK))
+                                .number_of_lines(1)
+                                .test_id("creator-stats"),
+                        )
+                        .child(ui_nsh_widgets::space::scrim_divider())
+                }))
                 .child(follow)
                 .child(whisper)
                 .child(live)
@@ -476,107 +505,188 @@ impl Header {
         let ctx = browser.shell.ui_ctx;
         let primary_tabs = crate::kit::tabs::ScrollableTabs::new().leading(true);
         let margin = move || ctx.get().grid_margin();
-        let content_pad = move || margin().max(tokens::space::LG);
-        let is_narrow = move || {
+        let right_margin = move || space_nav_right_margin(ctx.get());
+        let row_width = signal(0.0_f32);
+        let available_width = move || {
             let policy = ctx.get();
-            let available = policy.content_width()
+            policy.content_width()
                 - if browser.geometry.get().bottom {
                     0.
                 } else {
                     policy.rail_width()
-                };
-            available < 650.
+                }
+        };
+        let narrow = computed(move || available_width() < 650.);
+        let attached = computed(move || narrow.get() && ctx.get().content_height() > 460.);
+        let inline_subfilters = computed(move || {
+            let Browse::Creator(q) = browser.route.get() else {
+                return false;
+            };
+            let inner =
+                space_nav_inner_width(ctx.get(), browser.geometry.get().bottom, row_width.get());
+            let has_queue = q.at.shelf.playable() && browser.count.get() > 0;
+            let trailing: &[&str] = if has_queue { &["连播"] } else { &[] };
+            self.data.with(|p| {
+                let tabs = Tabs::new(&p.tabs, q.at.shelf, browser.shell.tv);
+                if tabs.items.len() <= tabs.primary {
+                    return false;
+                }
+                let primary_labels: Vec<&str> = tabs.items[..tabs.primary]
+                    .iter()
+                    .map(|&(_, label, _)| label)
+                    .collect();
+                let filter_labels: Vec<&str> = tabs.items[tabs.primary..]
+                    .iter()
+                    .map(|&(_, label, _)| label)
+                    .collect();
+                subfilter_fits_inline(ctx.get(), inner, &primary_labels, &filter_labels, trailing)
+            })
+        });
+        let uid = computed(move || match browser.route.get() {
+            Browse::Creator(q) => Some(q.at.uid),
+            _ => None,
+        });
+        let actions_key = computed(move || Some((uid.get()?, self.data.with(|p| p.room))));
+        let height = move || {
+            let policy = ctx.get();
+            px(if policy.content_height() < 460. {
+                86.
+            } else if narrow.get() {
+                if policy.content_width() < 360. {
+                    122.
+                } else {
+                    132.
+                }
+            } else {
+                150.
+            })
         };
         view()
             .w_full()
             .flex_none()
+            .on_layout(move |bounds: &Bounds<Points>| {
+                if bounds.size.width.0 > 0.
+                    && (row_width.get_untracked() - bounds.size.width.0).abs() > 0.5
+                {
+                    row_width.set(bounds.size.width.0);
+                }
+            })
             .test_id("creator-section")
-            .child(
-                view()
-                    .px(move || px(margin()))
-                    .pt(px(12.))
-                    .child(dynamic(move || {
-                        let Browse::Creator(q) = browser.route.get() else {
-                            return None;
-                        };
-                        let profile = self.data.get();
-                        let uid = q.at.uid;
-                        let white = tokens::player::INK;
-                        let name = if profile.name.is_empty() {
-                            "正在加载资料…".into()
-                        } else {
-                            profile.name
-                        };
-                        let policy = ctx.get();
-                        let compact_height = policy.content_height() <= 460.;
-                        let meta = if compact_height && !profile.stats.is_empty() {
-                            format!("UID {uid} · {}", profile.stats)
-                        } else {
-                            format!("UID {uid}")
-                        };
-                        let row = ui_nsh_widgets::space::Identity {
-                            name,
-                            avatar: profile.avatar,
-                            level: profile.level,
-                        }
-                        .view(
-                            text(meta)
+            .child(view().px(move || px(margin())).pt(px(12.)).child(when(
+                move || uid.with(Option::is_some),
+                move || {
+                    let can_copy = browser.shell.caps.clipboard;
+                    let uid_meta =
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.))
+                            .self_start()
+                            .min_w_0()
+                            .max_w_full()
+                            .rounded(px(tokens::radius::XS))
+                            .when(can_copy, |v| {
+                                v.hit_slop(EdgeInsets {
+                                    top: px(6.),
+                                    bottom: px(8.),
+                                    left: px(4.),
+                                    right: px(8.),
+                                })
+                                .role(AccessibilityRole::Button)
+                                .label("复制 UID")
+                                .tooltip(ui_nsh_widgets::controls::icon_hint("复制 UID"))
+                                .active(|s| s.opacity(0.72))
+                                .on_press(move || {
+                                    browser.shell.note_touch_input();
+                                    if let Some(uid) = uid.get_untracked() {
+                                        browser.copy(uid.to_string());
+                                    }
+                                })
+                            })
+                            .test_id("creator-banner-meta")
+                            .child(
+                                text(move || {
+                                    let Some(uid) = uid.get() else {
+                                        return String::new();
+                                    };
+                                    let compact_height = ctx.get().content_height() <= 460.;
+                                    self.data.with(|p| {
+                                        if compact_height && !p.stats.is_empty() {
+                                            format!("UID {uid} · {}", p.stats)
+                                        } else {
+                                            format!("UID {uid}")
+                                        }
+                                    })
+                                })
+                                .min_w_0()
+                                .flex_shrink(1.)
                                 .text_size(px(12.))
-                                .text_color(rgb(white))
-                                .number_of_lines(1)
-                                .test_id("creator-banner-meta"),
-                        );
-                        let narrow = is_narrow();
-                        let height = if policy.content_height() < 460. {
-                            86.
-                        } else if policy.content_width() < 360. {
-                            126.
-                        } else {
-                            150.
-                        };
-                        let actions = (!narrow)
-                            .then(|| self.banner_actions(browser, q, profile.room, true))
-                            .flatten();
-                        Some(
-                            ui_nsh_widgets::space::banner(profile.banner, narrow, row, actions)
-                                .test_id("creator-banner")
-                                .min_h(px(height))
-                                .h(px(height)),
-                        )
-                    })),
-            )
-            .child(when(
-                move || {
-                    let has_meta = self.data.with(|p| !p.stats.is_empty() || !p.bio.is_empty())
-                        && ctx.get().content_height() > 460.;
-                    is_narrow() || has_meta
-                },
-                move || {
-                    view()
-                        .px(move || px(content_pad()))
-                        .pt(px(8.))
-                        .pb(px(4.))
-                        .gap(px(6.))
-                        .test_id("creator-summary")
-                        .child(dynamic(move || {
-                            if !is_narrow() {
-                                return None;
-                            }
-                            let Browse::Creator(q) = browser.route.get() else {
-                                return None;
-                            };
-                            let room = self.data.with(|p| p.room);
-                            self.banner_actions(browser, q, room, false)
-                        }))
-                        .child(when(
-                            move || {
-                                self.data.with(|p| !p.stats.is_empty() || !p.bio.is_empty())
-                                    && ctx.get().content_height() > 460.
-                            },
-                            move || {
-                                view()
-                                    .gap(px(3.))
-                                    .child(when(
+                                .text_color(rgb(tokens::player::INK))
+                                .number_of_lines(1),
+                            )
+                            .child(can_copy.then(|| {
+                                icon(COPY, 11.5, || rgb(tokens::player::INK).opacity(0.75))
+                            }));
+                    let identity = ui_nsh_widgets::space::Identity::reactive_view(
+                        move || {
+                            self.data.with(|p| {
+                                if p.name.is_empty() {
+                                    "正在加载资料…".into()
+                                } else {
+                                    p.name.clone()
+                                }
+                            })
+                        },
+                        move || self.data.with(|p| p.avatar.clone()),
+                        move || self.data.with(|p| p.level),
+                        uid_meta,
+                    );
+                    let banner_actions = when(
+                        move || !narrow.get(),
+                        move || {
+                            dynamic(move || {
+                                let (uid, room) = actions_key.get()?;
+                                self.banner_actions(browser, uid, room, false)
+                            })
+                        },
+                    );
+                    let top_actions = when(
+                        move || attached.get(),
+                        move || {
+                            dynamic(move || {
+                                let (uid, room) = actions_key.get()?;
+                                let actions = self.banner_actions(browser, uid, room, true)?;
+                                Some(
+                                    actions
+                                        .absolute()
+                                        .top(px(tokens::space::XS))
+                                        .right(px(tokens::space::XS)),
+                                )
+                            })
+                        },
+                    );
+                    let banner = ui_nsh_widgets::space::reactive_banner(
+                        move || self.data.with(|p| p.banner.clone()),
+                        narrow,
+                        identity,
+                        banner_actions,
+                    )
+                    .rounded(px(0.))
+                    .test_id("creator-banner")
+                    .min_h(height)
+                    .h(height)
+                    .child(top_actions);
+                    let footer = when(
+                        move || attached.get(),
+                        move || {
+                            ui_nsh_widgets::space::attached_footer()
+                                .gap(px(6.))
+                                .test_id("creator-summary")
+                                .child(dynamic(move || {
+                                    let Some(uid) = uid.get() else {
+                                        return view();
+                                    };
+                                    let stats = when(
                                         move || self.data.with(|p| !p.stats.is_empty()),
                                         move || {
                                             text(move || self.data.with(|p| p.stats.clone()))
@@ -586,8 +696,8 @@ impl Header {
                                                 .number_of_lines(1)
                                                 .test_id("creator-stats")
                                         },
-                                    ))
-                                    .child(when(
+                                    );
+                                    let bio = when(
                                         move || self.data.with(|p| !p.bio.is_empty()),
                                         move || {
                                             text(move || self.data.with(|p| p.bio.clone()))
@@ -596,9 +706,49 @@ impl Header {
                                                 .number_of_lines(2)
                                                 .test_id("creator-bio")
                                         },
-                                    ))
-                            },
-                        ))
+                                    );
+                                    let follow =
+                                        browser.follows.creator_button(browser, uid, false);
+                                    view()
+                                        .w_full()
+                                        .gap(px(6.))
+                                        .child(
+                                            view()
+                                                .w_full()
+                                                .flex_row()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(8.))
+                                                .child(view().flex_1().min_w_0().child(stats))
+                                                .child(follow),
+                                        )
+                                        .child(bio)
+                                }))
+                        },
+                    );
+                    ui_nsh_widgets::space::profile_card(move || attached.get(), banner, footer)
+                        .test_id("creator-card")
+                },
+            )))
+            .child(when(
+                move || {
+                    !narrow.get()
+                        && ctx.get().content_height() > 460.
+                        && self.data.with(|p| !p.bio.is_empty())
+                },
+                move || {
+                    view()
+                        .px(move || px(margin()))
+                        .pt(px(8.))
+                        .pb(px(2.))
+                        .test_id("creator-summary")
+                        .child(
+                            text(move || self.data.with(|p| p.bio.clone()))
+                                .text_size(px(12.))
+                                .text_color(tokens::MUTED)
+                                .number_of_lines(2)
+                                .test_id("creator-bio"),
+                        )
                 },
             ))
             .child(
@@ -607,8 +757,9 @@ impl Header {
                     .flex_row()
                     .items_center()
                     .min_w_0()
+                    .gap(px(8.))
                     .pl(move || px(margin()))
-                    .pr(move || px(margin() + ctx.get().overscan_padding().right))
+                    .pr(move || px(right_margin()))
                     .border_b_1()
                     .border_color(tokens::hairline)
                     .test_id("creator-primary-tabs")
@@ -662,9 +813,13 @@ impl Header {
                         let tabs = self
                             .data
                             .with(|p| Tabs::new(&p.tabs, q.at.shelf, browser.shell.tv));
-                        (tabs.items.len() == tabs.primary
-                            && q.at.shelf.playable()
-                            && browser.count.get() > 0)
+                        if tabs.items.len() > tabs.primary {
+                            if !inline_subfilters.get() {
+                                return None;
+                            }
+                            return Some(self.subfilters_group(browser, &tabs, q.at.shelf, true));
+                        }
+                        (q.at.shelf.playable() && browser.count.get() > 0)
                             .then(|| playlist::button(browser, tabs.items.len()))
                     })),
             )
@@ -672,51 +827,58 @@ impl Header {
                 let Browse::Creator(q) = browser.route.get() else {
                     return None;
                 };
+                if inline_subfilters.get() {
+                    return None;
+                }
                 let tabs = self
                     .data
                     .with(|p| Tabs::new(&p.tabs, q.at.shelf, browser.shell.tv));
                 if tabs.items.len() <= tabs.primary {
                     return None;
                 }
-                let filter_items: Vec<_> = tabs
-                    .items
-                    .iter()
-                    .enumerate()
-                    .skip(tabs.primary)
-                    .map(|(i, &(_, title, active))| SubfilterItem {
-                        id: format!("space-tab-{i}").into(),
-                        label: title,
-                        active,
-                        focus_index: i,
-                    })
-                    .collect();
-                let filters = subfilter_bar(
-                    ctx,
-                    filter_items,
-                    move |index| browser.focused(Focus::Filter(index)),
-                    move |index| {
-                        browser.shell.note_touch_input();
-                        self.activate(browser, index);
-                    },
-                );
-                let queue = (q.at.shelf.playable() && browser.count.get() > 0)
-                    .then(|| playlist::button(browser, tabs.items.len()));
                 Some(
-                    view()
-                        .flex_none()
-                        .flex_row()
-                        .items_center()
-                        .min_w_0()
-                        .gap(px(6.))
-                        .pl(move || px(content_pad()))
-                        .pr(move || px(content_pad() + ctx.get().overscan_padding().right))
-                        .border_b_1()
-                        .border_color(tokens::hairline)
-                        .test_id("creator-subfilters")
-                        .child(filters)
-                        .child(queue),
+                    self.subfilters_group(browser, &tabs, q.at.shelf, false)
+                        .pl(move || px(margin()))
+                        .pr(move || px(right_margin())),
                 )
             }))
+    }
+
+    fn subfilters_group(self, browser: Browser, tabs: &Tabs, shelf: Shelf, inline: bool) -> View {
+        let ctx = browser.shell.ui_ctx;
+        let filter_items: Vec<_> = tabs
+            .items
+            .iter()
+            .enumerate()
+            .skip(tabs.primary)
+            .map(|(i, &(_, title, active))| SubfilterItem {
+                id: format!("space-tab-{i}").into(),
+                label: title,
+                active,
+                focus_index: i,
+            })
+            .collect();
+        let filters = subfilter_bar(
+            ctx,
+            filter_items,
+            inline,
+            move |index| browser.focused(Focus::Filter(index)),
+            move |index| {
+                browser.shell.note_touch_input();
+                self.activate(browser, index);
+            },
+        );
+        let queue = (shelf.playable() && browser.count.get() > 0)
+            .then(|| playlist::button(browser, tabs.items.len()));
+        view()
+            .flex_none()
+            .flex_row()
+            .items_center()
+            .when(!inline, |v| v.min_w_0())
+            .gap(px(6.))
+            .test_id("creator-subfilters")
+            .child(filters)
+            .child(queue)
     }
 
     pub(super) fn view(self, browser: Browser) -> View {
@@ -757,24 +919,10 @@ impl Header {
                     .bg(tokens::CHROME)
                     .border_b_1()
                     .border_color(tokens::hairline)
-                    .child(
-                        view()
-                            .size(move || px(if ctx.get().is_tv() { 54. } else { 44. }))
-                            .rounded_full()
-                            .overflow_hidden()
-                            .bg(tokens::RAISED)
-                            .child(
-                                image(move || {
-                                    ImageSrc::from(
-                                        self.data.with(|profile| {
-                                            profile.avatar.clone().unwrap_or_default()
-                                        }),
-                                    )
-                                })
-                                .size_full()
-                                .object_fit(ResizeMode::Cover),
-                            ),
-                    )
+                    .child(ui_nsh_widgets::UserCard::reactive_avatar(
+                        move || self.data.with(|profile| profile.avatar.clone()),
+                        move || if ctx.get().is_tv() { 54. } else { 44. },
+                    ))
                     .child(
                         view()
                             .flex_1()
@@ -825,8 +973,8 @@ impl Header {
                                         .gap(px(4.))
                                         .child(browser.follows.button(browser, q.at.uid))
                                         .child(
-                                            (browser.shell.clipboard
-                                                || browser.shell.secure_storage)
+                                            (browser.shell.caps.clipboard
+                                                || browser.shell.caps.secure_storage)
                                                 .then(|| {
                                                     crate::kit::controls::icon_button(
                                                         ctx,
@@ -945,7 +1093,16 @@ impl Header {
 }
 
 pub(super) fn searchable(route: &Browse) -> bool {
-    matches!(route,Browse::Creator(query) if query.at.shelf.searchable())
+    matches!(
+        route,
+        Browse::Creator(query)
+            if !query.at.shelf.is_following()
+                && !query.at.shelf.is_fans()
+                && !matches!(
+                    query.at.shelf,
+                    Shelf::Blacklist | Shelf::Mutual | Shelf::Account(_)
+                )
+    )
 }
 
 #[derive(Clone)]
@@ -956,9 +1113,112 @@ pub(in crate::features::feed) struct SubfilterItem {
     pub(in crate::features::feed) focus_index: usize,
 }
 
+const SPACE_SUBFILTER_INLINE_GAP: f32 = 20.;
+
+fn measured_label_width(font: &str, size: f32, label: &str) -> f32 {
+    let floor: f32 = label
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii() {
+                0.58 * size
+            } else {
+                1.08 * size
+            }
+        })
+        .sum();
+    measure_text(font, label).0.max(floor)
+}
+
+pub(in crate::features::feed) fn space_nav_right_margin(ctx: crate::policy::UiContext) -> f32 {
+    ctx.grid_margin()
+        + if ctx.is_phone() {
+            0.
+        } else {
+            ctx.overscan_padding().right
+        }
+}
+
+pub(in crate::features::feed) fn space_nav_inner_width(
+    ctx: crate::policy::UiContext,
+    bottom_nav: bool,
+    measured_width: f32,
+) -> f32 {
+    let width = if measured_width > 0. {
+        measured_width
+    } else {
+        ctx.content_width() - if bottom_nav { 0. } else { ctx.rail_width() }
+    };
+    (width - ctx.grid_margin() - space_nav_right_margin(ctx)).max(0.)
+}
+
+pub(in crate::features::feed) fn subfilter_fits_inline(
+    ctx: crate::policy::UiContext,
+    inner_width: f32,
+    primary_labels: &[&str],
+    filter_labels: &[&str],
+    trailing_labels: &[&str],
+) -> bool {
+    use ui_nsh_widgets::tokens::{ControlContext, ControlLayout};
+    if filter_labels.is_empty() || ctx.is_tv() || inner_width <= 0. {
+        return false;
+    }
+    let style = ctx.controls();
+    let tab_style = ctx.tabs();
+    let scale = font_scale().max(0.5);
+    let tab_size = tab_style.font * scale;
+    let tab_font = format!("{} {tab_size}px sans-serif", tab_style.selected_weight.0);
+    let (tab_pad, tab_gap) = match style.layout {
+        ControlLayout::Desktop => (20., 3.),
+        _ => (tokens::space::MD * 2., tokens::space::XS),
+    };
+    let primary_width: f32 = primary_labels
+        .iter()
+        .map(|label| measured_label_width(&tab_font, tab_size, label) + tab_pad)
+        .sum::<f32>()
+        + tab_gap * primary_labels.len().saturating_sub(1) as f32;
+
+    let filter_width = if (2..=4).contains(&filter_labels.len()) {
+        let seg_size = 12.5 * scale;
+        let seg_font = format!("500 {seg_size}px sans-serif");
+        4. + filter_labels
+            .iter()
+            .map(|label| measured_label_width(&seg_font, seg_size, label) + 16.)
+            .sum::<f32>()
+            + 2. * filter_labels.len().saturating_sub(1) as f32
+    } else {
+        let chip_size = tokens::TypeScale::HANDHELD.label * scale;
+        let chip_font = format!("500 {chip_size}px sans-serif");
+        let chip_pad = if style.layout == ControlLayout::Desktop {
+            16.
+        } else {
+            20.
+        };
+        filter_labels
+            .iter()
+            .map(|label| measured_label_width(&chip_font, chip_size, label) + chip_pad)
+            .sum::<f32>()
+            + tokens::space::XS * filter_labels.len().saturating_sub(1) as f32
+    };
+
+    let trailing_width: f32 = if trailing_labels.is_empty() {
+        0.
+    } else {
+        let btn_size = style.typography.label * scale;
+        let btn_font = format!("500 {btn_size}px sans-serif");
+        let icon_and_pad = style.scale.icon * 0.82 + tokens::space::SM + tokens::space::MD * 2.;
+        trailing_labels
+            .iter()
+            .map(|label| 6. + measured_label_width(&btn_font, btn_size, label) + icon_and_pad)
+            .sum()
+    };
+
+    primary_width + SPACE_SUBFILTER_INLINE_GAP + filter_width + trailing_width <= inner_width
+}
+
 pub(in crate::features::feed) fn subfilter_bar(
     ctx: Memo<crate::policy::UiContext>,
     items: Vec<SubfilterItem>,
+    inline: bool,
     focused: impl Fn(usize) -> bool + Copy + 'static,
     on_select: impl Fn(usize) + Copy + 'static,
 ) -> View {
@@ -980,6 +1240,21 @@ pub(in crate::features::feed) fn subfilter_bar(
             .into_iter()
             .map(|item| crate::kit::controls::SegmentedItem::new(item.label).with_test_id(item.id))
             .collect();
+        let control = crate::kit::controls::SegmentedControl::new()
+            .compact(inline)
+            .role(AccessibilityRole::Tab)
+            .view(
+                ctx,
+                seg_items,
+                move || selected,
+                item_focused,
+                || true,
+                select,
+            )
+            .test_id("space-subfilters-segmented");
+        if inline {
+            return control;
+        }
         return view().flex_1().min_w_0().child(
             scroll().horizontal().scrollbar(false).w_full().child(
                 view()
@@ -987,19 +1262,7 @@ pub(in crate::features::feed) fn subfilter_bar(
                     .items_center()
                     .min_h(px(tokens::MIN_TOUCH_TARGET))
                     .py(px(tokens::space::XS))
-                    .child(
-                        crate::kit::controls::SegmentedControl::new()
-                            .role(AccessibilityRole::Tab)
-                            .view(
-                                ctx,
-                                seg_items,
-                                move || selected,
-                                item_focused,
-                                || true,
-                                select,
-                            )
-                            .test_id("space-subfilters-segmented"),
-                    ),
+                    .child(control),
             ),
         );
     }
@@ -1008,21 +1271,27 @@ pub(in crate::features::feed) fn subfilter_bar(
         .map(|item| crate::kit::controls::FilterItem::new(item.label).with_test_id(item.id))
         .collect();
     let filter_items = stored(filter_items);
+    let strip = crate::kit::controls::FilterStrip::new()
+        .inline(inline)
+        .role(AccessibilityRole::Tab)
+        .view(
+            ctx,
+            move || filter_items.with(|items| items.clone()),
+            move || selected,
+            item_focused,
+            select,
+        );
+    if inline {
+        return view()
+            .flex_none()
+            .test_id("space-subfilters-strip")
+            .child(strip);
+    }
     view()
         .flex_1()
         .min_w_0()
         .test_id("space-subfilters-strip")
-        .child(
-            crate::kit::controls::FilterStrip::new()
-                .role(AccessibilityRole::Tab)
-                .view(
-                    ctx,
-                    move || filter_items.with(|items| items.clone()),
-                    move || selected,
-                    item_focused,
-                    select,
-                ),
-        )
+        .child(strip)
 }
 
 impl Browser {
@@ -1039,11 +1308,26 @@ impl Browser {
     }
 
     pub(super) fn search_space(self, term: &str) {
-        if let Browse::Creator(query) = self.route.get_untracked()
-            && query.at.shelf.searchable()
-        {
-            self.view_space(query.search(term), Focus::Card(0));
-        }
+        let Browse::Creator(query) = self.route.get_untracked() else {
+            return;
+        };
+        let target = if query.at.shelf.searchable() {
+            query
+        } else {
+            let shelf = if self.shell.tv {
+                Shelf::Videos
+            } else {
+                Shelf::Uploads
+            };
+            Query {
+                at: Location {
+                    uid: query.at.uid,
+                    shelf,
+                },
+                ..query
+            }
+        };
+        self.view_space(target.search(term), Focus::Card(0));
     }
 
     fn change_shelf(self, shelf: Shelf) {
@@ -1098,7 +1382,6 @@ pub(super) fn more(b: Browser) -> View {
         Chat,
         Report,
         CopyHome,
-        CopyUid,
     }
     let Browse::Creator(q) = b.route.get_untracked() else {
         return view();
@@ -1162,7 +1445,7 @@ pub(super) fn more(b: Browser) -> View {
                     );
                 }
             }
-            if b.shell.secure_storage {
+            if b.shell.caps.secure_storage {
                 push(Choice::new("发私信", "", false), SpaceChoice::Chat);
             }
             if signed_in {
@@ -1186,14 +1469,10 @@ pub(super) fn more(b: Browser) -> View {
                 SpaceChoice::MineShelf(Shelf::Blacklist),
             );
         }
-        if b.shell.clipboard {
+        if b.shell.caps.clipboard {
             push(
                 Choice::new("分享主页", "复制链接", false),
                 SpaceChoice::CopyHome,
-            );
-            push(
-                Choice::new("复制 UID", uid.to_string(), false),
-                SpaceChoice::CopyUid,
             );
         }
     }
@@ -1228,10 +1507,6 @@ pub(super) fn more(b: Browser) -> View {
             SpaceChoice::CopyHome => {
                 close();
                 b.copy(app_core::links::LinkTarget::user_home(uid).into());
-            }
-            SpaceChoice::CopyUid => {
-                close();
-                b.copy(uid.to_string());
             }
         }
     };

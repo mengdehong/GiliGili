@@ -207,7 +207,7 @@ impl Navigation {
             }
             let d = self.audio.get()?.details()?;
             let tab = d.drawer_backing_tab(FullscreenDrawerTab::Episodes);
-            let first = usize::from(tab == Tab::Collection);
+            let first = d.episode_offset(tab);
             let count = d.count_for(tab).saturating_sub(first);
             let close = move || self.audio_queue_open.set(false);
             let ctx = shell.ui_ctx;

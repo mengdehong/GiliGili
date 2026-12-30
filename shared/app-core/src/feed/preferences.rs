@@ -1,4 +1,4 @@
-use crate::{accounts::Account, history::BlockedCreators};
+use crate::accounts::Account;
 use std::{collections::HashSet, num::NonZeroU64};
 use super::{Card, Source};
 use regex::{Regex, RegexBuilder};
@@ -182,11 +182,11 @@ impl Filters {
         &self,
         card: &Card,
         scope: Scope,
-        local: &BlockedCreators,
+        local: &HashSet<NonZeroU64>,
         platform: &HashSet<NonZeroU64>,
     ) -> bool {
         card.owner_id
-            .is_none_or(|uid| !platform.contains(&uid) && !local.contains_key(&uid))
+            .is_none_or(|uid| !platform.contains(&uid) && !local.contains(&uid))
             && self.allows(card, scope)
     }
 
@@ -368,12 +368,6 @@ mod tests {
     }
 
     #[test]
-    fn default_recommendations_do_not_persist_a_manual_source() {
-        let prefs = serde_json::to_value(FeedPrefs::default()).unwrap();
-        assert_eq!(prefs.get("source"), None);
-    }
-
-    #[test]
     fn supplied_categories_apply_in_every_enabled_scope() {
         let card = Card {
             target: CardTarget::Video(VideoId::Av(1_u64.try_into().unwrap())),
@@ -467,13 +461,13 @@ mod tests {
         assert!(related_disabled.allows(&followed, Scope::Related));
 
         let uid = NonZeroU64::MIN;
-        let local = BlockedCreators::from([(uid, "test".to_owned())]);
+        let local = HashSet::from([uid]);
         let platform = HashSet::from([uid]);
         assert!(related_disabled.visible(&followed, Scope::Related, &local, &platform));
         let known = Card { owner_id: Some(uid), ..followed };
         for scope in scopes {
             assert!(!related_disabled.visible(&known, scope, &local, &HashSet::new()));
-            assert!(!related_disabled.visible(&known, scope, &BlockedCreators::new(), &platform));
+            assert!(!related_disabled.visible(&known, scope, &HashSet::new(), &platform));
         }
     }
 

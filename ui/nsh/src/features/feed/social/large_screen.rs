@@ -50,7 +50,7 @@ impl Browser {
                     };
                     self.revision.get();
                     let order = self.rows.with(|r| r.order.clone()).unwrap_or_default();
-                    tabs(&q, &order, self.shell.secure_storage)
+                    tabs(&q, &order, self.shell.caps.secure_storage)
                         .0
                         .into_iter()
                         .take(FeedTab::TABS.len())

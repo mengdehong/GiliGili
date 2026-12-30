@@ -17,30 +17,97 @@ jobs:
     timeout-minutes: 60
     env:
       BUILD_SYSTEM: ubuntu:22.04
-      CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
-      - name: Prepare Linux build environment
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Configure playback library cache
+        id: playback-deps
+        shell: bash
+        run: |
+          target="$(uname -m)-unknown-linux-gnu"
+          echo "RUST_TARGET=$target" >> "$GITHUB_ENV"
+          apt-get update -qq \
+            -o Acquire::Languages=none \
+            -o Acquire::GzipIndexes=true \
+            -o Acquire::CompressionTypes::Order::=gz
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends zstd
+          packages=(
+            liblcms2-dev libzimg-dev libfribidi-dev libharfbuzz-dev libfreetype-dev
+            libfontconfig-dev libgnutls28-dev libva-dev libvdpau-dev libasound2-dev libpulse-dev
+          )
+          out=$(LC_ALL=C apt-cache policy "${packages[@]}" | awk '/^[[:space:]]*Candidate:/ && $2 != "(none)" {print $2}')
+          count=$(printf '%s\n' "$out" | awk 'NF {n++} END {print n + 0}')
+          if [[ "$count" -ne "${#packages[@]}" ]]; then
+            echo "Failed to resolve all Ubuntu libmpv dependency versions ($count/${#packages[@]})" >&2
+            exit 1
+          fi
+          versions=$(printf '%s\n' "$out" | paste -sd- - | sha256sum | cut -c1-16)
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+          mpv="$RUNNER_TEMP/mpv"
+          echo "root=$mpv" >> "$GITHUB_OUTPUT"
+          echo "MPV_DIR=$mpv/build" >> "$GITHUB_ENV"
+
+      - name: Restore playback library
+        id: library
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ${{ env.MPV_DIR }}
+          key: libmpv-v2-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/libmpv-sources', 'scripts/desktop/build-libmpv', 'scripts/desktop/fetch-source', 'tools/xtask/src/mpv.rs', 'scripts/desktop/linux/libmpv-*') }}
+
+      - name: Install Linux libmpv build dependencies
+        if: steps.library.outputs.cache-hit != 'true'
         shell: bash
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential ca-certificates cmake curl git hwdata bison ninja-build pkg-config python3 zstd \
+            build-essential ca-certificates cmake curl git hwdata bison ninja-build pkg-config python3 \
             libfontconfig-dev libgbm-dev libglib2.0-dev libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
             libxpresent-dev libxrandr-dev libxss-dev \
             libasound2-dev libfribidi-dev libharfbuzz-dev libdrm-dev libgnutls28-dev liblcms2-dev libzimg-dev nasm patchelf xz-utils zlib1g-dev \
             libegl-dev libgl-dev libpulse-dev libva-dev libvdpau-dev libvulkan-dev
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Cache libmpv sources
+        if: steps.library.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
-          persist-credentials: false
+          path: ${{ runner.temp }}/mpv-sources
+          key: mpv-sources-${{ env.RUST_TARGET }}-${{ hashFiles('scripts/libmpv-sources', 'scripts/desktop/build-libmpv', 'scripts/desktop/fetch-source') }}
+          restore-keys: mpv-sources-${{ env.RUST_TARGET }}-
 
-      - uses: ./.github/actions/install-rustup
+      - name: Build and verify playback library
+        if: steps.library.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          if [[ $RUNNER_ENVIRONMENT == github-hosted ]]; then
+            export GILIGILI_SOURCE_CACHE="$RUNNER_TEMP/mpv-sources"
+          fi
+          root="${{ steps.playback-deps.outputs.root }}"
+          rm -rf "$root"
+          mkdir -p "$root"
+          (cd "$root" && bash "$GITHUB_WORKSPACE/scripts/desktop/build-libmpv")
+          lib="$MPV_DIR/libmpv.so.2"
+          test -f "$lib"
+          test -f "$MPV_DIR/glslang.LICENSE"
+          test -f "$MPV_DIR/libass.LICENSE"
+          deps=$(readelf -d "$lib")
+          if grep -Fq '[libpipewire' <<< "$deps" || grep -Fq '[libGL' <<< "$deps" || grep -Fq '[libEGL' <<< "$deps"; then
+            echo "Unexpected PipeWire, OpenGL or EGL dependency in $lib" >&2
+            exit 1
+          fi
+          grep -Fq '[libasound.so.2]' <<< "$deps"
+          grep -Fq '[libpulse.so.0]' <<< "$deps"
+          grep -Fq '[libvulkan.so.1]' <<< "$deps"
+          nm -D --defined-only "$lib" | awk '{print $NF}' | grep -Fxq 'mpv_giligili_vulkan_abi_v1'
 
-      - run: rustup toolchain install --profile minimal --no-self-update
-
-      - uses: ./.github/actions/build-libmpv
+      - name: Save playback library
+        if: steps.library.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ${{ env.MPV_DIR }}
+          key: ${{ steps.library.outputs.cache-primary-key }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

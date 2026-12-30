@@ -255,8 +255,9 @@ impl SettingsView {
             SettingsDetail::Engine => self.engine_controls(cx),
             SettingsDetail::DanmakuMotion => section(
                 "运动与交互",
-                None,
-                self.motion_rows(palette, cx)
+                self.danmaku_group_reset(true, cx)
+                    .map(|button| button.into_any_element()),
+                self.motion_rows(cx)
                     .into_iter()
                     .map(|row| crate::watching::render_row(row, cx)),
                 cx,
@@ -290,7 +291,7 @@ mod tests {
     use ui_account::privacy::PrivacyForm;
 
     #[test]
-    fn breadcrumb_includes_the_card_between_category_and_setting() {
+    fn breadcrumbs_identify_category_card_and_selected_setting() {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         assert_eq!(
             SettingsDetail::Uninstall.breadcrumb(),
@@ -305,10 +306,6 @@ mod tests {
             SettingsDetail::Messages(Panel::Inbox).breadcrumb(),
             ["账号", "B 站云端设置", "互动提醒与私信拦截"]
         );
-    }
-
-    #[test]
-    fn breadcrumb_identifies_the_selected_setting() {
         for (detail, category, title) in [
             (SettingsDetail::ErrorLog, "系统", "运行与错误日志"),
             (SettingsDetail::Interaction, "观看", "播放与全屏细节"),

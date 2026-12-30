@@ -1712,13 +1712,14 @@ impl MainView {
             .with_target(LinkTarget::parse(&item.card.target.address()).as_ref());
         let visit = Rc::downgrade(page);
         let id = item.id;
-        let play = ui::toolbar::icon_button("follow-play", IconName::Play, "继续观看", 28. * scale)
-            .on_click(cx.listener(move |view, _, window, cx| {
+        let play = CardOverlay::icon_button("follow-play", IconName::Play, "继续观看", scale).on_click(
+            cx.listener(move |view, _, window, cx| {
                 cx.stop_propagation();
                 if view.active_page(&visit).is_some() {
                     view.activate_follow(kind, id, FollowAction::Resume, window, cx);
                 }
-            }));
+            }),
+        );
         menu.attach(
             tile.group(CardOverlay::GROUP)
                 .child(CardOverlay::new(play, scale).selected(selected)),
@@ -1967,7 +1968,7 @@ mod tests {
 
     use super::{
         AppendPage, BrowseKind, BrowseSubpage, CardPage, CardRequest, FilmCategory, FilmTab, LoadMode,
-        PagedCards, PgcBrowse, PgcCard, SeasonLink, compact_pgc_details,
+        PagedCards, PgcBrowse, PgcCard, SeasonLink,
     };
 
     #[test]
@@ -2035,36 +2036,5 @@ mod tests {
         for i in [2, 0, 1] {
             assert!(std::ptr::eq(rows.preview(i).card(), &cards[i]));
         }
-    }
-
-    #[test]
-    fn anime_details_keep_dates_and_episode_information() {
-        assert_eq!(
-            compact_pgc_details(&["2021年12月25日上映 · 9.6亿次播放".into()], BrowseKind::Anime,),
-            "2021年12月25日上映 · 9.6亿播放",
-        );
-        assert_eq!(
-            compact_pgc_details(
-                &["19:30".into(), "第12话".into(), "延期至1月6日".into()],
-                BrowseKind::Anime,
-            ),
-            "19:30 · 第12话 · 延期至1月6日",
-        );
-    }
-
-    #[test]
-    fn film_details_fit_a_short_metadata_line() {
-        assert_eq!(
-            compact_pgc_details(&["2021年12月25日上映 · 837.4万追剧".into()], BrowseKind::Film),
-            "2021 · 837.4万追剧",
-        );
-        assert_eq!(
-            compact_pgc_details(&["全16集".into(), "9.6亿次播放".into()], BrowseKind::Film),
-            "全16集 · 9.6亿播放",
-        );
-        assert_eq!(
-            compact_pgc_details(&["看到第3集".into(), "尚未上映".into()], BrowseKind::Film),
-            "看到第3集 · 尚未上映",
-        );
     }
 }

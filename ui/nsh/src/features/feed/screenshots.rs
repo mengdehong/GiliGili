@@ -1,5 +1,6 @@
 use super::*;
-use std::time::{Duration, Instant};
+use nsh_core::time::now;
+use std::time::Duration;
 
 pub(crate) async fn check_account(client: &Client, platform: &mut Platform) {
     let Some(expected) = platform.screenshot_signed_in else {
@@ -11,11 +12,11 @@ pub(crate) async fn check_account(client: &Client, platform: &mut Platform) {
     let verify = expected && route == "check-account";
     let result = client
         .read(Priority::Interactive, move |app| {
-            let Some(main) = mobile_client::mine::main_account(app, false)? else {
+            let Some(main) = nsh_client::mine::main_account(app, false)? else {
                 return Ok(false);
             };
             if verify {
-                let account = mobile_client::account::recheck_session(app, main.mid)
+                let account = nsh_client::account::recheck_session(app, main.mid)
                     .map_err(|_| RequestError::Unavailable("主账号校验失败".into()))?;
                 if account.mid != main.mid {
                     return Err(RequestError::InvalidResponse("账号不匹配".into()));
@@ -60,7 +61,7 @@ pub(super) fn open(root: View, b: Browser, route: &str) -> View {
                 prefs.quality = VideoQualityPreference::Fixed(VideoQuality::P720);
                 prefs.preferred_codec = Some(Codec::Avc);
                 prefs.watch_sync = false;
-                prefs.history_mode = mobile_client::preferences::HistoryMode::Paused;
+                prefs.history_mode = nsh_client::preferences::HistoryMode::Paused;
             });
             b.open(target);
             return root;
@@ -75,8 +76,8 @@ pub(super) fn open(root: View, b: Browser, route: &str) -> View {
         "classics" => Browse::Home(Home::Classics),
         "anime" => Browse::Home(Home::Anime),
         "film" => Browse::Home(Home::Film),
-        "live" => Browse::Live(mobile_client::live::Browse::Hot, "热门".into()),
-        "social" | "following" if b.shell.secure_storage => {
+        "live" => Browse::Live(nsh_client::live::Browse::Hot, "热门".into()),
+        "social" | "following" if b.shell.caps.secure_storage => {
             b.social_page();
             b.route.get_untracked()
         }
@@ -84,7 +85,7 @@ pub(super) fn open(root: View, b: Browser, route: &str) -> View {
             b.go(Browse::Mine);
             Browse::Mine
         }
-        "downloads" if b.shell.offline => {
+        "downloads" if b.shell.caps.offline => {
             b.select_rail(Primary::Downloads);
             return root;
         }
@@ -142,8 +143,8 @@ pub(super) fn open(root: View, b: Browser, route: &str) -> View {
 pub(in crate::features) fn report(root: View, status: impl Fn() -> &'static str + 'static) -> View {
     let laid_out = stored(false);
     spawn(async move {
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(12) {
+        let start = now();
+        while now().saturating_duration_since(start) < Duration::from_secs(12) {
             timer(Duration::from_millis(100)).await;
             if laid_out.get() && status() != "loading" {
                 timer(Duration::from_millis(500)).await;
@@ -153,7 +154,7 @@ pub(in crate::features) fn report(root: View, status: impl Fn() -> &'static str 
             }
         }
         let result = if laid_out.get() { status() } else { "loading" };
-        host_post("giligili.screenshotReady", Value::String(result.into()));
+        crate::host::post(crate::host::SCREENSHOT_READY, Value::String(result.into()));
     });
     root.on_layout(move |bounds: &Bounds<Points>| {
         laid_out.replace(bounds.size.width.0 > 0. && bounds.size.height.0 > 0.);

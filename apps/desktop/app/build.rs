@@ -1,10 +1,8 @@
 use std::env;
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use image::ExtendedColorType;
-use image::codecs::ico::{IcoEncoder, IcoFrame};
 use resvg::tiny_skia::{NonZeroRect, Pixmap, Transform};
 use resvg::usvg::{Options, Tree};
 
@@ -13,7 +11,6 @@ const BINARY_NAME: &str = env!("CARGO_PKG_NAME");
 
 fn main() -> Result<()> {
     println!("cargo::rerun-if-changed=build.rs");
-    println!("cargo::rerun-if-changed=../../../assets/brand/logo.svg");
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").context("Cargo must set OUT_DIR")?);
     let version = env!("CARGO_PKG_VERSION");
@@ -41,7 +38,9 @@ fn main() -> Result<()> {
 }
 
 fn load_logo() -> Result<Tree> {
-    Tree::from_data(include_bytes!("../../../assets/brand/logo.svg"), &Options::default())
+    let path = "../../../assets/brand/logo.svg";
+    println!("cargo::rerun-if-changed={path}");
+    Tree::from_data(&fs::read(path).context("read logo.svg")?, &Options::default())
         .context("parse logo.svg")
 }
 
@@ -81,20 +80,27 @@ fn write_macos_iconset(out_dir: &Path, logo: &Tree) -> Result<()> {
     Ok(())
 }
 
+fn windows_icon(logo: &Tree) -> Result<Vec<u8>> {
+    const SIZES: [u32; 10] = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
+    const ENTRY_BYTES: usize = 16;
+    let mut ico = vec![0, 0, 1, 0, SIZES.len() as u8, 0];
+    let mut pixels = Vec::new();
+    let data_start = ico.len() + ENTRY_BYTES * SIZES.len();
+    for size in SIZES {
+        let png = render_shell_icon(logo, size)?;
+        let edge = if size == 256 { 0 } else { u8::try_from(size)? };
+        ico.extend([edge, edge, 0, 0, 0, 0, 32, 0]);
+        ico.extend(u32::try_from(png.len())?.to_le_bytes());
+        ico.extend(u32::try_from(data_start + pixels.len())?.to_le_bytes());
+        pixels.extend(png);
+    }
+    ico.extend(pixels);
+    Ok(ico)
+}
+
 fn write_windows_resources(out_dir: &Path, logo: &Tree, version: &str) -> Result<()> {
     const ICON_FILE: &str = "giligili.ico";
-    let frames = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
-        .into_iter()
-        .map(|size| {
-            let png = render_shell_icon(logo, size)?;
-            IcoFrame::with_encoded(png, size, size, ExtendedColorType::Rgba8)
-                .context("create Windows icon frame")
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let ico = File::create(out_dir.join(ICON_FILE)).context("create Windows icon")?;
-    IcoEncoder::new(ico)
-        .encode_images(&frames)
-        .context("write Windows icon")?;
+    fs::write(out_dir.join(ICON_FILE), windows_icon(logo)?).context("write Windows icon")?;
 
     fs::write(out_dir.join("installer-logo.png"), render_png(logo, 256)?)
         .context("write installer logo PNG")?;

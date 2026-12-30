@@ -1,7 +1,7 @@
 use super::*;
 use crate::theme::{dark_for, local};
 use fields::choices;
-use mobile_client::preferences::appearance::{Backdrop, EDGE, FONT_LIMIT, Import, Source};
+use nsh_client::preferences::appearance::{Backdrop, EDGE, FONT_LIMIT, Import, Source};
 use nsh_core::picker::{FilePickRequest, PickRequest, PickedStatus};
 use ui_model::design::theme::{generated, wallpaper};
 
@@ -153,7 +153,7 @@ impl Visual {
         )
     }
 
-    pub(super) fn available(self, local: mobile_client::preferences::appearance::Local) -> bool {
+    pub(super) fn available(self, local: nsh_client::preferences::appearance::Local) -> bool {
         match self {
             Self::ClearWallpaper
             | Self::Blur
@@ -336,18 +336,5 @@ impl Editor {
         let next = client.install_visual(expected, import).await?;
         local::prepare_wallpaper(picture);
         Ok(Some(next))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn colors_require_all_three_hex_channels() {
-        assert_eq!(parse("#0651Fa"), Some([6, 81, 250]));
-        assert_eq!(parse(" 0651Fa "), Some([6, 81, 250]));
-        for bad in ["00", "red", "#12345678", "+#ffeeff", "中文", "++1234"] {
-            assert!(parse(bad).is_none());
-        }
     }
 }

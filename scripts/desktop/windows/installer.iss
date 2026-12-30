@@ -27,6 +27,7 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 SetupMutex={#AppId}Setup
 RestartApplications=no
+ChangesEnvironment=yes
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
@@ -37,6 +38,12 @@ en.SelectTasksLabel2=Choose any additional tasks, then click Install.
 zh_cn.SelectTasksLabel2=请选择要执行的附加任务，然后点击“安装”。
 
 [CustomMessages]
+en.Terminal=Add gili and giligili to the user PATH before Microsoft Store aliases
+zh_cn.Terminal=将 gili 和 giligili 添加到当前用户的 PATH，优先于商店版
+en.TerminalConflict=The command directory contains conflicting files or its path contains a semicolon. Change the installation folder or deselect the PATH option.
+zh_cn.TerminalConflict=命令目录包含同名文件或路径含分号，请更换安装位置或取消添加到 PATH。
+en.TerminalFailed=Could not update the user PATH.
+zh_cn.TerminalFailed=无法更新当前用户的 PATH。
 en.UpdateDirectoryMissing=The existing {#APP_NAME} installation was not found.
 zh_cn.UpdateDirectoryMissing=找不到已安装的 {#APP_NAME}。
 en.UpdateWaitFailed=Could not wait for {#APP_NAME} to exit.
@@ -49,17 +56,20 @@ en.UninstallWaitFailed=Close {#APP_NAME} and try uninstalling again.
 zh_cn.UninstallWaitFailed=请关闭 {#APP_NAME}，然后重试卸载。
 
 [Tasks]
+Name: "terminal"; Description: "{cm:Terminal}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#APP_DIR}\*"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#APP_DIR}\*"; Excludes: "launcher.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#APP_DIR}\launcher.exe"; DestDir: "{app}\bin"; DestName: "gili.exe"; Flags: ignoreversion uninsneveruninstall; Tasks: terminal; Check: InstallLaunchers
+Source: "{#APP_DIR}\launcher.exe"; DestDir: "{app}\bin"; DestName: "giligili.exe"; Flags: ignoreversion uninsneveruninstall; Tasks: terminal; Check: InstallLaunchers
 
 [Icons]
-Name: "{userprograms}\{#APP_NAME}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"
-Name: "{userdesktop}\{#APP_NAME}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{userprograms}\{#APP_NAME}"; Filename: "{app}\{#AppExe}"; Parameters: "gui"; WorkingDir: "{app}"
+Name: "{userdesktop}\{#APP_NAME}"; Filename: "{app}\{#AppExe}"; Parameters: "gui"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,{#APP_NAME}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExe}"; Parameters: "gui"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,{#APP_NAME}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 const
@@ -72,6 +82,7 @@ const
   UninstallPidSwitch = '/UNINSTALLPID=';
   LegacyDirSwitch = '/D=';
   DirSwitch = '/DIR=';
+  TerminalKey = 'Software\GiliGili\Terminal';
   ClassesKey = 'Software\Classes';
   VideoProgId = '{#AppId}.Video';
   VideoClassKey = ClassesKey + '\' + VideoProgId;
@@ -86,6 +97,7 @@ const
   ShellExecuteErrorLimit = 32;
 
 var
+  SkipLaunchers: Boolean;
   LegacyDirectory: String;
   UpdateDirectory: String;
 
@@ -258,9 +270,151 @@ begin
     WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
 end;
 
+function InstallLaunchers: Boolean;
+begin
+  Result := not SkipLaunchers;
+end;
+
+function OwnsLauncher(const Filename: String): Boolean;
+var
+  Digest: String;
+begin
+  Result := RegQueryStringValue(HKCU, TerminalKey, 'Digest', Digest) and
+    FileExists(Filename) and (GetSHA256OfFile(Filename) = Digest);
+end;
+
+function LauncherConflict(const Filename: String): Boolean;
+begin
+  Result := DirExists(Filename) or (FileExists(Filename) and not OwnsLauncher(Filename));
+end;
+
+function ReadPath(var Value: String): Boolean;
+begin
+  Value := '';
+  Result := not RegValueExists(HKCU, 'Environment', 'Path') or
+    RegQueryStringValue(HKCU, 'Environment', 'Path', Value);
+end;
+
+function PathEntry(const Value, Directory: String; var Offset, Count: Integer): Boolean;
+var
+  Entry: String;
+begin
+  Offset := 1;
+  while Offset <= Length(Value) do begin
+    Count := Pos(';', Copy(Value, Offset, Length(Value)) + ';') - 1;
+    Entry := RemoveBackslashUnlessRoot(RemoveQuotes(Trim(Copy(Value, Offset, Count))));
+    if CompareText(Entry, Directory) = 0 then begin
+      Result := True;
+      Exit;
+    end;
+    Offset := Offset + Count + 1;
+  end;
+  Result := False;
+end;
+
+function RemoveUserPath: Boolean;
+var
+  Directory, Value: String;
+  Offset, Count: Integer;
+begin
+  Result := True;
+  if not RegQueryStringValue(HKCU, TerminalKey, 'AddedPath', Directory) then
+    Exit;
+  Result := ReadPath(Value);
+  if not Result then
+    Exit;
+  if PathEntry(Value, Directory, Offset, Count) then begin
+    if Offset > 1 then
+      Delete(Value, Offset - 1, Count + 1)
+    else
+      Delete(Value, Offset, Count + 1);
+    if (Value = '') and RegValueExists(HKCU, TerminalKey, 'CreatedPath') then
+      Result := RegDeleteValue(HKCU, 'Environment', 'Path')
+    else
+      Result := RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Value);
+  end;
+  if Result then begin
+    RegDeleteValue(HKCU, TerminalKey, 'CreatedPath');
+    Result := RegDeleteValue(HKCU, TerminalKey, 'AddedPath');
+  end;
+end;
+
+function StorePathOffset(const Value: String): Integer;
+var
+  Count: Integer;
+begin
+  if not (PathEntry(Value, ExpandConstant('{localappdata}\Microsoft\WindowsApps'), Result, Count) or
+          PathEntry(Value, '%LOCALAPPDATA%\Microsoft\WindowsApps', Result, Count) or
+          PathEntry(Value, '%USERPROFILE%\AppData\Local\Microsoft\WindowsApps', Result, Count)) then
+    Result := 0;
+end;
+
+function AddUserPath(const Directory: String): Boolean;
+var
+  Value, Previous: String;
+  Offset, Count, StoreOffset: Integer;
+begin
+  Result := False;
+  if not ReadPath(Value) then
+    Exit;
+  StoreOffset := StorePathOffset(Value);
+  if RegQueryStringValue(HKCU, TerminalKey, 'AddedPath', Previous) and
+    ((CompareText(Directory, Previous) <> 0) or
+     ((StoreOffset > 0) and PathEntry(Value, Directory, Offset, Count) and (Offset > StoreOffset))) then
+  begin
+    if not RemoveUserPath or not ReadPath(Value) then
+      Exit;
+    StoreOffset := StorePathOffset(Value);
+  end;
+  Result := PathEntry(Value, Directory, Offset, Count);
+  if Result then
+    Exit;
+  if StoreOffset > 0 then
+    Insert(Directory + ';', Value, StoreOffset)
+  else if Value = '' then
+    Value := Directory
+  else
+    Value := Value + ';' + Directory;
+  if not RegWriteStringValue(HKCU, TerminalKey, 'AddedPath', Directory) then
+    Exit;
+  if not RegValueExists(HKCU, 'Environment', 'Path') then
+    RegWriteDWordValue(HKCU, TerminalKey, 'CreatedPath', 1);
+  Result := RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Value);
+  if not Result then begin
+    RegDeleteValue(HKCU, TerminalKey, 'CreatedPath');
+    RegDeleteValue(HKCU, TerminalKey, 'AddedPath');
+  end;
+end;
+
+procedure RemoveLaunchers;
+var
+  Directory: String;
+begin
+  Directory := ExpandConstant('{app}\bin');
+  if OwnsLauncher(Directory + '\gili.exe') then
+    DeleteFile(Directory + '\gili.exe');
+  if OwnsLauncher(Directory + '\giligili.exe') then
+    DeleteFile(Directory + '\giligili.exe');
+  if RegValueExists(HKCU, TerminalKey, 'Digest') then begin
+    RemoveDir(Directory);
+    RegDeleteValue(HKCU, TerminalKey, 'Digest');
+  end;
+  if not RemoveUserPath then
+    Log(CustomMessage('TerminalFailed'));
+  RegDeleteKeyIfEmpty(HKCU, TerminalKey);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Directory: String;
 begin
   Result := '';
+  Directory := AddBackslash(WizardDirValue) + 'bin';
+  SkipLaunchers := WizardIsTaskSelected('terminal') and
+    ((Pos(';', Directory) > 0) or LauncherConflict(Directory + '\gili.exe') or
+     LauncherConflict(Directory + '\giligili.exe'));
+  if SkipLaunchers and not WizardSilent then
+    Result := CustomMessage('TerminalConflict');
   if (UpdateDirectory <> '') and
     (CompareText(NormalizeInstallDirectory(WizardDirValue), UpdateDirectory) <> 0) then
     Result := CustomMessage('UpdateDirectoryMissing');
@@ -292,8 +446,15 @@ begin
 
   Directory := ExpandConstant('{app}');
   RetireLegacyUninstaller(Directory);
+  if not WizardIsTaskSelected('terminal') then
+    RemoveLaunchers
+  else if not SkipLaunchers then begin
+    if not RegWriteStringValue(HKCU, TerminalKey, 'Digest', GetSHA256OfFile(Directory + '\bin\gili.exe')) or
+      not AddUserPath(Directory + '\bin') then
+      SuppressibleMsgBox(CustomMessage('TerminalFailed'), mbError, MB_OK, IDOK);
+  end;
   if (UpdateDirectory <> '') and
-    not Exec(AddBackslash(Directory) + AppExecutable, '', Directory, SW_SHOWNORMAL, ewNoWait, ErrorCode) then
+    not Exec(AddBackslash(Directory) + AppExecutable, 'gui', Directory, SW_SHOWNORMAL, ewNoWait, ErrorCode) then
     Log('Could not relaunch {#APP_NAME}: ' + SysErrorMessage(ErrorCode));
 end;
 
@@ -334,7 +495,8 @@ begin
     RegDeleteKeyIfEmpty(HKCU, VideoClassKey);
     Changed := True;
   end;
-  if OwnsOpenCommand(ProtocolKey, AppCommand + ' "%1"') then
+  if OwnsOpenCommand(ProtocolKey, AppCommand + ' gui "%1"') or
+    OwnsOpenCommand(ProtocolKey, AppCommand + ' "%1"') then
   begin
     RemoveOpenCommand(ProtocolKey);
     RegDeleteValue(HKCU, ProtocolKey, 'URL Protocol');
@@ -366,6 +528,8 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
+  if CurUninstallStep = usUninstall then
+    RemoveLaunchers;
   if CurUninstallStep = usPostUninstall then
     RemoveAssociations;
 end;

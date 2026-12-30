@@ -12,6 +12,7 @@ use tokio::{
     time::timeout,
 };
 
+use app_core::cli::LaunchTarget;
 use super::{Activation, OPEN_FILE, ROOT_URI, Target, invalid_link, link_target, open_file_argument};
 use crate::desktop::video::{MAX_PATH_BYTES, validate_path_syntax};
 
@@ -101,8 +102,28 @@ fn valid_token(token: &str) -> bool {
         && !token.bytes().any(|byte| byte.is_ascii_control())
 }
 
+fn handoff_from_launch_target(target: Option<LaunchTarget>) -> io::Result<HandoffTarget> {
+    match target {
+        None => Ok(HandoffTarget::Raise),
+        Some(LaunchTarget::LocalVideo(path)) => {
+            validate_path_syntax(&path)?;
+            Ok(HandoffTarget::LocalVideo(path))
+        }
+        Some(target) => target.to_url_string().map(HandoffTarget::Link).ok_or_else(invalid_link),
+    }
+}
+
 pub fn start() -> io::Result<Startup> {
     let target = startup_target(env::args_os().skip(1))?;
+    start_with_handoff(target)
+}
+
+pub fn start_with_target(target: Option<LaunchTarget>) -> io::Result<Startup> {
+    let target = handoff_from_launch_target(target)?;
+    start_with_handoff(target)
+}
+
+fn start_with_handoff(target: HandoffTarget) -> io::Result<Startup> {
     let activation = Activation::try_from(Handoff {
         target: target.clone(),
         #[cfg(target_os = "linux")]
@@ -273,6 +294,12 @@ pub(in crate::desktop) fn remove_appimage_entry(images: &[&std::path::Path]) -> 
         BILIBILI_ARGUMENTS,
         &format!("{BILIBILI_HANDLER};"),
         images,
+    )?;
+    super::super::entry::remove_appimage_entry(
+        BILIBILI_DESKTOP_ID,
+        "gui %u",
+        &format!("{BILIBILI_HANDLER};"),
+        images,
     )
 }
 
@@ -330,7 +357,8 @@ mod tests {
 
     #[test]
     fn explicit_file_takes_precedence_over_the_last_page() {
-        let file = std::env::temp_dir().join("clip.mp4");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("clip.mp4");
         let activation = Activation::try_from(Handoff {
             target: HandoffTarget::LocalVideo(file.clone()),
             #[cfg(target_os = "linux")]
@@ -345,5 +373,35 @@ mod tests {
         assert!(
             matches!(activations.try_recv().unwrap().target, Some(Target::LocalVideo(path)) if path == file)
         );
+    }
+
+    #[test]
+    fn launch_targets_round_trip_through_ipc_handoff() {
+        let search =
+            handoff_from_launch_target(Some(LaunchTarget::Search("影视飓风 4K".into()))).unwrap();
+        let activation = Activation::try_from(Handoff {
+            target: search,
+            #[cfg(target_os = "linux")]
+            token: None,
+        })
+        .unwrap();
+        assert!(matches!(
+            activation.target,
+            Some(Target::Link(app_core::links::LinkTarget::Page(url)))
+                if url.host_str() == Some("search.bilibili.com")
+        ));
+
+        let video = app_core::cli::parse_bilibili_link("BV1GJ411x7h7").unwrap();
+        let handoff = handoff_from_launch_target(Some(LaunchTarget::Link(video))).unwrap();
+        let activation = Activation::try_from(Handoff {
+            target: handoff,
+            #[cfg(target_os = "linux")]
+            token: None,
+        })
+        .unwrap();
+        assert!(matches!(
+            activation.target,
+            Some(Target::Link(app_core::links::LinkTarget::Video(_)))
+        ));
     }
 }

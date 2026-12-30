@@ -1,18 +1,28 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
-    sync::{Arc, LazyLock},
+    sync::LazyLock,
     thread::{self, JoinHandle},
 };
+use std::sync::Arc;
 
 use app_core::{Application, NetworkPrefs, accounts::Purpose, backup::LocalData};
 use ui_account::SavedAccounts;
-use ui_core::{preferences::Settings, services::LocalHistory};
+use ui_core::{feed::LocalBlocks, preferences::Settings, services::LocalHistory};
+#[cfg(not(target_arch = "wasm32"))]
+use ui_kit::ui::wallpaper::WallpaperFrame;
 use ui_kit::ui::{
     theme::{InterfaceFonts, PreparedInterfaceFonts},
-    wallpaper::{PreparedWallpaper, WallpaperFrame, navigation_texture},
+    wallpaper::{PreparedWallpaper, navigation_texture},
 };
 
 pub(super) type WallpaperJob = async_channel::Receiver<PreparedWallpaper>;
 
+#[cfg(target_arch = "wasm32")]
+fn prepare_wallpaper(_settings: &Settings) -> Option<WallpaperJob> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn prepare_wallpaper(settings: &Settings) -> Option<WallpaperJob> {
     let path = settings.wallpaper.path.clone()?;
     let adjustments = settings.wallpaper.adjustments;
@@ -34,6 +44,7 @@ pub(super) struct Data {
     pub wallpaper: Option<WallpaperJob>,
     pub api: Application,
     pub history: LocalHistory,
+    pub local_blocks: LocalBlocks,
 }
 
 impl Data {
@@ -76,26 +87,26 @@ impl Data {
                 local.record_error("无法保存观看同步设置", &error.kind().to_string());
             }
         }
-        let session = accounts
-            .as_ref()
-            .ok()
-            .filter(|_| restore_session && settings_error.is_none())
-            .and_then(|saved| {
-                let account = saved.selected_account(Purpose::Recommendations);
-                crate::navigation::Session::read(
-                    api.snapshots(),
-                    &settings,
-                    Purpose::ALL.map(|purpose| saved.selected(purpose)),
-                    settings.feed.source_for(account),
-                )
-            });
+        let session = accounts.as_ref().ok().and_then(|saved| {
+            let account = saved.selected_account(Purpose::Recommendations);
+            crate::navigation::Session::read(
+                api.snapshots(),
+                &settings,
+                Purpose::ALL.map(|purpose| saved.selected(purpose)),
+                settings.feed.source_for(account),
+                restore_session && settings_error.is_none(),
+            )
+        });
+        let history = LocalHistory::open(&api, local);
+        let local_blocks = LocalBlocks::load(&history);
         Ok(Self {
             settings,
             accounts,
             session,
             settings_error,
             wallpaper,
-            history: LocalHistory::open(&api, local),
+            history,
+            local_blocks,
             api,
         })
     }
@@ -106,27 +117,76 @@ pub(super) struct WindowResources {
     pub placement: Option<platform::desktop::Placement>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) struct Startup {
     data: JoinHandle<Result<Data, String>>,
     window: JoinHandle<WindowResources>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Startup {
-    pub fn finish(self) -> Result<(Data, WindowResources), String> {
+    pub fn finish(self, _text: &gpui_kit::TextSystem) -> Result<(Data, WindowResources), String> {
         let data = join(self.data)?;
         Ok((data, join(self.window)))
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(super) struct Startup {
+    prepare: Box<dyn FnOnce(&gpui_kit::TextSystem) -> Result<(Data, WindowResources), String>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Startup {
+    pub fn finish(self, text: &gpui_kit::TextSystem) -> Result<(Data, WindowResources), String> {
+        (self.prepare)(text)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn join<T>(worker: JoinHandle<T>) -> T {
     worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(super) fn prepare_web(
+    local: Arc<dyn LocalData<Settings>>,
+    connect: impl FnOnce(&NetworkPrefs) -> Result<Application, String> + Send + 'static,
+    restore_session: bool,
+) -> Startup {
+    ui_core::preferences::init_update_channel(env!("CARGO_PKG_VERSION"));
+    Startup {
+        prepare: Box::new(move |text| {
+            let reset_error = local.run_pending_reset().err().map(|error| {
+                local.record_error("应用数据重置未完成", &error);
+                format!("应用数据重置未完成。{error}")
+            });
+            let data = Data::prepare(local.as_ref(), reset_error, restore_session, connect)?;
+            let resources = WindowResources {
+                fonts: InterfaceFonts::prepare(local.as_ref(), text),
+                placement: platform::desktop::Placement::load(),
+            };
+            Ok((data, resources))
+        }),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 pub(super) fn begin(
     local: Arc<dyn LocalData<Settings>>,
     connect: impl FnOnce(&NetworkPrefs) -> Result<Application, String> + Send + 'static,
     restore_session: bool,
 ) -> (gpui_kit::Application, Startup) {
+    (gpui_kit::application(), prepare_web(local, connect, restore_session))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn begin(
+    local: Arc<dyn LocalData<Settings>>,
+    connect: impl FnOnce(&NetworkPrefs) -> Result<Application, String> + Send + 'static,
+    restore_session: bool,
+) -> (gpui_kit::Application, Startup) {
+    ui_core::preferences::init_update_channel(env!("CARGO_PKG_VERSION"));
     let after_reset = Arc::new(LazyLock::new(move || {
         let reset_error = local.run_pending_reset().err().map(|error| {
             local.record_error("应用数据重置未完成", &error);
@@ -155,6 +215,7 @@ pub(super) fn begin(
     (app, Startup { data, window })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn start_platform(
     prepare: impl FnOnce() -> Result<Data, String> + Send + 'static,
 ) -> (gpui_kit::Application, JoinHandle<Result<Data, String>>) {

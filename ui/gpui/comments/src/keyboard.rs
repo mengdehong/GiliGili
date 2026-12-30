@@ -43,9 +43,21 @@ impl KeyboardList {
             cursor: None,
             advancing: None,
             _focus_events: [
-                cx.on_focus(focus, window, |_, _, cx| cx.notify()),
+                cx.on_focus(focus, window, |view, _, cx| {
+                    if let Some(row) = view.keyboard.row()
+                        && row.section == Section::Feed
+                    {
+                        view.feed_layout.mark_row_changed(row.id, cx);
+                    }
+                    cx.notify();
+                }),
                 cx.on_blur(focus, window, |view, _, cx| {
                     view.keyboard.advancing = None;
+                    if let Some(row) = view.keyboard.row()
+                        && row.section == Section::Feed
+                    {
+                        view.feed_layout.mark_row_changed(row.id, cx);
+                    }
                     cx.notify();
                 }),
             ],
@@ -93,6 +105,8 @@ impl CommentsView {
     ) {
         if !self.shortcut_hints.is_empty() || !hints.is_empty() {
             self.shortcut_hints = hints;
+            self.shortcuts_version = self.shortcuts_version.wrapping_add(1);
+            self.feed_layout.notify_mounted(cx);
             cx.notify();
         }
     }
@@ -142,7 +156,12 @@ impl CommentsView {
     }
 
     pub(super) fn displayed_feed(&self) -> Vec<&Comment> {
-        self.feed_entries().into_iter().map(|(_, row)| row).collect()
+        self.sync_feed(ui_kit::ui::BASE_REM_SIZE);
+        self.feed_layout
+            .entries_snapshot()
+            .into_iter()
+            .filter_map(|entry| entry.source.get(self))
+            .collect()
     }
 
     fn keyboard_rows(&self) -> Vec<(Row, thread::Row<'_>)> {
@@ -173,6 +192,18 @@ impl CommentsView {
     pub(super) fn sync_keyboard(&mut self, window: &Window) -> Option<ReplyTarget> {
         if !self.keyboard_focus.is_focused(window) {
             return None;
+        }
+        if self.keyboard.advancing.is_none()
+            && let Some(current) = self.keyboard.row()
+            && current.section == Section::Feed
+        {
+            self.sync_feed(window.rem_size());
+            if let Some(source) = self.feed_layout.source_for_id(current.id)
+                && let Some(comment) = source.get(self)
+                && comment.id == current.id
+            {
+                return self.reply_target(&thread::Row { comment, branch: false });
+            }
         }
         let rows = self.keyboard_rows();
         let current = self.keyboard.row();
@@ -316,6 +347,14 @@ impl CommentsView {
             }
         } else if let Some(row) = next {
             self.keyboard.advancing = None;
+            if let Some(previous) = current
+                && previous.section == Section::Feed
+            {
+                self.feed_layout.mark_row_changed(previous.id, cx);
+            }
+            if row.section == Section::Feed {
+                self.feed_layout.mark_row_changed(row.id, cx);
+            }
             self.keyboard.select(row, true);
             cx.notify();
         } else if !forward && self.player_pane.is_some() {

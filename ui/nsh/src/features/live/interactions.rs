@@ -1,7 +1,7 @@
 use std::{num::NonZeroU64, sync::Arc};
 
 use app_core::live_interaction::{MedalDisplayOption, ReportReason, ShieldEdit, ShieldUser};
-use mobile_client::{
+use nsh_client::{
     live::{self, MedalListState},
     live_chat::{self, Row, ShieldRules},
 };
@@ -1315,6 +1315,7 @@ mod tests {
             text: "测试弹幕".into(),
             sender,
             report,
+            historical: false,
         }
     }
 

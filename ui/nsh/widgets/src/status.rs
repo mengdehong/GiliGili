@@ -5,6 +5,24 @@ use crate::{
 };
 use nsh_core::prelude::*;
 
+pub fn toast(ctx: Memo<impl ControlContext>, message: impl IntoReactive<SharedString>) -> View {
+    view()
+        .pointer_events(PointerEvents::None)
+        .max_w(relative(0.9))
+        .px(px(tokens::space::MD))
+        .py(px(tokens::space::SM))
+        .rounded(px(tokens::radius::MD))
+        .bg(tokens::RAISED)
+        .border(tokens::hairline_width)
+        .border_color(tokens::hairline)
+        .child(
+            text(message)
+                .text_size(move || px(ctx.get().controls().typography.label))
+                .text_color(tokens::INK)
+                .number_of_lines(2),
+        )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Notice {
     Loading,
@@ -170,10 +188,16 @@ fn notice_panel_inner<I: IntoElement>(
         .px(px(16.))
 }
 
-pub const PULL_REFRESH_HEIGHT: f32 = 44.;
+pub fn pull_refresh_height() -> f32 {
+    if try_os() == Some(nsh_core::platform::Os::Android) {
+        30.
+    } else {
+        44.
+    }
+}
 
 const PULL_REFRESH_WIDTH: f32 = 144.;
-const PULL_REFRESH_CURVE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144 44" fill="none"><path d="M3 0C21 0 24 43 48 43H96C120 43 123 0 141 0" stroke="currentColor" stroke-width="1" stroke-linecap="round"/></svg>"#;
+const PULL_REFRESH_CURVE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144 44" preserveAspectRatio="none" fill="none"><path d="M3 0C21 0 24 43 48 43H96C120 43 123 0 141 0" stroke="currentColor" stroke-width="1" stroke-linecap="round"/></svg>"#;
 
 pub fn pull_refresh_indicator(pull: AnimatedValue, refreshing: impl IntoReactive<bool>) -> View {
     let refreshing = refreshing.into_reactive();
@@ -191,7 +215,7 @@ pub fn pull_refresh_indicator(pull: AnimatedValue, refreshing: impl IntoReactive
     });
     cleanup(move || spin.stop());
 
-    let h = PULL_REFRESH_HEIGHT;
+    let h = pull_refresh_height();
     let fade = pull.interpolate(&[0.0, h * 0.25, h * 0.5, h], &[0.0, 0.5, 0.71, 1.0]);
     let curve_scale = pull.interpolate(&[0.0, h], &[0.0, 1.0]);
     let icon_y = pull.interpolate(&[0.0, h], &[-h * 0.5, 0.0]);

@@ -906,19 +906,14 @@ mod tests {
             settings.danmaku.rules = vec![Rule::Keyword("1".into()), Rule::Keyword("只在本地".into())];
             let local = sample(settings.danmaku.rules.clone());
             cx.set_global(CurrentSettings(settings));
-            let cloud = Arc::new(CloudRules {
-                data: BlockRules {
-                    owner: NonZeroU64::MIN,
-                    rules: vec![AccountRule {
-                        id: Some(NonZeroU64::MIN),
-                        value: BlockRule::Keyword("1".into()),
-                    }],
-                    synced_at: SystemTime::now(),
-                    valid_for: Duration::from_hours(1),
-                },
-                matcher: ui_core::danmaku::Matcher::local(&[Rule::Keyword("1".into())], None),
-                unsupported: Default::default(),
-                counts: [1, 0, 0],
+            let cloud = CloudRules::compile(BlockRules {
+                owner: NonZeroU64::MIN,
+                rules: vec![AccountRule {
+                    id: Some(NonZeroU64::MIN),
+                    value: BlockRule::Keyword("1".into()),
+                }],
+                synced_at: SystemTime::now(),
+                valid_for: Duration::from_hours(1),
             });
             assert!(
                 Source::Cloud(cloud)
@@ -974,21 +969,16 @@ mod interaction_tests {
         use std::time::{Duration, SystemTime};
 
         let source = |count: usize| {
-            Source::Cloud(Arc::new(CloudRules {
-                data: BlockRules {
-                    owner: NonZeroU64::MIN,
-                    rules: (0..count)
-                        .map(|i| AccountRule {
-                            id: NonZeroU64::new(i as u64 + 1),
-                            value: BlockRule::Keyword(format!("词{i}")),
-                        })
-                        .collect(),
-                    synced_at: SystemTime::now(),
-                    valid_for: Duration::ZERO,
-                },
-                matcher: Default::default(),
-                unsupported: Default::default(),
-                counts: [count, 0, 0],
+            Source::Cloud(CloudRules::compile(BlockRules {
+                owner: NonZeroU64::MIN,
+                rules: (0..count)
+                    .map(|i| AccountRule {
+                        id: NonZeroU64::new(i as u64 + 1),
+                        value: BlockRule::Keyword(format!("词{i}")),
+                    })
+                    .collect(),
+                synced_at: SystemTime::now(),
+                valid_for: Duration::ZERO,
             }))
         };
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);

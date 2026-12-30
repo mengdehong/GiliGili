@@ -93,14 +93,68 @@ impl Rule {
     }
 }
 
+pub const MIN_FONT_SCALE: u16 = 50;
+pub const MAX_FONT_SCALE: u16 = 200;
+pub const DEFAULT_FONT_SCALE: u16 = 100;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(from = "StoredFontScale")]
+pub struct FontScale {
+    pub window_scale: u16,
+    pub fullscreen_scale: u16,
+}
+
+#[derive(Deserialize)]
+struct StoredFontScale {
+    window_scale: Option<u16>,
+    fullscreen_scale: Option<u16>,
+    font_size: Option<u16>,
+    fullscreen_font_size: Option<u16>,
+}
+
+impl From<StoredFontScale> for FontScale {
+    fn from(saved: StoredFontScale) -> Self {
+        let load = |percent: Option<u16>, pixels: Option<u16>, base| {
+            percent
+                .or_else(|| pixels.map(|px| Self::from_pixels(px, base)))
+                .unwrap_or(DEFAULT_FONT_SCALE)
+                .clamp(MIN_FONT_SCALE, MAX_FONT_SCALE)
+        };
+        Self {
+            window_scale: load(saved.window_scale, saved.font_size, Self::WINDOW_PX),
+            fullscreen_scale: load(
+                saved.fullscreen_scale,
+                saved.fullscreen_font_size,
+                Self::FULLSCREEN_PX,
+            ),
+        }
+    }
+}
+
+impl FontScale {
+    pub const WINDOW_PX: u16 = 21;
+    pub const FULLSCREEN_PX: u16 = 26;
+
+    const fn from_pixels(size: u16, base: u16) -> u16 {
+        size.saturating_mul(100) / base
+    }
+
+    const fn preset(window: u16, fullscreen: u16) -> Self {
+        Self {
+            window_scale: Self::from_pixels(window, Self::WINDOW_PX),
+            fullscreen_scale: Self::from_pixels(fullscreen, Self::FULLSCREEN_PX),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Prefs {
     pub enabled: bool,
     pub merge: bool,
     pub avoid_subjects: bool,
-    pub font_size: u16,
-    pub fullscreen_font_size: u16,
+    #[serde(flatten)]
+    pub font_scale: FontScale,
     pub font_weight: u16,
     pub outline: u16,
     pub line_height: u16,
@@ -120,8 +174,7 @@ pub struct Prefs {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Style {
-    font_size: u16,
-    fullscreen_font_size: u16,
+    font_scale: FontScale,
     font_weight: u16,
     outline: u16,
     line_height: u16,
@@ -129,8 +182,10 @@ pub struct Style {
 
 impl Style {
     const STANDARD: Self = Self {
-        font_size: 21,
-        fullscreen_font_size: 26,
+        font_scale: FontScale {
+            window_scale: DEFAULT_FONT_SCALE,
+            fullscreen_scale: DEFAULT_FONT_SCALE,
+        },
         font_weight: 600,
         outline: 15,
         line_height: 16,
@@ -141,8 +196,7 @@ impl Style {
     pub const PRESETS: [(Self, &'static str); 3] = [
         (
             Self {
-                font_size: 18,
-                fullscreen_font_size: 22,
+                font_scale: FontScale::preset(18, 22),
                 font_weight: 500,
                 outline: 10,
                 line_height: 15,
@@ -152,8 +206,7 @@ impl Style {
         (Self::STANDARD, "标准"),
         (
             Self {
-                font_size: 25,
-                fullscreen_font_size: 32,
+                font_scale: FontScale::preset(25, 32),
                 font_weight: 700,
                 outline: 20,
                 line_height: 17,
@@ -169,8 +222,7 @@ impl Default for Prefs {
             enabled: true,
             merge: false,
             avoid_subjects: false,
-            font_size: Style::STANDARD.font_size,
-            fullscreen_font_size: Style::STANDARD.fullscreen_font_size,
+            font_scale: Style::STANDARD.font_scale,
             font_weight: Style::STANDARD.font_weight,
             outline: Style::STANDARD.outline,
             line_height: Style::STANDARD.line_height,
@@ -193,8 +245,7 @@ impl Default for Prefs {
 impl Prefs {
     pub fn style(&self) -> Style {
         Style {
-            font_size: self.font_size,
-            fullscreen_font_size: self.fullscreen_font_size,
+            font_scale: self.font_scale,
             font_weight: self.font_weight,
             outline: self.outline,
             line_height: self.line_height,
@@ -202,8 +253,7 @@ impl Prefs {
     }
 
     pub fn set_style(&mut self, style: Style) {
-        self.font_size = style.font_size;
-        self.fullscreen_font_size = style.fullscreen_font_size;
+        self.font_scale = style.font_scale;
         self.font_weight = style.font_weight;
         self.outline = style.outline;
         self.line_height = style.line_height;
@@ -272,7 +322,7 @@ impl NumericSetting {
 }
 
 macro_rules! define_numeric_settings {
-    ($($kind:ident => $field:ident, $label:literal, $min:literal..=$max:literal, $step:literal, $format:expr;)*) => {
+    ($($kind:ident => $($field:ident).+, $label:literal, $min:tt..=$max:tt, $step:literal, $format:expr;)*) => {
         #[derive(Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Numeric {
             $($kind,)*
@@ -289,8 +339,8 @@ macro_rules! define_numeric_settings {
                         maximum: $max,
                         step: $step,
                         format: $format,
-                        read: |prefs| prefs.$field,
-                        write: |prefs, value| prefs.$field = value,
+                        read: |prefs| prefs.$($field).+,
+                        write: |prefs, value| prefs.$($field).+ = value,
                     },)*
                 }
             }
@@ -299,8 +349,8 @@ macro_rules! define_numeric_settings {
 }
 
 define_numeric_settings! {
-    WindowSize => font_size, "普通字号", 8..=60, 1, pixels;
-    FullscreenSize => fullscreen_font_size, "全屏字号", 8..=60, 1, pixels;
+    WindowSize => font_scale.window_scale, "窗口弹幕字号", MIN_FONT_SCALE..=MAX_FONT_SCALE, 1, percentage;
+    FullscreenSize => font_scale.fullscreen_scale, "全屏弹幕字号", MIN_FONT_SCALE..=MAX_FONT_SCALE, 1, percentage;
     Weight => font_weight, "字重", 100..=900, 100, |v| v.to_string();
     Outline => outline, "描边强度", 0..=50, 5, |v| format!("{:.0}%", 100. * f32::from(v) / f32::from(Style::STANDARD.outline));
     LineHeight => line_height, "行高", 10..=30, 1, |v| format!("{:.1}×", f32::from(v) / 10.);
@@ -311,8 +361,26 @@ define_numeric_settings! {
     Cloud => cloud_level, "智能云屏蔽", 0..=11, 1, cloud_level;
 }
 
-fn pixels(value: u16) -> String {
-    format!("{value} px")
+impl Numeric {
+    pub fn from_display(self, value: f64) -> u16 {
+        let setting = self.setting();
+        let steps = (setting.minimum..=setting.maximum).step_by(usize::from(setting.step));
+        if self == Self::ScrollDuration {
+            let base = f64::from(Prefs::default().scroll_duration);
+            let distance = |duration: u16| (base / f64::from(duration) - value).abs();
+            return steps
+                .min_by(|a, b| distance(*a).total_cmp(&distance(*b)))
+                .unwrap_or(setting.minimum);
+        }
+        let raw = match self {
+            Self::Outline => value * f64::from(Style::STANDARD.outline) / 100.,
+            Self::FixedDuration | Self::LineHeight => value * 10.,
+            _ => value,
+        };
+        let step = f64::from(setting.step);
+        let offset = ((raw - f64::from(setting.minimum)) / step).round() * step;
+        setting.minimum.saturating_add(offset as u16).min(setting.maximum)
+    }
 }
 
 fn percentage(value: u16) -> String {
@@ -333,7 +401,19 @@ fn cloud_level(value: u16) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Prefs, Rule, RuleKind, Style, matching_rules};
+    use super::{FontScale, Prefs, Rule, RuleKind, Style, matching_rules};
+
+    #[test]
+    fn numeric_edits_follow_displayed_units_and_steps() {
+        use super::Numeric;
+        assert_eq!(Numeric::ScrollDuration.from_display(2.), 35);
+        assert_eq!(Numeric::ScrollDuration.from_display(0.), 200);
+        assert_eq!(Numeric::FixedDuration.from_display(3.6), 35);
+        assert_eq!(Numeric::Outline.from_display(133.), 20);
+        assert_eq!(Numeric::LineHeight.from_display(1.6), 16);
+        assert_eq!(Numeric::Opacity.from_display(82.), 80);
+        assert_eq!(Numeric::WindowSize.from_display(250.), 200);
+    }
 
     #[test]
     fn searching_rules_preserves_source_indices_and_treats_patterns_as_text() {
@@ -347,6 +427,32 @@ mod tests {
         assert_eq!(matching(Some(RuleKind::Keyword), "BC"), [0, 2]);
         assert_eq!(matching(None, "[1"), [1]);
         assert!(matching(Some(RuleKind::Regex), "abc1").is_empty());
+    }
+
+    #[test]
+    fn font_scale_controls_share_percent_bounds_and_default() {
+        for kind in [super::Numeric::WindowSize, super::Numeric::FullscreenSize] {
+            let s = kind.setting();
+            assert_eq!((s.minimum, s.maximum, s.step), (50, 200, 1));
+            assert_eq!((s.format)(s.value(&Prefs::default())), "100%");
+        }
+    }
+
+    #[test]
+    fn legacy_font_sizes_migrate_once_without_confusing_pixels_and_percent() {
+        for (json, window, full) in [
+            (r#"{}"#, 100, 100),
+            (r#"{"font_size":21,"fullscreen_font_size":26}"#, 100, 100),
+            (r#"{"font_size":8,"fullscreen_font_size":60}"#, 50, 200),
+            (r#"{"font_size":50,"fullscreen_font_size":13}"#, 200, 50),
+            (r#"{"font_size":18,"fullscreen_font_size":22}"#, 85, 84),
+            (r#"{"window_scale":50,"fullscreen_scale":150}"#, 50, 150),
+        ] {
+            let prefs: Prefs = serde_json::from_str(json).unwrap();
+            assert_eq!(prefs.font_scale, FontScale { window_scale: window, fullscreen_scale: full });
+            let saved = serde_json::to_string(&prefs).unwrap();
+            assert_eq!(serde_json::from_str::<Prefs>(&saved).unwrap(), prefs);
+        }
     }
 
     #[test]
@@ -394,15 +500,14 @@ mod tests {
         }
         prefs.set_style(Style::STANDARD);
         assert_eq!(prefs, original);
-        prefs.font_size += 1;
+        prefs.font_scale.window_scale += 1;
         assert!(!Style::PRESETS.iter().any(|(style, _)| *style == prefs.style()));
     }
 
     #[test]
     fn normalize_clamps_outliers_without_rounding_in_range_values() {
         let mut prefs = Prefs {
-            font_size: 7,
-            fullscreen_font_size: 61,
+            font_scale: FontScale { window_scale: 49, fullscreen_scale: 201 },
             font_weight: 950,
             outline: 51,
             line_height: 9,
@@ -419,8 +524,7 @@ mod tests {
         assert_eq!(
             prefs,
             Prefs {
-                font_size: 8,
-                fullscreen_font_size: 60,
+                font_scale: FontScale { window_scale: 50, fullscreen_scale: 200 },
                 font_weight: 900,
                 outline: 50,
                 line_height: 10,

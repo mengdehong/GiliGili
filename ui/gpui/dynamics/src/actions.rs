@@ -15,10 +15,10 @@ use gpui_kit::{
 
 use ui_core::snapshot::Read;
 use ui_comments::{CommentCountChanged, CommentsView};
-use ui_core::services::LocalHistory;
+use ui_core::feed::LocalBlocks;
 use ui_kit::ui::{
     ConfirmAction, confirm,
-    export::{ExportRow, save_png},
+    export::{self, ExportRow},
 };
 
 use super::{Body, DiscussionTab, DynamicsEvent, DynamicsView, InlineComments, PostSnapshot, Screen, Writer};
@@ -355,17 +355,12 @@ impl DynamicsView {
         let Some(Panel::Report { author, .. }) = &self.panel else {
             return;
         };
-        let result = cx.global::<LocalHistory>().store().and_then(|store| {
-            store
-                .block_author(author.id, &author.name)
-                .map_err(|error| error.to_string())
-        });
-        match result {
+        let uid = author.id;
+        let name = author.name.clone();
+        match LocalBlocks::block(uid, &name, cx) {
             Ok(()) => {
-                let name = author.name.clone();
                 self.close_panel();
                 self.notice = None;
-                self.refresh_local_blocks(cx);
                 window.push_notification(format!("已在本地屏蔽 {name}"), cx);
                 cx.notify();
             }
@@ -627,63 +622,49 @@ impl DynamicsView {
         );
     }
 
-    pub(super) fn export_post(&mut self, post: Post, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn export_post(
+        &mut self,
+        post: Post,
+        prompt: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.work.is_some() {
             return;
         }
-        let directory = ui_kit::ui::export::prompt_directory(ui_kit::ui::export::ExportKind::Card);
         let author = post.author.as_ref().map_or("", |author| author.name.as_str());
         let name = ui_core::export::dynamic_filename(author, &post.id.0.to_string());
-        let prompt = cx.prompt_for_new_path(&directory, Some(&name));
         let api = self.api.clone();
         let cookie = self.cookie();
         let footer = self.interactions.image_source.then(|| post.id.url().to_string());
         self.notice = None;
         self.work = Some(cx.spawn_in(window, async move |view, cx| {
-            let result = match prompt.await {
-                Ok(Ok(Some(path))) => {
-                    cx.background_executor()
-                        .spawn(async move {
-                            if !path
-                                .extension()
-                                .and_then(|ext| ext.to_str())
-                                .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
-                            {
-                                return Err("文件名需以 .png 结尾。".into());
-                            }
-                            let mut post = post;
-                            let mut rows = Vec::new();
-                            let mut item = Some(&mut post);
-                            while let Some(row) = item {
-                                if row.full_text_in_opus {
-                                    let detail = api
-                                        .dynamic_feed()
-                                        .dynamic_detail(DetailTarget::Dynamic(row.id), cookie.as_ref())
-                                        .map_err(|error| error.to_string())?;
-                                    if detail.full_text_in_opus {
-                                        return Err("暂时无法读取完整正文。".into());
-                                    }
-                                    *row = Post { original: row.original.take(), ..detail };
-                                }
-                                rows.push(export_row(row, rows.len(), &api)?);
-                                item = row.original.as_deref_mut();
-                            }
-                            save_png(&path, &post.title, &rows, footer.as_deref())?;
-                            Ok(Some(path))
-                        })
-                        .await
+            let result = export::save_file(export::ExportKind::Png, name, prompt, cx, move |file| {
+                let mut post = post;
+                let mut rows = Vec::new();
+                let mut item = Some(&mut post);
+                while let Some(row) = item {
+                    if row.full_text_in_opus {
+                        let detail = api
+                            .dynamic_feed()
+                            .dynamic_detail(DetailTarget::Dynamic(row.id), cookie.as_ref())
+                            .map_err(|error| error.to_string())?;
+                        if detail.full_text_in_opus {
+                            return Err("暂时无法读取完整正文。".into());
+                        }
+                        *row = Post { original: row.original.take(), ..detail };
+                    }
+                    rows.push(export_row(row, rows.len(), &api)?);
+                    item = row.original.as_deref_mut();
                 }
-                Ok(Err(error)) => Err(error.to_string()),
-                _ => Ok(None),
-            };
+                export::write_card_png(file, &post.title, &rows, footer.as_deref())
+            })
+            .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.work.take();
                 match result {
                     Ok(Some(path)) => {
-                        window.push_notification(
-                            format!("动态已保存到 {}", ui_kit::ui::export::display_path(&path)),
-                            cx,
-                        );
+                        export::notify_saved("动态", &path, window, cx);
                         cx.notify();
                     }
                     Err(error) => view.status(format!("无法保存 PNG。{error}"), cx),

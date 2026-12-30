@@ -44,6 +44,7 @@ pub fn set_present(present: bool) -> io::Result<bool> {
             match target {
                 Target::Executable(exe) => {
                     link.SetPath(&HSTRING::from(exe.as_os_str()))?;
+                    link.SetArguments(&HSTRING::from("gui"))?;
                     if let Some(directory) = exe.parent() {
                         link.SetWorkingDirectory(&HSTRING::from(directory.as_os_str()))?;
                     }

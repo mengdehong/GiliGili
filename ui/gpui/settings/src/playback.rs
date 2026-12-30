@@ -10,7 +10,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rems, rgb,
+    px, rems,
 };
 use media_core::playback::{
     AUDIO_DELAY_COARSE_STEP_MS, AUDIO_DELAY_STEP_MS, DEFAULT_RATES, HoldRate, PlayerOptions,
@@ -33,8 +33,8 @@ use super::{
     Card,
     watching::{Detail, Row, WatchRows, render_row},
     controls::{
-        choice, disclosure_row, nested_rows, numeric_input, removable_chip, segmented, toggle_chip,
-        toggle_group,
+        CONTROL_WIDTH, choice, disclosure_row, multi_select, nested_rows, numeric_input, removable_chip,
+        segmented, toggle_segment,
     },
 };
 
@@ -85,18 +85,34 @@ fn mini_player_controls<V: 'static>(
     cx: &Context<V>,
     toggle: fn(&mut V, MediaFlag, &mut Window, &mut Context<V>),
 ) -> Div {
-    let chip = |id: &'static str, label: &'static str, selected, field: MediaFlag| {
-        toggle_chip(id, label, label, selected, palette)
-            .debug_selector(move || label.to_owned())
-            .on_click(cx.listener(move |view, _, window, cx| toggle(view, field, window, cx)))
+    let segment = |id: &'static str, label: &'static str, selected, field: MediaFlag| {
+        toggle_segment(id, label, label, selected, palette, cx).configure(|button| {
+            button
+                .debug_selector(move || label.to_owned())
+                .on_click(cx.listener(move |view, _, window, cx| toggle(view, field, window, cx)))
+        })
     };
-    toggle_group()
-        .child(chip("home-mini-player", HOME_MINI, media.home_mini_player, |m| {
+    let options = [
+        segment("home-mini-player", HOME_MINI, media.home_mini_player, |m| {
             &mut m.home_mini_player
-        }))
-        .child(chip("scroll-mini-player", SCROLL_MINI, media.scroll_mini_player, |m| {
+        }),
+        segment("scroll-mini-player", SCROLL_MINI, media.scroll_mini_player, |m| {
             &mut m.scroll_mini_player
-        }))
+        }),
+    ];
+    multi_select(options, cx).w(CONTROL_WIDTH)
+}
+
+fn playback_fields() -> Div {
+    action_flow()
+        .max_w_full()
+        .justify_end()
+        .gap(ui::rem(8.))
+        .text_size(ui::rem(12.))
+}
+
+fn playback_field(label: &'static str, choice: impl IntoElement) -> Div {
+    div().flex().items_center().gap(ui::rem(8.)).child(label).child(choice)
 }
 
 fn system_media_children(
@@ -111,37 +127,28 @@ impl SettingsView {
     fn playback_layout_row(&self, cx: &Context<Self>) -> Row {
         let mut layouts = self.settings.media.layouts;
         let controls = LAYOUT_FIELDS.map(|(id, label, field)| {
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap_2()
-                .child(div().text_sm().child(label))
-                .child(
-                    choice(
-                        id,
-                        label,
-                        LAYOUTS.map(layout_choice),
-                        layout_choice(*field(&mut layouts)),
-                        move |view, layout, window, cx| {
-                            view.edit_settings(window, cx, |settings| {
-                                *field(&mut settings.media.layouts) = layout
-                            })
-                        },
-                        cx,
-                    )
-                    .dropdown(rems(6.)),
+            playback_field(
+                label,
+                choice(
+                    id,
+                    label,
+                    LAYOUTS.map(layout_choice),
+                    layout_choice(*field(&mut layouts)),
+                    move |view, layout, window, cx| {
+                        view.edit_settings(window, cx, |settings| {
+                            *field(&mut settings.media.layouts) = layout
+                        })
+                    },
+                    cx,
                 )
+                .dropdown(ui::rem(84.)),
+            )
         });
         (
             Card::PlaybackBehavior,
             LAYOUT_TITLE,
             "下次打开播放页时生效",
-            action_flow()
-                .max_w_full()
-                .justify_end()
-                .children(controls)
-                .into_any_element(),
+            playback_fields().children(controls).into_any_element(),
         )
     }
 
@@ -211,7 +218,7 @@ impl SettingsView {
                         [
                             self.volume_limit_row(cx),
                             self.balance_row(cx),
-                            self.audio_delay_row(palette, cx),
+                            self.audio_delay_row(cx),
                         ]
                     },
                     cx,
@@ -252,6 +259,7 @@ impl SettingsView {
                         },
                         cx,
                     )
+                    .dropdown(CONTROL_WIDTH)
                     .into_any_element(),
                 ),
                 cx,
@@ -283,7 +291,7 @@ impl SettingsView {
                 vec![
                     self.volume_limit_row(cx),
                     self.balance_row(cx),
-                    self.audio_delay_row(palette, cx),
+                    self.audio_delay_row(cx),
                 ],
             ],
         };
@@ -315,7 +323,7 @@ impl SettingsView {
         )
     }
 
-    fn audio_delay_row(&self, palette: Palette, cx: &Context<Self>) -> Row {
+    fn audio_delay_row(&self, cx: &Context<Self>) -> Row {
         let current = normalize_audio_delay_ms(self.settings.media.audio_delay_ms);
         let adjusted = current != 0;
         let step = |id: &'static str, label: &'static str, delta: i32| {
@@ -338,17 +346,35 @@ impl SettingsView {
                     });
                 }))
         };
-        let readout = if adjusted {
-            format_audio_delay_ms(current)
-        } else {
-            "0 ms（同步）".into()
-        };
+        let readout = ui::numeric::centered_readout(
+            "audio-delay-ms",
+            AUDIO_DELAY_TITLE,
+            format_audio_delay_ms(current),
+            None,
+            cx.processor(|view, value: f64, window, cx| {
+                let next = normalize_audio_delay_ms(value.round() as i32);
+                if next != view.settings.media.audio_delay_ms {
+                    view.edit_settings(window, cx, |s| s.media.audio_delay_ms = next);
+                }
+            }),
+        )
+        .w(ui::rem(84.))
+        .h(ui::rem(26.));
         let control = div()
             .flex()
             .flex_wrap()
             .items_center()
             .justify_end()
             .gap_1()
+            .when(adjusted, |row| {
+                row.child(ui::numeric::reset("audio-delay-reset", "恢复同步 · 0 ms").on_click(
+                    cx.listener(|view, _, window, cx| {
+                        view.edit_settings(window, cx, |settings| {
+                            settings.media.audio_delay_ms = 0;
+                        });
+                    }),
+                ))
+            })
             .child(
                 div()
                     .flex()
@@ -360,33 +386,9 @@ impl SettingsView {
                     .p(px(1.))
                     .child(step("audio-delay-minus-100", "-100", -AUDIO_DELAY_COARSE_STEP_MS))
                     .child(step("audio-delay-minus-25", "-25", -AUDIO_DELAY_STEP_MS))
-                    .child(
-                        div()
-                            .min_w(rems(6.5))
-                            .px_2()
-                            .text_sm()
-                            .text_center()
-                            .whitespace_nowrap()
-                            .font_features(ui::tabular_numbers())
-                            .when(adjusted, |label| label.text_color(rgb(palette.accent)))
-                            .child(readout),
-                    )
+                    .child(readout)
                     .child(step("audio-delay-plus-25", "+25", AUDIO_DELAY_STEP_MS))
                     .child(step("audio-delay-plus-100", "+100", AUDIO_DELAY_COARSE_STEP_MS)),
-            )
-            .child(
-                Button::new("audio-delay-reset")
-                    .ghost()
-                    .small()
-                    .icon(IconName::RotateCcw)
-                    .tooltip("恢复同步 (0 ms)")
-                    .accessibility_label("恢复同步")
-                    .disabled(!adjusted)
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.edit_settings(window, cx, |settings| {
-                            settings.media.audio_delay_ms = 0;
-                        });
-                    })),
             );
         (
             Card::PlaybackBehavior,
@@ -442,7 +444,7 @@ impl SettingsView {
             ),
             self.volume_limit_row(cx),
             self.balance_row(cx),
-            self.audio_delay_row(palette, cx),
+            self.audio_delay_row(cx),
             flag(
                 "最小化时暂停，恢复窗口后继续播放（仅音频除外）",
                 options.pause_hidden,
@@ -546,6 +548,7 @@ impl SettingsView {
                 |view, seek_seconds, _, cx| view.save_seek_seconds(seek_seconds, cx),
                 cx,
             )
+            .w(CONTROL_WIDTH)
             .into_any_element(),
         )
     }
@@ -567,24 +570,22 @@ impl SettingsView {
                 |o| &mut o.show_screenshot,
             ),
         ];
+        let buttons = buttons.map(|(id, label, name, selected, field)| {
+            toggle_segment(id, label, name, selected, palette, cx).configure(|button| {
+                button.flex_1().on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit_player_options(cx, |options| {
+                        let enabled = field(options);
+                        *enabled = !*enabled;
+                    });
+                }))
+            })
+        });
         [
             (
                 Card::PlaybackBehavior,
                 "全屏附加按钮",
                 "",
-                toggle_group()
-                    .gap_2()
-                    .children(buttons.map(|(id, label, name, selected, field)| {
-                        toggle_chip(id, label, name, selected, palette).on_click(cx.listener(
-                            move |view, _, _, cx| {
-                                view.edit_player_options(cx, |options| {
-                                    let enabled = field(options);
-                                    *enabled = !*enabled;
-                                });
-                            },
-                        ))
-                    }))
-                    .into_any_element(),
+                multi_select(buttons, cx).w(CONTROL_WIDTH).into_any_element(),
             ),
             (
                 Card::PlaybackBehavior,
@@ -599,6 +600,7 @@ impl SettingsView {
                     },
                     cx,
                 )
+                .w(CONTROL_WIDTH)
                 .into_any_element(),
             ),
         ]
@@ -615,7 +617,7 @@ impl SettingsView {
         if !rows.matches(card, SPEED) {
             return;
         }
-        let rate_width = rems(9.);
+        let rate_width = ui::rem(128.);
         let hold_label = |hold| match hold {
             HoldRate::Double => "当前倍速翻倍".into(),
             HoldRate::Fixed(rate) => rate_label(rate),
@@ -646,20 +648,10 @@ impl SettingsView {
         .dropdown(rate_width);
         let direct = !rows.query.is_empty()
             && (CUSTOM_RATE_TITLE.contains(rows.query) || "恢复默认倍速列表".contains(rows.query));
-        let controls = action_flow()
-            .max_w_full()
-            .justify_end()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .child("默认")
-                    .child(default),
-            )
-            .child(div().flex().items_center().gap_2().text_sm().child("长按").child(hold))
-            .when(!direct, |controls| controls.child(rows.toggle(Detail::Rates, cx)));
+        let controls = playback_fields().child(playback_field("默认", default)).child(
+            playback_field("长按", hold)
+                .when(!direct, |field| field.child(rows.toggle(Detail::Rates, cx))),
+        );
         let details =
             (direct || rows.expanded(Detail::Rates, cx)).then(|| self.custom_rates(options, cx));
         if let Some(row) = disclosure_row(SPEED, Some(controls), details, palette, cx) {

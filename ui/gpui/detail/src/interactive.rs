@@ -1,7 +1,17 @@
 use ui_core::network::{Priority, ReadExecutor};
 use std::num::NonZeroU64;
 
-use gpui_kit::{Context, Div, Task, Window, div, prelude::*, rgb};
+use gpui_kit::{
+    Context, Div, ElementId, Task, Window,
+    accesskit::Role,
+    component::{
+        Icon,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
+    },
+    div,
+    prelude::*,
+    px, rgb,
+};
 
 use app_core::{
     RequestError,
@@ -15,7 +25,7 @@ use ui_kit::ui;
 use media_core::playback::{Phase, Start, Status};
 use media_output::Command;
 
-use super::{DetailView, PlaybackSession};
+use super::{DetailView, PlaybackSession, PlayerLayout};
 
 #[derive(Default)]
 pub(super) enum InteractiveState {
@@ -283,91 +293,214 @@ impl DetailView {
         cx.notify();
     }
 
-    pub(super) fn interaction_controls(&self, cx: &Context<Self>) -> Option<Div> {
-        let wrap = div().absolute().left_3().right_3().bottom_3().flex().justify_center();
-        let panel = div()
-            .max_w_full()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .rounded_md()
-            .p_3()
-            .bg(rgb(self.palette.player().surface))
-            .text_color(rgb(self.palette.player().ink));
+    pub(super) fn interaction_controls(
+        &self,
+        layout: PlayerLayout,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        if self.player_window.shows_placeholder() {
+            return None;
+        }
         let (scene, prompt, failure) = match &self.interaction {
             InteractiveState::Inactive
             | InteractiveState::Opening { .. }
             | InteractiveState::Playing(_) => return None,
-            InteractiveState::LoadingChoice { .. } => {
-                return Some(wrap.child(panel.child("正在加载剧情分支…")));
-            }
-            InteractiveState::Prompting { scene, prompt } => (scene, *prompt, None),
+            InteractiveState::LoadingChoice { scene, prompt, .. }
+            | InteractiveState::Prompting { scene, prompt } => (scene, *prompt, None),
             InteractiveState::ChoiceFailed { scene, prompt, choice, error } => {
                 (scene, *prompt, Some((*choice, error)))
             }
         };
-
-        let question_index = prompt.question;
-        let title = scene.prompt_title(prompt);
+        let loading = matches!(self.interaction, InteractiveState::LoadingChoice { .. });
+        let expanded = matches!(layout, PlayerLayout::Expanded(_));
+        let palette = if expanded {
+            self.palette.player()
+        } else {
+            self.palette
+        };
+        let scale = ui::scale(window);
+        let width = (layout.stage()[0] - layout.overlay_inset()) / scale;
+        let narrow = width < 600.;
+        let stacked = width < 460.;
+        let title = if loading {
+            "正在加载剧情分支…"
+        } else {
+            scene.prompt_title(prompt)
+        };
         let countdown = self
             .playback
             .active()
-            .filter(|_| failure.is_none())
+            .filter(|_| !loading && failure.is_none())
             .and_then(|active| prompt.remaining(active.status.position))
             .map(|seconds| format!("剩余 {seconds} 秒"));
         let retry = failure.and_then(|(index, error)| error.can_retry().then_some(index));
-        let choices = div()
+        let note = countdown.or_else(|| failure.map(|(_, error)| error.to_string()));
+        let heading = div()
+            .min_w_0()
             .flex()
-            .flex_wrap()
-            .gap_2()
-            .children(scene.buttons(prompt).map(|(index, choice)| {
-                let label = choice.display_label(index);
-                ui::button(("interactive-choice", index), &label, true).on_click(cx.listener(
-                    move |view, _, window, cx| {
-                        cx.stop_propagation();
-                        view.choose_interaction(question_index, index, window, cx);
-                    },
-                ))
-            }))
-            .children(retry.map(|index| {
-                ui::button("interactive-retry", "重试", false).on_click(cx.listener(
-                    move |view, _, window, cx| {
-                        view.choose_interaction(question_index, index, window, cx);
-                    },
-                ))
-            }));
-        Some(
-            wrap.child(
-                panel
-                    .child(div().text_sm().child(title.to_owned()))
-                    .children(countdown.map(|text| div().text_sm().child(text)))
-                    .children(failure.map(|(_, error)| {
+            .items_center()
+            .gap(ui::rem(if narrow { 6. } else { 8. }))
+            .when(!stacked, |heading| heading.flex_1())
+            .when(loading, |heading| heading.min_h(ui::rem(30.)))
+            .child(
+                Icon::empty()
+                    .path("iconoir/network.svg")
+                    .flex_none()
+                    .size(ui::rem(17.))
+                    .text_color(rgb(palette.accent)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
                         div()
-                            .text_sm()
-                            .text_color(rgb(self.palette.player().muted))
-                            .child(error.to_string())
-                    }))
-                    .child(choices),
-            ),
+                            .text_size(ui::rem(if narrow { 13. } else { 14. }))
+                            .line_height(ui::rem(20.))
+                            .font_weight(palette.title_weight())
+                            .child(title.to_owned()),
+                    )
+                    .children(note.map(|text| {
+                        div()
+                            .text_size(ui::rem(12.))
+                            .line_height(ui::rem(18.))
+                            .font_features(ui::tabular_numbers())
+                            .text_color(rgb(palette.muted))
+                            .child(text)
+                    })),
+            );
+        let button = |id: ElementId, label: String, index: usize| {
+            Button::new(id)
+                .custom(
+                    ButtonCustomVariant::new(cx)
+                        .foreground(rgb(palette.ink).into())
+                        .color(palette.accent_fill(0.52).into())
+                        .hover_foreground(rgb(palette.selection_ink()).into())
+                        .hover(palette.selection_fill().into())
+                        .active(palette.accent_fill(0.18).into()),
+                )
+                .w_full()
+                .min_w_0()
+                .h_auto()
+                .min_h(ui::rem(30.))
+                .px(ui::rem(7.))
+                .py(ui::rem(4.))
+                .rounded(px(4. * scale))
+                .border_1()
+                .border_color(rgb(palette.ink).opacity(0.16))
+                .bg(rgb(palette.surface).opacity(0.42))
+                .accessibility_label(label.clone())
+                .child(
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_center()
+                        .text_size(ui::rem(13.))
+                        .line_height(ui::rem(18.))
+                        .child(label),
+                )
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    view.choose_interaction(prompt.question, index, window, cx);
+                }))
+        };
+        let mut panel = div()
+            .id("interactive-choices")
+            .role(Role::Group)
+            .aria_label("互动选择")
+            .w_full()
+            .flex()
+            .when(stacked, |panel| panel.flex_col())
+            .when(!stacked, |panel| panel.items_center())
+            .gap(ui::rem(if narrow { 8. } else { 12. }))
+            .px(ui::rem(if narrow { 10. } else { 12. }))
+            .py(ui::rem(if narrow { 9. } else { 10. }))
+            .rounded(ui::rem(6.))
+            .border_1()
+            .border_color(palette.accent_fill(0.17))
+            .bg(palette.accent_fill(0.055))
+            .text_color(rgb(palette.ink))
+            .child(heading);
+        if !loading {
+            let count = scene.buttons(prompt).take(2).count() + usize::from(retry.is_some());
+            let columns = if width < 290. || count < 2 { 1 } else { 2 };
+            let choices = div()
+                .grid()
+                .grid_cols(columns)
+                .gap(ui::rem(8.))
+                .when(stacked, |choices| choices.w_full())
+                .when(!stacked, |choices| {
+                    choices.flex_none().w(ui::rem((width * 0.42).clamp(268., 328.)))
+                })
+                .children(scene.buttons(prompt).map(|(index, choice)| {
+                    button(("interactive-choice", index).into(), choice.display_label(index), index)
+                }))
+                .children(retry.map(|index| button("interactive-retry".into(), "重试".into(), index)));
+            panel = panel.child(choices);
+        }
+        Some(
+            div()
+                .w_full()
+                .flex_none()
+                .when(expanded, |strip| {
+                    strip.pr(px(layout.overlay_inset())).bg(rgb(palette.background))
+                })
+                .child(panel),
         )
     }
+}
+
+pub(super) fn expanded_with_choices<E: IntoElement>(
+    height: f32,
+    choices: Div,
+    stage: impl 'static + FnOnce(gpui::Size<gpui::Pixels>, &mut Window, &mut gpui::App) -> E,
+) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(gpui::container_query(stage).flex_1().min_h_0())
+        .child(
+            choices
+                .id("interactive-scroll")
+                .max_h(px(height * 0.4))
+                .overflow_y_scroll(),
+        )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(debug_assertions)]
     #[test]
-    fn opening_and_inactive_states_report_expected_waiting_and_presentation() {
-        let inactive = InteractiveState::Inactive;
-        assert!(!inactive.waiting());
-        assert!(inactive.presentation(1.0).is_none());
-        assert!(inactive.active_cid().is_none());
-        assert!(inactive.active_title().is_none());
+    fn expanded_choices_reserve_space_below_the_picture_when_resizing() {
+        use gpui_kit::{TestAppContext, TestDispatcher, size};
 
-        let opening = InteractiveState::Opening { _task: Task::ready(()) };
-        assert!(opening.waiting());
-        assert!(opening.presentation(1.0).is_none());
-        assert!(opening.active_cid().is_none());
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let strip = div()
+                    .flex_none()
+                    .debug_selector(|| "choices".into())
+                    .child(div().h(px(120.)));
+                expanded_with_choices(window.viewport_size().height.into(), strip, |size, _, _| {
+                    div().w(size.width).h(size.height).debug_selector(|| "picture".into())
+                })
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let (_, cx) = app.add_window_view(|_, _| Host);
+        for (width, height, visible) in [(900., 600., 120.), (380., 200., 80.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            let picture = cx.debug_bounds("picture").unwrap();
+            let choices = cx.debug_bounds("choices").unwrap();
+            assert_eq!(picture.size, size(px(width), px(height - visible)));
+            assert_eq!(picture.bottom(), choices.top());
+            assert_eq!(choices.bottom(), px(height));
+        }
     }
 }

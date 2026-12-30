@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mobile_client::cast::{self, ActiveSession, Device, Protocol};
+use nsh_client::cast::{self, ActiveSession, Device, Protocol};
 
 use super::*;
 use crate::kit::controls::{ButtonVariant, button};
@@ -56,7 +56,7 @@ fn protocol_label(protocol: Protocol) -> &'static str {
 
 impl Player {
     pub(super) fn can_cast(self) -> bool {
-        !self.shell.tv
+        self.shell.caps.cast
             && self.offline.is_none()
             && !self.audio_only()
             && !self.access.get_untracked().is_limited()

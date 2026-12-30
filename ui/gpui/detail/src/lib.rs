@@ -38,11 +38,12 @@ mod watch;
 mod watched;
 
 use ui_core::network::{Priority, ReadExecutor};
+use ui_core::time::Instant;
 use std::{
     num::{NonZeroU32, NonZeroU64},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use gpui_kit::{
@@ -175,6 +176,7 @@ struct RestartPlayback {
     start: Start,
     selection: Option<PlaybackStart>,
     private: bool,
+    controls: Option<history::RestartControls>,
 }
 
 impl PlaybackStart {
@@ -193,10 +195,9 @@ impl PlaybackStart {
             return Ok(Self {
                 cid: part.cid,
                 part: part.number,
-                position: if saved.position.is_zero() {
-                    StartPosition::Beginning
-                } else {
-                    StartPosition::Resume(saved.position)
+                position: match app_core::history::resumable_position(saved.position) {
+                    Some(position) => StartPosition::Resume(position),
+                    None => StartPosition::Beginning,
                 },
             });
         }
@@ -267,7 +268,7 @@ impl ReadyVideo {
         PlaybackStart::resolve(&self.detail, link, self.saved.as_ref().ok().copied().flatten())
     }
 
-    fn save_position(&mut self, progress: WatchProgress, history: &LocalHistory) -> Option<String> {
+    fn prepare_save(&mut self, progress: WatchProgress) -> Option<app_core::history::PlaybackRecord> {
         let Ok(start) = self.start else { return None };
         let position = position_of(progress);
         let point = ResumePoint { cid: start.cid, part: start.part, position };
@@ -281,20 +282,13 @@ impl ReadyVideo {
         {
             return None;
         }
-        self.saved = history
-            .store()
-            .and_then(|store| {
-                match progress {
-                    WatchProgress::At(_) => store.save_resume(&self.detail.bvid, point),
-                    WatchProgress::Completed => {
-                        store.save_guest_completion(&self.detail.bvid, start.cid, start.part)
-                    }
-                }
-                .map_err(|error| error.to_string())
-            })
-            .map(|()| (!position.is_zero()).then_some(point))
-            .map_err(|error| format!("无法保存本地播放进度。{error}"));
-        self.saved.as_ref().err().cloned()
+        self.saved = Ok((!position.is_zero()).then_some(point));
+        Some(match progress {
+            WatchProgress::At(_) => app_core::history::PlaybackRecord::GuestResume(point),
+            WatchProgress::Completed => {
+                app_core::history::PlaybackRecord::GuestCompletion { cid: start.cid, part: start.part }
+            }
+        })
     }
 }
 
@@ -415,9 +409,17 @@ impl Progress {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartOrigin {
+    New,
+    Reload,
+    Restore,
+}
+
 #[derive(Clone, Copy)]
 enum PlaybackLoad {
     New { start: Start, merge_resume: bool, private: bool },
+    Reload { start: Start, private: bool },
     Restore { start: Start, merge_resume: bool, private: bool },
     AccountSwitch(Start),
     Refresh(Start),
@@ -429,6 +431,7 @@ struct ResolvedLoad {
     retry: Option<Start>,
     merge_resume: bool,
     private: bool,
+    resume_notice: bool,
 }
 
 impl PlaybackLoad {
@@ -438,18 +441,30 @@ impl PlaybackLoad {
         session_private: bool,
         global_incognito: bool,
     ) -> ResolvedLoad {
-        let (start, retry, merge_resume, force_private) = match self {
-            Self::AccountSwitch(start) | Self::Refresh(start) => (start, Some(start), false, false),
-            Self::New { start, merge_resume, private }
-            | Self::Restore { start, merge_resume, private } => (
+        let (start, retry, merge_resume, force_private, resume_notice) = match self {
+            Self::AccountSwitch(start) | Self::Refresh(start) => {
+                (start, Some(start), false, false, false)
+            }
+            Self::Reload { start, private } => {
+                (failed_retry.unwrap_or(start), failed_retry, false, private, false)
+            }
+            Self::New { start, merge_resume, private } => (
                 failed_retry.unwrap_or(start),
                 failed_retry,
                 merge_resume && failed_retry.is_none(),
                 private,
+                failed_retry.is_none(),
+            ),
+            Self::Restore { start, merge_resume, private } => (
+                failed_retry.unwrap_or(start),
+                failed_retry,
+                merge_resume && failed_retry.is_none(),
+                private,
+                false,
             ),
         };
         let private = force_private || global_incognito || (retry.is_some() && session_private);
-        ResolvedLoad { start, retry, merge_resume, private }
+        ResolvedLoad { start, retry, merge_resume, private, resume_notice }
     }
 }
 
@@ -467,6 +482,11 @@ pub(crate) enum DeferredResume {
     Restart(RestartPlayback),
 }
 
+enum StartNotice {
+    Resume(Duration),
+    QualitySwitch(SharedString),
+}
+
 pub(crate) struct ActivePlayback {
     pub(crate) player: Box<dyn Player>,
     pub(crate) media_track: Box<media_session::Track>,
@@ -474,7 +494,7 @@ pub(crate) struct ActivePlayback {
     pub(crate) progress: Progress,
     pub(crate) checkpoint: Checkpoint,
     pub(crate) initial: Start,
-    pub(crate) quality_switch: Option<SharedString>,
+    start_notice: Option<StartNotice>,
     _updates: Task<()>,
 }
 
@@ -853,6 +873,7 @@ pub struct DetailView {
     watch: watch::PlaybackWatch,
     review: app_core::watch_sync::ReviewGuard,
     protected_review: bool,
+    save_seq: u64,
     resume_notice: Option<overlay::ResumeNotice>,
     watched: WatchedPlayback,
     startup_trace: Option<StartupTrace>,
@@ -1194,6 +1215,7 @@ impl DetailView {
             watch: watch::PlaybackWatch::default(),
             review: Default::default(),
             protected_review: false,
+            save_seq: 0,
             resume_notice: None,
             watched: WatchedPlayback::default(),
             startup_trace: None,
@@ -1463,13 +1485,13 @@ impl DetailView {
             self.activate(window, cx);
             return;
         }
-        self.play_from(Start::default(), false, false, window, cx);
+        self.play_from(Start::default(), StartOrigin::New, false, window, cx);
     }
 
     fn play_from(
         &mut self,
         mut start: Start,
-        restoring: bool,
+        origin: StartOrigin,
         private: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1528,13 +1550,20 @@ impl DetailView {
         if video.detail.interactive {
             self.play_interactive(bvid, selection.cid, private, window, cx);
         } else {
+            let selection_position = match selection.position {
+                StartPosition::Link(position) if resume_target => {
+                    app_core::history::resumable_position(position)
+                }
+                StartPosition::Resume(position) => app_core::history::resumable_position(position),
+                position => position.time(),
+            };
             let merge_resume =
                 start.position.is_none() && !matches!(selection.position, StartPosition::Link(_));
-            start.position = start.position.or_else(|| selection.position.time());
-            let load = if restoring {
-                PlaybackLoad::Restore { start, merge_resume, private }
-            } else {
-                PlaybackLoad::New { start, merge_resume, private }
+            start.position = start.position.or(selection_position);
+            let load = match origin {
+                StartOrigin::New => PlaybackLoad::New { start, merge_resume, private },
+                StartOrigin::Reload => PlaybackLoad::Reload { start, private },
+                StartOrigin::Restore => PlaybackLoad::Restore { start, merge_resume, private },
             };
             self.load_media(bvid, selection.cid, load, window, cx);
         }
@@ -1549,13 +1578,7 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.load_media(
-            bvid,
-            cid,
-            PlaybackLoad::New { start, merge_resume: false, private },
-            window,
-            cx,
-        );
+        self.load_media(bvid, cid, PlaybackLoad::Reload { start, private }, window, cx);
     }
 
     fn load_media(
@@ -1607,7 +1630,8 @@ impl DetailView {
         };
         let resolved =
             load.resolve(failed_retry, self.watch.is_private(), cx.global::<Incognito>().is_enabled());
-        let (start, retry, merge_resume) = (resolved.start, resolved.retry, resolved.merge_resume);
+        let (start, retry, merge_resume, allow_resume_notice) =
+            (resolved.start, resolved.retry, resolved.merge_resume, resolved.resume_notice);
         let watch_plan = (self.playback_kind().supports_online_history_sync()
             && !video.detail.interactive
             && !resolved.private)
@@ -1623,6 +1647,7 @@ impl DetailView {
             });
         let resume_online = self.playback_kind().is_online()
             && retry.is_none()
+            && !matches!(load, PlaybackLoad::Reload { .. })
             && cx.global::<Incognito>().is_enabled()
             && !video.detail.interactive
             && start.position.is_none();
@@ -1681,6 +1706,7 @@ impl DetailView {
         self.startup_trace = trace;
         self.prepare_player(window, cx);
         let request_bvid = bvid.clone();
+        let history_flush = LocalHistory::pending_flush(cx);
         let executor = cx.background_executor().clone();
         let media = cx.background_executor().spawn_read(Priority::Playback, async move {
             match local {
@@ -1723,7 +1749,10 @@ impl DetailView {
                         })
                     });
                     let watch = match watch_plan {
-                        Some(plan) => plan.resolve(&api, &executor).await,
+                        Some(plan) => {
+                            history_flush.await;
+                            plan.resolve(&api, &executor).await
+                        }
                         None => None,
                     };
                     let history = resume_online
@@ -1815,7 +1844,11 @@ impl DetailView {
                                 view.refresh_position(cx);
                                 view.play_from(
                                     Start { position: None, ..start },
-                                    false,
+                                    if restoring {
+                                        StartOrigin::Restore
+                                    } else {
+                                        StartOrigin::New
+                                    },
                                     private,
                                     window,
                                     cx,
@@ -1837,7 +1870,9 @@ impl DetailView {
                                 view.set_pgc_segments(catalog.pgc_segments.clone());
                             }
                             if resume_online {
-                                start.position = catalog.resume_position;
+                                start.position = catalog
+                                    .resume_position
+                                    .and_then(app_core::history::resumable_position);
                             }
                             start.position = catalog.access.start_position(start.position);
                         }
@@ -1852,6 +1887,7 @@ impl DetailView {
                                 part,
                                 position: start
                                     .position
+                                    .and_then(app_core::history::resumable_position)
                                     .map_or(StartPosition::Beginning, StartPosition::Resume),
                             });
                             if episode.is_none() {
@@ -1872,10 +1908,17 @@ impl DetailView {
                                 cx,
                             );
                         }
+                        let notice = (allow_resume_notice
+                            && view.playback_kind().is_online()
+                            && (view.resume_target()
+                                || view.mode.video_link().is_some_and(|link| link.start.is_none())))
+                        .then(|| start.position.and_then(app_core::history::resumable_position))
+                        .flatten()
+                        .map(StartNotice::Resume);
                         view.watch.attach(watch.map(|decision| decision.tracking), cx);
                         view.watched
                             .select(PlaybackItem::Versioned(WatchedMedia::Part { bvid, cid }));
-                        view.start_player(source, title, start, None, window, cx);
+                        view.start_player(source, title, start, notice, window, cx);
                     }
                     Err(mut error) => {
                         view.end_startup(StartupStage::PlaybackFailed);
@@ -1994,7 +2037,7 @@ impl DetailView {
         source: Source,
         title: String,
         start: media_core::playback::Start,
-        quality_switch: Option<SharedString>,
+        start_notice: Option<StartNotice>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2059,7 +2102,7 @@ impl DetailView {
                         progress: Progress::Following,
                         checkpoint,
                         initial: start,
-                        quality_switch,
+                        start_notice,
                         _updates: cx.spawn_in(window, async move |view, cx| {
                             while let Some(update) = updates.next().await {
                                 let received = if owner.is_detached()
@@ -2474,10 +2517,8 @@ impl DetailView {
             frame.end_first_paint(StartupStage::PlaybackCancelled);
             frame.clear(window, cx);
         });
-        if let Some(position) = position
-            && let Some(error) = self.save_position(position, cx)
-        {
-            eprintln!("{error}");
+        if let Some(position) = position {
+            self.save_position(position, cx);
         }
         self.review = Default::default();
         self.protected_review = false;
@@ -2532,74 +2573,144 @@ impl DetailView {
         cx.notify();
     }
 
-    fn save_position(&mut self, progress: WatchProgress, cx: &mut Context<Self>) -> Option<String> {
+    fn save_position(&mut self, progress: WatchProgress, cx: &mut Context<Self>) {
         if self.media.access().is_limited()
             || self.watch.is_private()
             || cx.global::<Incognito>().is_enabled()
         {
-            return None;
+            return;
         }
         if self.playback_kind().is_offline() {
-            return self.save_cached_position(position_of(progress), cx);
+            if let Some(error) = self.save_cached_position(position_of(progress), cx) {
+                eprintln!("{error}");
+            }
+            return;
         }
         let Load::Ready(video) = &mut self.detail else {
-            return None;
+            return;
         };
-        if !video.detail.interactive
-            && let Ok(start) = &video.start
-            && video.metadata_saved != Some(start.part)
-            && !matches!(progress,WatchProgress::At(position) if position.is_zero())
-        {
-            let store = cx.global::<LocalHistory>().store();
-            if let Ok(store) = store
-                && let Ok(()) = store.save_metadata(&video.detail, start.part)
-            {
-                if let Some(season) = self.mode.season()
-                    && season.episode().cid == Some(start.cid)
-                    && let Some(entry) = season.work.entry(season.episode().id)
-                    && let Err(error) = store.save_season_entry(&video.detail.bvid, start.cid, entry)
-                {
-                    eprintln!("保存季度观看信息失败。{error}");
-                }
-                video.metadata_saved = Some(start.part);
-            }
+        if video.detail.interactive {
+            return;
         }
-        let error = if video.detail.interactive {
-            None
-        } else if self.protected_review {
-            let Ok(start) = video.start else { return None };
+        let metadata = match &video.start {
+            Ok(start)
+                if video.metadata_saved != Some(start.part)
+                    && !matches!(progress, WatchProgress::At(position) if position.is_zero()) =>
+            {
+                let season = self.mode.season().and_then(|season| {
+                    (season.episode().cid == Some(start.cid))
+                        .then(|| season.work.entry(season.episode().id))
+                        .flatten()
+                        .map(|entry| (start.cid, entry))
+                });
+                Some((Arc::clone(&video.detail), start.part, season))
+            }
+            _ => None,
+        };
+        let (record, error_prefix, updates_saved) = if self.protected_review {
+            let Ok(start) = video.start else {
+                return;
+            };
             if video.saved_revision != AccountChanges::revision(cx, Purpose::History) {
-                return None;
+                return;
             }
             let identity = LocalHistory::playback_identity(&self.api);
             let review = app_core::history::LocalWatch {
                 part: start.part,
                 point: app_core::history::WatchPoint { cid: start.cid, progress },
             };
-            cx.global::<LocalHistory>()
-                .store()
-                .and_then(|store| {
-                    store
-                        .save_review(identity, &video.detail.bvid, review)
-                        .map_err(|error| format!("无法保存回看进度。{error}"))
-                })
-                .err()
+            (
+                Some(app_core::history::PlaybackRecord::Review { identity, watch: review }),
+                "无法保存回看进度。",
+                false,
+            )
         } else if let Some(watch) = self.watch.tracking_mut() {
-            video.saved = watch
-                .save(progress, cx.global::<LocalHistory>())
-                .map_err(|error| format!("无法保存本地播放进度。{error}"));
-            video.saved.as_ref().err().cloned()
+            let (record, resume_point) = watch.prepare_save(progress);
+            video.saved = Ok(resume_point);
+            (record, "无法保存本地播放进度。", true)
         } else {
-            video.save_position(progress, cx.global::<LocalHistory>())
+            (video.prepare_save(progress), "无法保存本地播放进度。", true)
         };
-        if error.is_none() && (self.mode.season().is_some() || self.episode_queue.has_history_rows()) {
-            if progress == WatchProgress::Completed || !self.playback.is_active() {
+        if let Some((_, part, _)) = &metadata {
+            video.metadata_saved = Some(*part);
+        }
+        let has_rows = self.mode.season().is_some() || self.episode_queue.has_history_rows();
+        let need_refresh =
+            has_rows && (progress == WatchProgress::Completed || !self.playback.is_active());
+        let need_notify = has_rows && !need_refresh;
+        if metadata.is_none() && record.is_none() {
+            if need_refresh {
                 self.refresh_episode_history(cx);
-            } else {
+            } else if need_notify {
                 cx.notify();
             }
+            return;
         }
-        error
+        let bvid = video.detail.bvid.clone();
+        let bvid_for_check = bvid.clone();
+        let metadata_part = metadata.as_ref().map(|(_, part, _)| *part);
+        self.save_seq = self.save_seq.wrapping_add(1);
+        let seq = self.save_seq;
+        let done = cx.global::<LocalHistory>().enqueue_write(move |store| match record {
+            Some(record) => {
+                let meta = metadata.as_ref().map(|(detail, part, _)| (detail.as_ref(), *part));
+                let season = metadata.as_ref().and_then(|(_, _, season)| *season);
+                store
+                    .save_progress(&bvid, meta, season, record)
+                    .map_err(|error| error.to_string())
+            }
+            None => {
+                if let Some((detail, part, season)) = metadata {
+                    store
+                        .save_metadata(detail.as_ref(), part)
+                        .map_err(|error| error.to_string())?;
+                    if let Some((cid, entry)) = season
+                        && let Err(error) = store.save_season_entry(&bvid, cid, entry)
+                    {
+                        eprintln!("保存季度观看信息失败。{error}");
+                    }
+                }
+                Ok(())
+            }
+        });
+        if need_notify {
+            cx.notify();
+        }
+        cx.spawn(async move |view, cx| {
+            let Ok(result) = done.recv().await else {
+                return;
+            };
+            match result {
+                Ok(()) => {
+                    if need_refresh {
+                        let _ = view.update(cx, |view, cx| view.refresh_episode_history(cx));
+                    }
+                }
+                Err(error) => {
+                    let message = format!("{error_prefix}{error}");
+                    eprintln!("{message}");
+                    let _ = view.update(cx, |view, cx| {
+                        if let Load::Ready(video) = &mut view.detail
+                            && video.detail.bvid == bvid_for_check
+                        {
+                            if let Some(part) = metadata_part
+                                && video.metadata_saved == Some(part)
+                            {
+                                video.metadata_saved = None;
+                            }
+                            if updates_saved && view.save_seq == seq {
+                                if let Some(watch) = view.watch.tracking_mut() {
+                                    watch.rollback_saved(progress);
+                                }
+                                video.saved = Err(message);
+                                cx.notify();
+                            }
+                        }
+                    });
+                }
+            }
+        })
+        .detach();
     }
 
     fn needs_playback_window(&self, update: &Update) -> bool {
@@ -2759,10 +2870,9 @@ impl DetailView {
                 && let Ok(start) = &mut video.start
             {
                 let position = position_of(position);
-                start.position = if position.is_zero() {
-                    StartPosition::Beginning
-                } else {
-                    StartPosition::Resume(position)
+                start.position = match app_core::history::resumable_position(position) {
+                    Some(position) => StartPosition::Resume(position),
+                    None => StartPosition::Beginning,
                 };
             }
             position
@@ -2783,11 +2893,10 @@ impl DetailView {
             active.media_track.sync_resources(&active.status, None, cx);
         }
         if show_resume
-            && let Some(active) = self.playback.active()
-            && let Some(position) = active.initial.position.filter(|time| !time.is_zero())
-            && self.playback_kind().is_online()
-            && (self.resume_target() || self.mode.video_link().is_some_and(|link| link.start.is_none()))
+            && let Some(active) = self.playback.active_mut()
+            && let Some(StartNotice::Resume(position)) = active.start_notice
         {
+            active.start_notice = None;
             self.resume_notice = Some(overlay::ResumeNotice::new(position, cx));
             cx.notify();
         }
@@ -3542,6 +3651,40 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let Some(choices) = self.interaction_controls(layout, window, cx) else {
+            return self.player_stage(layout, false, window, cx);
+        };
+        match layout {
+            PlayerLayout::Inline(_) => div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(self.player_stage(layout, true, window, cx))
+                .child(choices.mt(ui::rem(10.))),
+            PlayerLayout::Expanded(mut expanded) => {
+                let owner = cx.entity();
+                interactive::expanded_with_choices(
+                    expanded.stage[1],
+                    choices,
+                    move |size, window, cx| {
+                        expanded.stage = [size.width.into(), size.height.into()];
+                        owner.update(cx, |view, cx| {
+                            view.player_stage(PlayerLayout::Expanded(expanded), true, window, cx)
+                        })
+                    },
+                )
+            }
+        }
+        .into_any_element()
+    }
+
+    fn player_stage(
+        &mut self,
+        layout: PlayerLayout,
+        showing_choices: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let size = layout.stage();
         let fullscreen_layout = layout.fullscreen();
         let fullscreen = fullscreen_layout.is_some();
@@ -3554,7 +3697,6 @@ impl DetailView {
         } else {
             div().relative().size_full().bg(rgb(player_color::STRIP))
         };
-        let frame = frame.when(fullscreen, |frame| frame.size_full());
         if self.player_window.shows_placeholder() {
             return ui::theme::PlayerTheme::scope(frame.child(self.pip_placeholder(cx)), cx);
         }
@@ -3658,16 +3800,20 @@ impl DetailView {
             | PlaybackSession::SuspendedHot { .. } => {
                 let hint = match start.map(|start| (start.position, start.part)) {
                     Some((StartPosition::Link(position), _))
-                        if !position.is_zero() && self.resume_target() =>
+                        if self.resume_target()
+                            && app_core::history::resumable_position(position).is_some() =>
                     {
                         Some(format!("继续播放 · {}", timestamp(position.as_secs_f64())))
                     }
                     Some((StartPosition::Resume(position), _))
-                        if !self.playback_kind().uses_numbered_resume_hint() =>
+                        if app_core::history::resumable_position(position).is_some()
+                            && !self.playback_kind().uses_numbered_resume_hint() =>
                     {
                         Some(format!("继续播放 · {}", timestamp(position.as_secs_f64())))
                     }
-                    Some((StartPosition::Resume(position), part)) => {
+                    Some((StartPosition::Resume(position), part))
+                        if app_core::history::resumable_position(position).is_some() =>
+                    {
                         Some(format!("继续播放第 {} P · {}", part, timestamp(position.as_secs_f64())))
                     }
                     _ if self.media.audio_only => Some("播放音频".into()),
@@ -3712,7 +3858,10 @@ impl DetailView {
                 let waiting = player::Waiting::video(
                     &active.status.phase,
                     self.frame.read(cx).waiting_for_first_paint(),
-                    active.quality_switch.as_ref(),
+                    match &active.start_notice {
+                        Some(StartNotice::QualitySwitch(label)) => Some(label),
+                        _ => None,
+                    },
                 );
                 let (video, picture) =
                     self.positioned_frame(active.player.as_ref(), &active.status, layout, window, cx);
@@ -3879,8 +4028,8 @@ impl DetailView {
                 .right_2()
                 .child(badge.bg(gpui_kit::rgba(player_color::OVERLAY)))
         }));
-        let foreground = [self.interaction_controls(cx), self.cast_panel(cx)];
-        let foreground_clear = foreground.iter().all(Option::is_none);
+        let cast_panel = self.cast_panel(cx);
+        let foreground_clear = !showing_choices && cast_panel.is_none();
         let content = card
             .when(fullscreen, |card| card.size_full())
             .child(self.vod_overlay(layout, foreground_clear, window, cx))
@@ -3889,7 +4038,7 @@ impl DetailView {
                 hint.when(fullscreen, |hint| hint.top(ui::rem(player::FULLSCREEN_HEADER_HEIGHT)))
             }))
             .children(self.danmaku_feedback(cx))
-            .children(foreground.into_iter().flatten());
+            .children(cast_panel);
         ui::theme::PlayerTheme::scope(
             frame
                 .child(content)
@@ -4066,6 +4215,7 @@ mod tests {
             },
             selection: None,
             private: true,
+            controls: None,
         };
         let mut session = PlaybackSession::HistoryDeferred {
             resume: DeferredResume::Restart(restart),
@@ -4133,9 +4283,10 @@ mod tests {
             paused: false,
         };
 
-        let reload =
-            PlaybackLoad::New { start, merge_resume: false, private: true }.resolve(None, false, false);
+        let reload = PlaybackLoad::Reload { start, private: true }.resolve(None, false, false);
         assert!(reload.private);
+        assert!(!reload.merge_resume);
+        assert!(!reload.resume_notice);
         assert_eq!(reload.start.position, start.position);
         assert_eq!(reload.start.paused, start.paused);
 
@@ -4143,6 +4294,7 @@ mod tests {
             .resolve(None, false, false);
         assert!(restore.private);
         assert!(restore.merge_resume);
+        assert!(!restore.resume_notice);
 
         for load in [reload, restore] {
             let failure = super::PlaybackSession::load_failed(
@@ -4161,6 +4313,7 @@ mod tests {
             }
             .resolve(retry, load.private, false);
             assert!(next.private);
+            assert!(!next.resume_notice);
             assert_eq!(next.start.position, start.position);
         }
 
@@ -4172,18 +4325,81 @@ mod tests {
         .resolve(Some(start), true, false);
         assert!(retry.private);
         assert!(!retry.merge_resume);
+        assert!(!retry.resume_notice);
         assert_eq!(retry.start.position, start.position);
         assert_eq!(retry.start.paused, start.paused);
 
         let switch = PlaybackLoad::AccountSwitch(start).resolve(None, true, false);
         assert!(switch.private);
+        assert!(!switch.resume_notice);
 
         let refresh = PlaybackLoad::Refresh(start).resolve(None, true, false);
         assert!(refresh.private);
+        assert!(!refresh.resume_notice);
 
         let standard =
             PlaybackLoad::New { start, merge_resume: true, private: false }.resolve(None, true, false);
         assert!(!standard.private);
         assert!(standard.merge_resume);
+        assert!(standard.resume_notice);
+    }
+
+    #[test]
+    fn playback_start_skips_short_saved_resume_positions() {
+        use super::{Duration, NonZeroU32, NonZeroU64, PlaybackStart, StartPosition};
+        use app_core::{
+            VideoDetail, VideoPart,
+            history::ResumePoint,
+            links::{Bvid, VideoId, VideoLink},
+        };
+
+        let bvid = Bvid::parse("BV1B7411m7LV").unwrap();
+        let cid = NonZeroU64::new(100).unwrap();
+        let part = NonZeroU32::MIN;
+        let detail = VideoDetail {
+            supporter: app_core::SupporterAccess::Unspecified,
+            bvid: bvid.clone(),
+            aid: None,
+            title: "Test".into(),
+            description: String::new(),
+            owner: String::new(),
+            owner_id: None,
+            owner_avatar: None,
+            published_at: None,
+            cover: None,
+            stats: None,
+            staff: Vec::new(),
+            warning: None,
+            parts: vec![VideoPart {
+                cid,
+                number: part,
+                title: "P1".into(),
+                duration: Some(Duration::from_secs(120)),
+            }],
+            collection: None,
+            interactive: false,
+            redirected_episode: None,
+            playback: Ok(()),
+        };
+        let link = VideoLink { id: VideoId::Bv(bvid), part: None, start: None };
+
+        for short in [Duration::from_millis(500), Duration::from_secs(4)] {
+            let start =
+                PlaybackStart::resolve(&detail, &link, Some(ResumePoint { cid, part, position: short }))
+                    .unwrap();
+            assert!(matches!(start.position, StartPosition::Beginning));
+        }
+
+        let resumed = PlaybackStart::resolve(
+            &detail,
+            &link,
+            Some(ResumePoint { cid, part, position: Duration::from_secs(5) }),
+        )
+        .unwrap();
+        assert!(matches!(resumed.position, StartPosition::Resume(pos) if pos == Duration::from_secs(5)));
+
+        let explicit = VideoLink { start: Some(Duration::from_secs(2)), ..link };
+        let linked = PlaybackStart::resolve(&detail, &explicit, None).unwrap();
+        assert!(matches!(linked.position, StartPosition::Link(pos) if pos == Duration::from_secs(2)));
     }
 }

@@ -34,17 +34,21 @@ impl AnimationLimits {
     pub(crate) fn decode<'a>(
         &self,
         decoder: impl AnimationDecoder<'a>,
-        fit: impl Fn(DynamicImage) -> DynamicImage,
+        size: CoverSize,
+        fit: Fit,
     ) -> Option<Arc<RenderImage>> {
         let mut frames = SmallVec::<[Frame; 1]>::new();
         let mut bytes = 0;
+        let mut resizer = Resizer::new();
         for frame in decoder.into_frames() {
             let Ok(frame) = frame else {
                 frames.truncate(1);
                 break;
             };
             let delay = frame.delay();
-            let mut rgba = fit(DynamicImage::ImageRgba8(frame.into_buffer())).into_rgba8();
+            let mut rgba =
+                resize_with(&mut resizer, DynamicImage::ImageRgba8(frame.into_buffer()), size, fit)
+                    .into_rgba8();
             bytes += rgba.as_raw().len();
             if bytes > self.bytes || frames.len() == self.frames {
                 frames.truncate(1);
@@ -102,6 +106,13 @@ pub(crate) fn decode(
     bytes: &[u8],
     layout: impl FnOnce((u32, u32)) -> (CoverSize, Fit),
 ) -> Option<Decoded> {
+    decode_checked(bytes, |dimensions| Some(layout(dimensions)))
+}
+
+pub(crate) fn decode_checked(
+    bytes: &[u8],
+    layout: impl FnOnce((u32, u32)) -> Option<(CoverSize, Fit)>,
+) -> Option<Decoded> {
     let format = image::guess_format(bytes).ok()?;
     let mut decoder = ImageReader::with_format(Cursor::new(bytes), format)
         .into_decoder()
@@ -118,7 +129,7 @@ pub(crate) fn decode(
         | Orientation::Rotate270FlipH => (h, w),
         _ => (w, h),
     };
-    let (size, fit) = layout(dimensions);
+    let (size, fit) = layout(dimensions)?;
     let region = Region::new(dimensions, size, fit);
     if format == ImageFormat::WebP
         && orientation == Orientation::NoTransforms
@@ -177,6 +188,16 @@ fn scaled_jpeg(bytes: &[u8], (w, h): (u32, u32), region: Region) -> Option<Dynam
     }
 }
 
+pub(super) fn webp_bgra_fit(
+    bytes: &[u8],
+    dimensions: (u32, u32),
+    size: CoverSize,
+    fit: Fit,
+) -> Option<RgbaImage> {
+    webp_bgra(bytes, Region::new(dimensions, size, fit))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn webp_bgra(bytes: &[u8], region: Region) -> Option<RgbaImage> {
     use libwebp_sys::{
         VP8StatusCode::VP8_STATUS_OK, WEBP_CSP_MODE::MODE_BGRA, WebPDecode, WebPDecoderConfig,
@@ -188,9 +209,20 @@ fn webp_bgra(bytes: &[u8], region: Region) -> Option<RgbaImage> {
     {
         return None;
     }
+    let input_width = u32::try_from(config.input.width).ok()?;
+    let input_height = u32::try_from(config.input.height).ok()?;
+    if region.left.saturating_add(region.width) > input_width
+        || region.top.saturating_add(region.height) > input_height
+    {
+        return None;
+    }
     let (width, height) = region.output;
     let options = &mut config.options;
-    options.use_cropping = 1;
+    let cropping = region.left != 0
+        || region.top != 0
+        || region.width != input_width
+        || region.height != input_height;
+    options.use_cropping = i32::from(cropping);
     options.crop_left = region.left as i32;
     options.crop_top = region.top as i32;
     options.crop_width = region.width as i32;
@@ -211,7 +243,35 @@ fn webp_bgra(bytes: &[u8], region: Region) -> Option<RgbaImage> {
     (status == VP8_STATUS_OK).then_some(pixels)
 }
 
+#[cfg(target_arch = "wasm32")]
+fn webp_bgra(bytes: &[u8], region: Region) -> Option<RgbaImage> {
+    let image = image::load_from_memory_with_format(bytes, ImageFormat::WebP).ok()?;
+    let (input_width, input_height) = image.dimensions();
+    if region.left.saturating_add(region.width) > input_width
+        || region.top.saturating_add(region.height) > input_height
+    {
+        return None;
+    }
+    let (width, height) = region.output;
+    let cropped = image.crop_imm(region.left, region.top, region.width, region.height);
+    let mut pixels = if (width, height) == (region.width, region.height) {
+        cropped.into_rgba8()
+    } else {
+        cropped
+            .resize_exact(width, height, image::imageops::FilterType::Triangle)
+            .into_rgba8()
+    };
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Some(pixels)
+}
+
 pub(crate) fn resize(image: DynamicImage, size: CoverSize, fit: Fit) -> DynamicImage {
+    resize_with(&mut Resizer::new(), image, size, fit)
+}
+
+fn resize_with(resizer: &mut Resizer, image: DynamicImage, size: CoverSize, fit: Fit) -> DynamicImage {
     let region = Region::new(image.dimensions(), size, fit);
     let (width, height) = region.output;
     if image.dimensions() == region.output {
@@ -220,7 +280,7 @@ pub(crate) fn resize(image: DynamicImage, size: CoverSize, fit: Fit) -> DynamicI
     if let Ok(view) = CroppedImage::new(&image, region.left, region.top, region.width, region.height) {
         let mut output = DynamicImage::new(width, height, image.color());
         let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Hamming));
-        if Resizer::new().resize(&view, &mut output, &options).is_ok() {
+        if resizer.resize(&view, &mut output, &options).is_ok() {
             return output;
         }
     }

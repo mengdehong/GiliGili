@@ -126,43 +126,124 @@ pub(super) fn option(
 
 fn series_page(b: Browser, initial: IndexCategory) -> View {
     let ctx = b.shell.ui_ctx;
+    let kind = match initial {
+        IndexCategory::Anime => app_core::pgc_browse::BrowseKind::Anime,
+        IndexCategory::Film(_) => app_core::pgc_browse::BrowseKind::Film,
+    };
+    let editor = pgc_home::editor::Editor::new(b, kind);
     let category = signal(initial);
-    view().size_full().child(dynamic(move || {
-        let current = category.get();
-        let request = Task::new();
-        let result = signal(None);
-        let fetch = move || {
-            result.set(None);
-            b.shell.load(
-                request,
-                Priority::Interactive,
-                move |app| mobile_client::series::index_filters(app, current),
-                move |response| {
-                    result.set(Some(response.map_err(|error| {
-                        log::warn!("series index: {}", error.diagnostic());
-                        describe(&error)
-                    })))
-                },
-            );
-        };
-        fetch();
-        view().size_full().child(dynamic(move || {
-            let pending = match result.get() {
-                None => Notice::Loading.panel(ctx, "正在加载选项…", None),
-                Some(Err(error)) => Notice::Error.action(ctx, error, "重试", || false, fetch),
-                Some(Ok(filters)) => return form(b, category, filters),
-            };
-            series_frame(b, category, view(), pending)
+    view()
+        .size_full()
+        .child(dynamic(move || match editor.mode.get() {
+            pgc_home::editor::Mode::Layout => editor.layout(),
+            pgc_home::editor::Mode::Pins(_) => editor.pins(),
+            pgc_home::editor::Mode::Browse => {
+                let current = category.get();
+                let request = Task::new();
+                let result = signal(None);
+                let fetch = move || {
+                    result.set(None);
+                    b.shell.load(
+                        request,
+                        Priority::Interactive,
+                        move |app| nsh_client::series::index_filters(app, current),
+                        move |response| {
+                            if let Ok(filters) = &response {
+                                b.pgc_home.remember_filters(current, filters.clone());
+                            }
+                            result.set(Some(response.map_err(|error| {
+                                log::warn!("series index: {}", error.diagnostic());
+                                describe(&error)
+                            })))
+                        },
+                    );
+                };
+                fetch();
+                view().size_full().child(dynamic(move || {
+                    let pending = match result.get() {
+                        None => Notice::Loading.panel(ctx, "正在加载选项…", None),
+                        Some(Err(error)) => {
+                            Notice::Error.action(ctx, error, "重试", || false, fetch)
+                        }
+                        Some(Ok(filters)) => return series_form(b, category, filters, editor),
+                    };
+                    series_frame(b, category, editor, view(), pending)
+                }))
+            }
         }))
-    }))
 }
 
-fn series_frame(b: Browser, category: Signal<IndexCategory>, action: View, content: View) -> View {
-    let initial = category.get_untracked();
-    let title = match initial {
-        IndexCategory::Anime => "番剧索引",
-        IndexCategory::Film(_) => "影视索引",
+#[cfg(test)]
+pub(super) fn form(b: Browser, category: Signal<IndexCategory>, initial: IndexFilters) -> View {
+    let kind = match category.get_untracked() {
+        IndexCategory::Anime => app_core::pgc_browse::BrowseKind::Anime,
+        IndexCategory::Film(_) => app_core::pgc_browse::BrowseKind::Film,
     };
+    let editor = pgc_home::editor::Editor::new(b, kind);
+    b.pgc_home
+        .remember_filters(category.get_untracked(), initial.clone());
+    view()
+        .size_full()
+        .child(dynamic(move || match editor.mode.get() {
+            pgc_home::editor::Mode::Layout => editor.layout(),
+            pgc_home::editor::Mode::Pins(_) => editor.pins(),
+            pgc_home::editor::Mode::Browse => series_form(b, category, initial.clone(), editor),
+        }))
+}
+
+fn series_frame(
+    b: Browser,
+    category: Signal<IndexCategory>,
+    editor: pgc_home::editor::Editor,
+    action: View,
+    content: View,
+) -> View {
+    let initial = category.get_untracked();
+    let (title, kind, follows_label) = match initial {
+        IndexCategory::Anime => (
+            "番剧索引",
+            app_core::pgc_browse::BrowseKind::Anime,
+            "我的追番",
+        ),
+        IndexCategory::Film(_) => (
+            "影视索引",
+            app_core::pgc_browse::BrowseKind::Film,
+            "我的追剧",
+        ),
+    };
+    let phone_tools = (b.shell.family == UiFamily::Phone).then(|| {
+        view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .px(px(tokens::space::MD))
+            .border_b(move || px(1. / pixel_ratio().max(1.)))
+            .border_color(tokens::hairline())
+            .child(discovery::action(
+                follows_label,
+                "index-follows",
+                move || {
+                    open(
+                        b,
+                        Browse::Channel(Channel::Following(
+                            nsh_client::catalog::channels::FollowQuery::new(kind, None),
+                        )),
+                    );
+                },
+            ))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(discovery::action("编辑常用", "pgc-pins", move || {
+                        editor.open(pgc_home::editor::Mode::Pins(false));
+                    }))
+                    .child(discovery::action("首页布局", "pgc-layout", move || {
+                        editor.open(pgc_home::editor::Mode::Layout);
+                    })),
+            )
+    });
     let types = matches!(initial, IndexCategory::Film(_)).then(|| {
         view()
             .flex_row()
@@ -182,7 +263,12 @@ fn series_frame(b: Browser, category: Signal<IndexCategory>, action: View, conte
                 .px(px(0.))
             }))
     });
-    let body = view().flex_1().min_h_0().children(types).child(content);
+    let body = view()
+        .flex_1()
+        .min_h_0()
+        .children(phone_tools)
+        .children(types)
+        .child(content);
     frame(b, title, move || b.sheet.set(None), action, body)
 }
 
@@ -197,11 +283,23 @@ enum YearRange {
     },
 }
 
-pub(super) fn form(b: Browser, category: Signal<IndexCategory>, mut initial: IndexFilters) -> View {
-    if let Browse::Channel(Channel::Index(previous, applied)) = b.route.get_untracked()
-        && previous == category.get_untracked()
-    {
-        initial.retain_selections(&applied);
+fn series_form(
+    b: Browser,
+    category: Signal<IndexCategory>,
+    mut initial: IndexFilters,
+    editor: pgc_home::editor::Editor,
+) -> View {
+    let active_category = category.get_untracked();
+    match b.route.get_untracked() {
+        Browse::Channel(Channel::Index(previous, applied)) if previous == active_category => {
+            initial.retain_selections(&applied);
+        }
+        Browse::Channel(Channel::View(_, active_view))
+            if active_view.category == active_category =>
+        {
+            initial = active_view.apply_to(&initial);
+        }
+        _ => {}
     }
     let ctx = b.shell.ui_ctx;
     let draft = signal(initial.clone());
@@ -334,7 +432,7 @@ pub(super) fn form(b: Browser, category: Signal<IndexCategory>, mut initial: Ind
                 .children(more),
         ),
     );
-    series_frame(b, category, actions, content)
+    series_frame(b, category, editor, actions, content)
 }
 
 fn chevron(expanded: Signal<bool>) -> impl IntoElement {

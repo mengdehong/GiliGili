@@ -1,6 +1,8 @@
 //! Shared sleep timer state. The host owns scheduling and the expiration
 //! action. Dropping a countdown also drops its host task, if any.
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use media_core::time::Instant;
 
 pub const DEFAULT_MINUTES: u16 = 30;
 pub const MINUTE_STOPS: &[u16] = &[5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 75, 90, 105, 120];

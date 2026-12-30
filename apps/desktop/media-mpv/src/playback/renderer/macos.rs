@@ -12,7 +12,8 @@ use video_frame::{
     macos::{Planes, Transfer},
 };
 
-use super::RenderContext;
+use super::{RenderContext, SlotWake};
+use crate::playback::wake::Wake;
 
 const POOL_CAPACITY: u32 = 3;
 
@@ -102,6 +103,7 @@ pub(super) struct NativeRenderer<'mpv> {
     scaler: Option<scaler::Scaler>,
     layout: Option<FrameLayout>,
     pipeline: PipelineState,
+    slot_wake: Arc<SlotWake>,
     pub(super) max_size: u32,
 }
 
@@ -119,6 +121,7 @@ impl<'mpv> NativeRenderer<'mpv> {
             scaler: None,
             layout: None,
             pipeline: PipelineState::Idle { redraw: false },
+            slot_wake: Arc::default(),
             max_size: 16384,
         })
     }
@@ -170,6 +173,14 @@ impl<'mpv> NativeRenderer<'mpv> {
 
     pub(super) fn context_mut(&mut self) -> &mut RenderContext<'mpv> {
         &mut self.context
+    }
+
+    pub(super) fn set_slot_wake(&self, wake: Option<Arc<Wake>>) {
+        self.slot_wake.set_wake(wake);
+    }
+
+    pub(super) fn take_slot_released(&self) -> bool {
+        self.slot_wake.take_released()
     }
 
     pub(super) fn needs_retry(&self) -> bool {
@@ -248,16 +259,24 @@ impl<'mpv> NativeRenderer<'mpv> {
                             return Ok(None);
                         }
                         Some(scaler::Event::Unavailable) => {
+                            self.slot_wake.disarm();
                             return Err("Apple 低延迟超分不可用".into());
                         }
                         Some(scaler::Event::Failed(error)) => {
+                            self.slot_wake.disarm();
                             eprintln!("{error}，切换缩放算法");
                             return Err(error);
                         }
                         Some(scaler::Event::Output(None)) => {
-                            self.pipeline =
-                                PipelineState::BlockedOnPool { stage: PoolStage::Scaler, redraw: true };
-                            return Ok(None);
+                            if self.slot_wake.take_released() {
+                                (deferred_update, true, true)
+                            } else {
+                                self.pipeline = PipelineState::BlockedOnPool {
+                                    stage: PoolStage::Scaler,
+                                    redraw: true,
+                                };
+                                return Ok(None);
+                            }
                         }
                         Some(scaler::Event::Output(Some(output)))
                             if !stale && scaling_layout == layout && self.visible.is_some() =>
@@ -283,6 +302,7 @@ impl<'mpv> NativeRenderer<'mpv> {
                             return Ok(None);
                         }
                         Some(scaler::Event::Output(Some(_)) | scaler::Event::Ready) => {
+                            self.slot_wake.disarm();
                             (deferred_update, true, true)
                         }
                     }
@@ -302,10 +322,14 @@ impl<'mpv> NativeRenderer<'mpv> {
                             return Ok(None);
                         }
                         Ok(true) if !changed => {
+                            self.slot_wake.disarm();
                             if deferred_update {
                                 self.pipeline = PipelineState::DeferredWake { redraw: false };
                             }
-                            return Ok(Some(Frame::Shared(SharedFrame::CoreVideo(submission.frame))));
+                            return Ok(Some(Frame::Shared(
+                                SharedFrame::CoreVideo(submission.frame),
+                                Some(self.slot_wake.release()),
+                            )));
                         }
                         Ok(true) => (deferred_update, true, true),
                         Err(error) => return Err(error),
@@ -337,18 +361,32 @@ impl<'mpv> NativeRenderer<'mpv> {
         let source = if !updated && let Some(frame) = &self.visible {
             frame.source.clone()
         } else {
-            match self.native.frame(&self.context)? {
-                corevideo::FrameResult::Frame(frame) => frame,
-                corevideo::FrameResult::Empty => {
-                    self.pipeline = PipelineState::Idle { redraw: force_redraw };
-                    return Ok(None);
-                }
-                corevideo::FrameResult::PoolExhausted => {
-                    self.pipeline = PipelineState::BlockedOnPool {
-                        stage: PoolStage::CoreVideo,
-                        redraw: force_redraw,
-                    };
-                    return Ok(None);
+            loop {
+                self.slot_wake.arm();
+                match self.native.frame(&self.context) {
+                    Ok(corevideo::FrameResult::Frame(frame)) => {
+                        self.slot_wake.disarm();
+                        break frame;
+                    }
+                    Ok(corevideo::FrameResult::Empty) => {
+                        self.slot_wake.disarm();
+                        self.pipeline = PipelineState::Idle { redraw: force_redraw };
+                        return Ok(None);
+                    }
+                    Ok(corevideo::FrameResult::PoolExhausted) => {
+                        if self.slot_wake.take_released() {
+                            continue;
+                        }
+                        self.pipeline = PipelineState::BlockedOnPool {
+                            stage: PoolStage::CoreVideo,
+                            redraw: force_redraw,
+                        };
+                        return Ok(None);
+                    }
+                    Err(error) => {
+                        self.slot_wake.disarm();
+                        return Err(error);
+                    }
                 }
             }
         };
@@ -367,7 +405,11 @@ impl<'mpv> NativeRenderer<'mpv> {
             if let Some(scaler) = &mut self.scaler
                 && scaler.is_ready()
             {
-                scaler.submit(source.frame.clone())?;
+                self.slot_wake.arm();
+                if let Err(error) = scaler.submit(source.frame.clone()) {
+                    self.slot_wake.disarm();
+                    return Err(error);
+                }
                 self.accept_native(source.clone(), mode);
                 self.pipeline = PipelineState::Scaling {
                     layout,
@@ -386,12 +428,17 @@ impl<'mpv> NativeRenderer<'mpv> {
             && previous == Some(layout)
             && self.visible.as_ref().is_some_and(|frame| frame.mode == mode)
         {
+            self.slot_wake.disarm();
             return Ok(None);
         }
         if mode == Mode::Direct && !mirrored && rotation == 0 && !tone_map && source.dovi.is_none() {
+            self.slot_wake.disarm();
             self.trim_metal();
             self.accept_native(source.clone(), mode);
-            return Ok(Some(Frame::Shared(SharedFrame::CoreVideo(source.frame))));
+            return Ok(Some(Frame::Shared(
+                SharedFrame::CoreVideo(source.frame),
+                Some(self.slot_wake.release()),
+            )));
         }
         let filter = if mode == Mode::Direct {
             metal::Filter::Transform { rotation, tone_map }
@@ -436,14 +483,32 @@ impl<'mpv> NativeRenderer<'mpv> {
         mirrored: bool,
         feedback: Arc<ImportFeedback>,
     ) -> Result<Option<metal::Submission>, String> {
-        objc2::rc::autoreleasepool(|_| {
-            let wake = self.context.wake.clone().ok_or("Metal 缺少渲染通知")?;
-            let metal = match &mut self.metal {
-                Some(metal) => metal,
-                None => self.metal.insert(metal::Metal::new()?),
-            };
-            metal.submit(&mut self.pool, source, filter, mirrored, feedback, wake)
-        })
+        loop {
+            self.slot_wake.arm();
+            let result = objc2::rc::autoreleasepool(|_| {
+                let wake = self.context.wake.clone().ok_or("Metal 缺少渲染通知")?;
+                let metal = match &mut self.metal {
+                    Some(metal) => metal,
+                    None => self.metal.insert(metal::Metal::new()?),
+                };
+                metal.submit(
+                    &mut self.pool,
+                    source.clone(),
+                    filter.clone(),
+                    mirrored,
+                    feedback.clone(),
+                    wake,
+                )
+            });
+            match result {
+                Ok(None) if self.slot_wake.take_released() => continue,
+                Ok(None) => return Ok(None),
+                other => {
+                    self.slot_wake.disarm();
+                    return other;
+                }
+            }
+        }
     }
 
     pub(super) fn discard_pending_frame(&mut self) {
@@ -453,6 +518,7 @@ impl<'mpv> NativeRenderer<'mpv> {
     }
 
     pub(super) fn cancel_submission(&mut self) {
+        self.slot_wake.disarm();
         self.scaler = None;
         self.pipeline = PipelineState::Idle { redraw: false };
     }

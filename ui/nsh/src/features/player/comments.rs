@@ -12,16 +12,20 @@ impl Player {
     }
 
     pub(super) fn menu_back(self, menu: Menu) {
+        if menu == Menu::Speed && self.triggers.hold_source.get_untracked().is_some() {
+            self.switch_speed(false);
+            return;
+        }
         if menu == Menu::AudioDelay {
             self.flush_audio_delay();
         }
         if menu == Menu::Time && self.close_time_action() {
             self.reveal();
-        } else if menu == Menu::Audio
-            || (matches!(
+        } else if (self.shell.family != UiFamily::Phone || self.audio_only())
+            && matches!(
                 menu,
-                Menu::VideoRoutes | Menu::AudioRoutes | Menu::Translation
-            ) && self.menu_parent_untracked().is_none())
+                Menu::Audio | Menu::VideoRoutes | Menu::AudioRoutes | Menu::Translation
+            )
         {
             self.show_menu_at(Menu::Video, Some(self.triggers.parent.get()));
         } else if let Menu::Caption(panel) = menu

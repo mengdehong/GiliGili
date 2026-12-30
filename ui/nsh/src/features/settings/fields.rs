@@ -3,12 +3,14 @@ use crate::kit::controls::ButtonVariant;
 use crate::sidebar::Sidebar;
 use app_core::dynamics::AttachmentKind;
 use app_core::feed::preferences::FilterField;
-use mobile_client::preferences::appearance::{
+use media_core::playback::Buffer;
+use nsh_client::preferences::appearance::{
     AccentChoice, AppearanceMode, DarkTheme, FONT_SCALES, LightTheme,
 };
-use mobile_client::preferences::feed::TextField;
-use mobile_client::preferences::navigation::MineStart;
-use mobile_client::preferences::subtitles::CaptionStyle;
+use nsh_client::preferences::feed::TextField;
+use nsh_client::preferences::navigation::MineStart;
+use nsh_client::preferences::subtitles::CaptionStyle;
+use ui_model::comments::FoldLimit;
 use ui_model::navigation::{FeedTab, FilmTab, LiveTab, PgcMode, with_last_tab};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +30,7 @@ pub(super) enum Setting {
     PauseDisconnect,
     SystemControls,
     PrivateTitle,
+    ClipboardLinks,
     TrackButtons,
     Comment(Control),
     Rate,
@@ -115,7 +118,7 @@ pub(super) enum Setting {
     AccentColor,
     FontSize,
     ManageAccounts,
-    Space(mobile_client::creator::Section),
+    Space(nsh_client::creator::Section),
     QuickFavorite,
     FavoriteFolder,
     Shortcuts,
@@ -164,11 +167,11 @@ impl Setting {
         match self {
             Self::Space(section) => (
                 match section {
-                    mobile_client::creator::Section::Profile => "settings-space-profile",
-                    mobile_client::creator::Section::Security => "settings-space-security",
-                    mobile_client::creator::Section::Privacy => "settings-space-privacy",
-                    mobile_client::creator::Section::Coins => "settings-space-coins",
-                    mobile_client::creator::Section::Experience => "settings-space-experience",
+                    nsh_client::creator::Section::Profile => "settings-space-profile",
+                    nsh_client::creator::Section::Security => "settings-space-security",
+                    nsh_client::creator::Section::Privacy => "settings-space-privacy",
+                    nsh_client::creator::Section::Coins => "settings-space-coins",
+                    nsh_client::creator::Section::Experience => "settings-space-experience",
                 },
                 section.label(),
             ),
@@ -255,8 +258,10 @@ impl Setting {
             Self::ResetBuffers => ("settings-reset-buffers", "恢复默认缓冲设置"),
             Self::PauseDisconnect => ("settings-pause-disconnect", "音频设备断开时自动暂停"),
             Self::SystemControls => ("settings-system-media", "接入系统媒体控制"),
-            Self::PrivateTitle => ("settings-private-title", "隐藏锁屏和通知中的标题"),
+            Self::PrivateTitle => ("settings-private-title", "隐藏锁屏和通知中的播放信息"),
+            Self::ClipboardLinks => ("settings-clipboard-links", "回到应用时识别 B 站链接"),
             Self::TrackButtons => ("settings-track-buttons", "媒体键「上一曲 / 下一曲」"),
+            Self::Comment(Control::Weight) => (comment_setting(Control::Weight).0, "智能云屏蔽"),
             Self::Comment(control) => (comment_setting(control).0, control.label()),
             Self::Rate => ("settings-rate", "播放倍速"),
             Self::Rates => ("settings-rates", "自定义倍速列表"),
@@ -382,7 +387,18 @@ impl Setting {
             Self::LiveDuration => {
                 "直播卡顿时可适当增加，缓冲越长直播延迟可能越大。下次进入直播间生效。"
             }
-            Self::ResetBuffers => "恢复为点播 32 MiB / 16 秒、直播 32 MiB / 5 秒。",
+            Self::ResetBuffers => {
+                static HELP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+                    format!(
+                        "恢复为点播 {} MiB / {} 秒、直播 {} MiB / {} 秒。",
+                        Buffer::VOD.mib,
+                        Buffer::VOD.seconds,
+                        Buffer::LIVE.mib,
+                        Buffer::LIVE.seconds
+                    )
+                });
+                &HELP
+            }
             Self::Blocked(kind) => kind.description(),
             Self::Visual(item) => item.description(),
             Self::QuickFavorite => {
@@ -435,7 +451,7 @@ impl Setting {
             Self::ErrorLog => "仅记录本机运行警告、错误与异常位置，不含账号凭据或签名链接。",
             Self::ClearErrorLog => "清除本机保存的运行日志，不影响账号、观看记录或设置。",
             Self::UpdateChannel => "正式版更稳定；预览版可提前体验新功能，可能存在尚未解决的问题。",
-            Self::AutoCheckUpdates => "每次启动时检查新版本，不会自动下载或安装。",
+            Self::AutoCheckUpdates => "启动后检查新版本，15 分钟内不重复检查。不会自动下载或安装。",
             Self::Export => {
                 "包含外观、导航、播放、空降助手、过滤和代理设置。文件为明文，不含账号和历史。"
             }
@@ -451,7 +467,10 @@ impl Setting {
             Self::SystemControls => {
                 "关闭后不在系统中显示播放状态。主动开启后台音频时仍保留播放通知。"
             }
-            Self::PrivateTitle => "不记进度时始终隐藏标题。下次播放生效。",
+            Self::PrivateTitle => "隐藏标题、UP 主和封面。不记进度时始终隐藏。下次播放生效。",
+            Self::ClipboardLinks => {
+                "仅在前台识别新复制的链接，系统可能询问粘贴权限。确认前不会联网，关闭后仍可分享或手动粘贴。"
+            }
             Self::TrackButtons => "没有播放队列时使用快进快退。",
             Self::EndBehavior => "「跟随来源」仅在队列中连播。",
             Self::WatchLaterAutoRemove => "视频播放完成后自动从稍后再看列表移出。",
@@ -538,10 +557,10 @@ impl Setting {
             Self::CommercialPost => toggle(p.dynamics.hide_commercial, |p, v| {
                 p.dynamics.hide_commercial = v
             }),
-            Self::FoldLines => folding(p.comments.fold_lines, "行", |p, v| {
+            Self::FoldLines => folding(p.comments.fold_lines, FoldLimit::Lines, |p, v| {
                 p.comments.fold_lines = v
             }),
-            Self::FoldDepth => folding(p.comments.fold_depth, "层", |p, v| {
+            Self::FoldDepth => folding(p.comments.fold_depth, FoldLimit::Depth, |p, v| {
                 p.comments.fold_depth = v
             }),
             Self::MentionLimit => choices(
@@ -660,7 +679,7 @@ impl Setting {
                     } else {
                         p.vod_buffer.mib
                     },
-                    mobile_client::preferences::BUFFER_MIB.map(|v| (v, format!("{v} MiB"))),
+                    nsh_client::preferences::BUFFER_MIB.map(|v| (v, format!("{v} MiB"))),
                     move |p, v| {
                         if live {
                             p.live_buffer.mib = v
@@ -678,7 +697,7 @@ impl Setting {
                     } else {
                         p.vod_buffer.seconds
                     },
-                    mobile_client::preferences::BUFFER_SECONDS.map(|v| (v, format!("{v} 秒"))),
+                    nsh_client::preferences::BUFFER_SECONDS.map(|v| (v, format!("{v} 秒"))),
                     move |p, v| {
                         if live {
                             p.live_buffer.seconds = v
@@ -695,6 +714,7 @@ impl Setting {
             Self::SystemControls => {
                 toggle(p.system_media.enabled, |p, b| p.system_media.enabled = b)
             }
+            Self::ClipboardLinks => toggle(p.clipboard_links, |p, b| p.clipboard_links = b),
             Self::PrivateTitle => toggle(p.system_media.hide_metadata, |p, b| {
                 p.system_media.hide_metadata = b
             }),
@@ -869,11 +889,17 @@ impl Setting {
             Self::WatchLaterAutoRemove => toggle(p.watch_later_auto_remove, |p, b| {
                 p.watch_later_auto_remove = b
             }),
-            Self::Hold => choices(
-                p.hold_rate,
-                HOLD_RATES.map(|rate| (HoldRate::Fixed(rate), format_rate(rate))),
-                |p, v| p.hold_rate = v,
-            ),
+            Self::Hold => {
+                let saved = match p.hold_rate {
+                    HoldRate::Fixed(rate) if HOLD_RATES.contains(&rate) => None,
+                    HoldRate::Fixed(rate) => Some((p.hold_rate, format_rate(rate))),
+                    HoldRate::Double => Some((p.hold_rate, "当前×2".into())),
+                };
+                let presets = HOLD_RATES.map(|rate| (HoldRate::Fixed(rate), format_rate(rate)));
+                choices(p.hold_rate, presets.into_iter().chain(saved), |p, v| {
+                    p.hold_rate = v
+                })
+            }
             Self::Rate => choices(
                 p.rate_percent,
                 p.playback_rates(tv, p.rate_percent)
@@ -940,13 +966,13 @@ impl Setting {
                 choices(
                     p.hardware_decode,
                     [Mode::Auto, Mode::AutoCopy, Mode::Off]
-                        .map(|v| (v, mobile_client::preferences::hardware_decode_label(v))),
+                        .map(|v| (v, nsh_client::preferences::hardware_decode_label(v))),
                     |p, v| p.hardware_decode = v,
                 )
             }
             Self::SuperResolution => choices(
                 p.super_resolution,
-                mobile_client::preferences::SuperResolutionMode::ALL.map(|v| (v, v.label())),
+                nsh_client::preferences::SuperResolutionMode::ALL.map(|v| (v, v.label())),
                 |p, v| p.super_resolution = v,
             ),
             Self::SubtitlePolicy => choices(p.subtitle_policy, SubtitlePolicy::ALL, |p, v| {
@@ -1093,17 +1119,10 @@ fn toggle(checked: bool, write: impl Fn(&mut Preferences, bool) + 'static) -> Fi
     Field::Switch(checked, Some(Box::new(write)))
 }
 
-fn folding(current: u16, unit: &str, write: fn(&mut Preferences, u16)) -> Field {
+fn folding(current: u16, limit: FoldLimit, write: fn(&mut Preferences, u16)) -> Field {
     choices(
         current,
-        (0..=30).map(|n| {
-            let label = if n == 0 {
-                "不折叠".into()
-            } else {
-                format!("{n} {unit}")
-            };
-            (n, label)
-        }),
+        limit.choices(current).map(|n| (n, limit.label(n))),
         write,
     )
 }
@@ -1164,18 +1183,12 @@ impl Setting {
     pub(super) fn stepper(self) -> bool {
         matches!(
             self,
-            Self::FontSize
-                | Self::AudioDelay
+            Self::AudioDelay
                 | Self::VodSize
                 | Self::VodDuration
                 | Self::LiveSize
                 | Self::LiveDuration
-                | Self::FoldLines
-                | Self::FoldDepth
                 | Self::MentionLimit
-                | Self::CaptionWeight
-                | Self::CaptionOutline
-                | Self::Comment(Control::FontWeight | Control::Weight)
         )
     }
 
@@ -1193,19 +1206,31 @@ impl Setting {
                 Visual::Blur | Visual::Mask | Visual::ChromeOpacity | Visual::SurfaceOpacity
             ) | Self::Comment(
                 Control::Opacity
-                    | Control::Area
+                    | Control::FontWeight
+                    | Control::Weight
                     | Control::Duration
                     | Control::FixedDuration
                     | Control::WindowSize
                     | Control::FullscreenSize
                     | Control::Outline
                     | Control::LineHeight
-            ) | Self::CaptionOpacity
+            ) | Self::FontSize
+                | Self::CaptionWeight
+                | Self::CaptionOutline
+                | Self::CaptionOpacity
                 | Self::CaptionScale
                 | Self::FullscreenScale
                 | Self::CaptionInset
                 | Self::CaptionSide
         )
+    }
+
+    pub(super) fn slider_style(self, compact: bool) -> settings::SliderStyle {
+        match self {
+            Self::Comment(Control::Weight) => settings::SliderStyle::Levels,
+            _ if compact => settings::SliderStyle::Compact,
+            _ => settings::SliderStyle::Standard,
+        }
     }
 }
 
@@ -1231,98 +1256,6 @@ impl Editor {
                 if !active {
                     self.choose_option(setting, i);
                 }
-            },
-        )
-    }
-
-    pub(super) fn range(
-        self,
-        setting: Setting,
-        field: Field,
-        stacked: bool,
-        compact: bool,
-    ) -> View {
-        let Field::Menu { labels, .. } = field else {
-            return view();
-        };
-        let draft = signal(None::<usize>);
-        if let Setting::Visual(item) = setting {
-            effect(move || {
-                if let Some(index) = draft.get() {
-                    let mut value = self
-                        .shell
-                        .preferences
-                        .with_untracked(|p| p.appearance.backdrop);
-                    item.adjust(&mut value, index as u8);
-                    crate::theme::local::preview_backdrop(value);
-                }
-            });
-        }
-        settings::slider(
-            setting.title(),
-            labels,
-            stacked,
-            compact,
-            move || self.shell.preferences.with(|p| setting.field(p).selected()),
-            draft,
-            move || self.shell.preferences.with(|p| setting.value(p)),
-            move || !self.busy.get(),
-            move |i| {
-                self.focus_item(setting);
-                if self
-                    .shell
-                    .preferences
-                    .with_untracked(|p| setting.field(p).selected())
-                    != i
-                {
-                    self.choose_option(setting, i);
-                }
-            },
-        )
-    }
-
-    pub(super) fn stepper(self, item: Setting) -> View {
-        let index = computed(move || {
-            self.shell.preferences.with(|p| {
-                let field = item.field(p);
-                (field.selected(), field.count())
-            })
-        });
-        let reset = match item {
-            Setting::FontSize => Some("跟随系统"),
-            Setting::AudioDelay => Some("恢复音画同步"),
-            _ => None,
-        };
-        let target = move |delta: isize| {
-            let (current, count) = index.get();
-            if delta == 0 {
-                if item == Setting::AudioDelay {
-                    count / 2
-                } else {
-                    0
-                }
-            } else if item == Setting::FontSize {
-                let start = if current == 0 {
-                    FONT_SCALES.partition_point(|v| *v < 100) + 1
-                } else {
-                    current
-                };
-                start.saturating_add_signed(delta).clamp(1, count - 1)
-            } else {
-                current.saturating_add_signed(delta).min(count - 1)
-            }
-        };
-        settings::stepper(
-            self.shell.ui_ctx,
-            item.id(),
-            item.title(),
-            move || self.shell.preferences.with(|p| item.value(p)),
-            reset,
-            move |delta| !self.busy.get() && target(delta) != index.get().0,
-            move |delta| {
-                self.shell.note_touch_input();
-                self.focus_item(item);
-                self.choose_option(item, target(delta));
             },
         )
     }

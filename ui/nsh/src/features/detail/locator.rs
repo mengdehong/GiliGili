@@ -2,7 +2,7 @@
 //! a second grid. The picker owns focus until the user accepts a target.
 use super::*;
 use crate::picker::{Choice, Picker, Prompt, filter_dialog};
-use mobile_client::playlist::lookup::{Index, groups};
+use nsh_client::playlist::lookup::{Index, groups};
 use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -236,8 +236,7 @@ impl Locator {
             }
             Action::Current(row) | Action::Play(row) => {
                 self.close();
-                // The first collection row is an action, not an episode.
-                let row = row + usize::from(tab == Tab::Collection);
+                let row = row + details.episode_offset(tab);
                 let details = if untracked(|| details.dual() && details.split.bottom.get() == tab) {
                     details.lower_pane()
                 } else {
@@ -278,7 +277,7 @@ impl Details {
                 index
             }
             Tab::Parts => Index::Parts(data),
-            Tab::Collection => Index::Collection(data),
+            Tab::Collection => Index::Collection(data, self.player.collection_order()),
             Tab::Seasons => Index::Seasons(data),
             _ => return false,
         };
@@ -309,7 +308,9 @@ impl Details {
         let data = self.data.get();
         match tab {
             Tab::Queue => self.nav.playlist.queue_position().map(|(row, _)| row),
-            Tab::Collection => data.collection_index(self.player.part.get()),
+            Tab::Collection => data
+                .collection_index(self.player.part.get())
+                .map(|index| self.collection_position(index)),
             Tab::Seasons => data.series()?.active_season(),
             Tab::Parts => data.series().map_or_else(
                 || {
@@ -336,11 +337,15 @@ impl Details {
             self.open_locator(false);
         };
         let tab = self.tab.get_untracked();
-        if compact && tab == Tab::Queue {
+        if compact && (tab == Tab::Queue || self.phone_collection(tab)) {
             return crate::kit::controls::sized_icon_button(
                 self.shell.ui_ctx,
                 SEARCH,
-                "查找队列",
+                if tab == Tab::Queue {
+                    "查找队列"
+                } else {
+                    "查找合集"
+                },
                 size,
                 || false,
                 || false,
@@ -348,9 +353,7 @@ impl Details {
             )
             .test_id("find-episode");
         }
-        let count = self
-            .count()
-            .saturating_sub(usize::from(tab == Tab::Collection));
+        let count = self.count().saturating_sub(self.episode_offset(tab));
         let name = if tab == Tab::Parts && self.shell.policy_untracked().is_tablet() {
             if self.data.get().series().is_some() {
                 "分集"
@@ -406,7 +409,7 @@ impl Details {
                 },
                 |i| locator.choose(self, i),
             ),
-            Mode::Edit if key == "ok" && self.shell.fullscreen_input => locator.field.focus(),
+            Mode::Edit if key == "ok" && self.shell.caps.fullscreen_input => locator.field.focus(),
             Mode::Edit if key == "ok" => locator.submit(self.shell, &locator.query.get_untracked()),
             _ => {}
         }

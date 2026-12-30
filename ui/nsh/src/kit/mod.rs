@@ -6,6 +6,17 @@
 use crate::policy::UiContext;
 use nsh_core::prelude::{Haptic, Memo, Signal, haptic};
 
+pub(crate) fn user_level(
+    level: app_core::space::UserLevel,
+) -> Option<ui_nsh_widgets::space::Level> {
+    let badge = ui_model::space::level_badge(level)?;
+    Some(ui_nsh_widgets::space::Level {
+        label: badge.label,
+        svg: badge.svg,
+        width: badge.width,
+    })
+}
+
 pub(crate) fn trigger_haptic(policy: UiContext, effect: Haptic) {
     if policy.is_touch() && policy.touch_gestures_enabled() {
         haptic(effect);
@@ -38,7 +49,7 @@ impl InputContext {
         if !self.ui_ctx.get_untracked().supports_keyboard_navigation() {
             return;
         }
-        nsh_core::prelude::on_host_event("giligili.key", move |event| {
+        crate::host::on_event(crate::host::KEY, move |event| {
             if let Some(key) = event.as_str() {
                 handler(key);
             }
@@ -46,6 +57,7 @@ impl InputContext {
     }
 }
 
+pub(crate) mod back;
 pub mod controls;
 pub mod focus;
 pub mod media;
@@ -53,6 +65,7 @@ pub mod navigation;
 pub mod paging;
 pub(crate) mod picker;
 pub mod player_chrome;
+pub(crate) mod reveal;
 pub mod search;
 pub mod sheet;
 pub mod status;

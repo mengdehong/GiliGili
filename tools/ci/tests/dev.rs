@@ -6,8 +6,11 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command, Output, Stdio},
+    sync::{PoisonError, RwLock},
 };
+
+static EXEC_GATE: RwLock<()> = RwLock::new(());
 
 struct Dev {
     _dir: tempfile::TempDir,
@@ -15,9 +18,19 @@ struct Dev {
 }
 
 fn script(path: &Path, body: &str) -> Result<()> {
+    let _guard = EXEC_GATE.write().unwrap_or_else(PoisonError::into_inner);
     fs::write(path, format!("#!/bin/sh\n{body}\n"))?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     Ok(())
+}
+
+fn spawn(cmd: &mut Command) -> std::io::Result<Child> {
+    let _guard = EXEC_GATE.read().unwrap_or_else(PoisonError::into_inner);
+    cmd.spawn()
+}
+
+fn run_output(cmd: &mut Command) -> std::io::Result<Output> {
+    spawn(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?.wait_with_output()
 }
 
 impl Dev {
@@ -27,8 +40,11 @@ impl Dev {
         let scripts = root.join("scripts/mobile");
         fs::create_dir_all(&scripts)?;
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/mobile");
-        for file in ["dev", "nsh.rev"] {
-            fs::copy(source.join(file), scripts.join(file))?;
+        {
+            let _guard = EXEC_GATE.write().unwrap_or_else(PoisonError::into_inner);
+            for file in ["dev", "nsh.rev"] {
+                fs::copy(source.join(file), scripts.join(file))?;
+            }
         }
         let dev = Self { _dir: dir, root };
         let mobile = dev.root.join("outputs/mobile");
@@ -46,14 +62,17 @@ impl Dev {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(self.root.join("scripts/mobile/dev"));
-        cmd.args(args).env_clear().env("PATH", "/usr/bin:/bin");
+        let mut cmd = Command::new("bash");
+        cmd.arg(self.root.join("scripts/mobile/dev"))
+            .args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin");
         cmd
     }
 }
 
 fn output(cmd: &mut Command) -> Result<String> {
-    let result = cmd.output()?;
+    let result = run_output(cmd)?;
     ensure!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     Ok(String::from_utf8(result.stdout)?)
 }
@@ -144,7 +163,7 @@ fn avd_window_and_audio_are_opt_in() -> Result<()> {
         assert!(!options.contains(&""));
     }
     for key in ["GILIGILI_AVD_WINDOW", "GILIGILI_AVD_AUDIO"] {
-        let result = dev.command(&args).env(key, "bad").output()?;
+        let result = run_output(dev.command(&args).env(key, "bad"))?;
         assert!(!result.status.success() && result.stdout.is_empty());
     }
     Ok(())
@@ -157,7 +176,11 @@ fn readonly_avd_uses_existing_profile_on_a_separate_port() -> Result<()> {
     let options: Vec<_> = launch.lines().collect();
     assert_eq!(&options[..3], ["@GiliGiliTablet", "-port", "5590"]);
     assert!(options.contains(&"-read-only"));
-    assert!(!dev.command(&["avd", "phone", "readonly"]).output()?.status.success());
+    assert!(
+        !run_output(&mut dev.command(&["avd", "phone", "readonly"]))?
+            .status
+            .success()
+    );
     Ok(())
 }
 
@@ -224,10 +247,11 @@ fn instrument_checks_boot_property_and_emulator_fallback_before_install() -> Res
 esac"#,
     )?;
     let launch = |prop, emu| {
-        dev.command(&["instrument", "emulator-5588"])
-            .env("PROP", prop)
-            .env("EMU", emu)
-            .output()
+        run_output(
+            dev.command(&["instrument", "emulator-5588"])
+                .env("PROP", prop)
+                .env("EMU", emu),
+        )
     };
     assert_eq!(launch("GiliGiliTablet", "")?.status.code(), Some(42));
     assert_eq!(launch("", "GiliGiliTablet")?.status.code(), Some(42));
@@ -242,7 +266,6 @@ esac"#,
 fn parallel_builds_wait_for_a_free_slot_and_reuse_the_cache() -> Result<()> {
     use std::{
         io::Write,
-        process::{Child, Stdio},
         thread,
         time::{Duration, Instant},
     };
@@ -300,12 +323,13 @@ exit "$code""#,
         if custom {
             command.args(["--target-dir", "custom"]);
         }
-        let child = command
-            .env("CODEX_THREAD_ID", task)
-            .stdin(Stdio::piped())
-            .stdout(file.try_clone()?)
-            .stderr(file)
-            .spawn()?;
+        let child = spawn(
+            command
+                .env("CODEX_THREAD_ID", task)
+                .stdin(Stdio::piped())
+                .stdout(file.try_clone()?)
+                .stderr(file),
+        )?;
         Ok(Build { child, log })
     };
     let first = start("a", false)?;

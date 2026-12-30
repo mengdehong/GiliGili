@@ -64,24 +64,24 @@ impl Editor {
             min_width: 280.,
         }
         .layout(ctx, count);
-        let panel_view = sheet_surface(
-            crate::kit::transition::panel(ctx),
-            layout,
-            tokens::radius::XL,
-        )
-        .bg(tokens::CHROME)
-        .child(header)
-        .child(
-            list(count, move |at| self.order_row(group, at))
-                .element_ref(&panel.list)
-                .flex_1()
-                .content_padding_x(px(tokens::space::SM))
-                .content_padding_y(px(tokens::space::SM))
-                .estimated_item_size(move || px(ctx.get().sheet_row_height()))
-                .on_scroll_drag_start(move |_: &Point<Points>| self.shell.note_touch_input()),
-        );
+        crate::kit::back::sheet(ctx, layout, |surface| {
+            let panel_view = sheet_surface(surface, layout, tokens::radius::XL)
+                .bg(tokens::CHROME)
+                .child(header)
+                .child(
+                    list(count, move |at| self.order_row(group, at))
+                        .element_ref(&panel.list)
+                        .flex_1()
+                        .content_padding_x(px(tokens::space::SM))
+                        .content_padding_y(px(tokens::space::SM))
+                        .estimated_item_size(move || px(ctx.get().sheet_row_height()))
+                        .on_scroll_drag_start(move |_: &Point<Points>| {
+                            self.shell.note_touch_input()
+                        }),
+                );
 
-        sheet_backdrop("navigation-order", layout, back, panel_view)
+            sheet_backdrop("navigation-order", layout, back, panel_view)
+        })
     }
 
     fn order_row(self, group: Group, at: Position) -> View {

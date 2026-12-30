@@ -3,8 +3,9 @@ use std::{
     ffi::OsStr,
     io::{self, Write},
     sync::atomic::{AtomicU64, Ordering},
-    time::Instant,
 };
+
+use crate::time::Instant;
 
 static NEXT_ATTEMPT: AtomicU64 = AtomicU64::new(1);
 

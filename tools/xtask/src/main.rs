@@ -1,6 +1,8 @@
 mod aur;
 mod bundle;
 mod github;
+#[cfg(test)]
+mod gpui_patches;
 mod interpolation;
 mod mpv;
 mod process;

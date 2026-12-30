@@ -94,7 +94,7 @@ fn compile(build: &Path) -> Result<()> {
                 if cfg!(target_arch = "aarch64") {
                     "CLANGARM64"
                 } else {
-                    "MINGW64"
+                    "UCRT64"
                 },
             )
             .env("CHERE_INVOKING", "1")
