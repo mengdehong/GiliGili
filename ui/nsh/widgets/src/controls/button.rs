@@ -84,24 +84,39 @@ impl CheckStyle {
         }
     }
 
+    pub fn item_width(self, ctx: impl ControlContext, name: &str) -> f32 {
+        let size = ctx.controls().typography.label * font_scale();
+        let font = format!("500 {size}px sans-serif");
+        let mark = match self {
+            Self::Button => CHECK_ICON + CHECK_GAP,
+            Self::Chip | Self::Segment => 0.,
+        };
+        let inset = mark + 2. * (self.padding() + focus_border_width(ctx));
+        (measure_text(&font, name).0 + inset).ceil().max(48.)
+    }
+
     pub fn fits<'a>(
         self,
         ctx: impl ControlContext,
         names: impl Iterator<Item = &'a str>,
         available: f32,
     ) -> bool {
-        let size = ctx.controls().typography.label * font_scale();
-        let font = format!("500 {size}px sans-serif");
-        let (mark, gap) = match self {
-            Self::Button => (CHECK_ICON + CHECK_GAP, tokens::space::XS),
-            Self::Chip => (0., tokens::space::XS),
-            Self::Segment => (0., 0.),
+        let (gap, outer) = match self {
+            Self::Button | Self::Chip => (tokens::space::XS, 0.),
+            Self::Segment => (
+                crate::settings::SEGMENT_INSET,
+                2. * crate::settings::SEGMENT_INSET + 2.,
+            ),
         };
-        let inset = mark + 2. * (self.padding() + focus_border_width(ctx));
-        names
-            .map(|name| (measure_text(&font, name).0 + inset).ceil().max(48.) + gap)
-            .sum::<f32>()
-            <= available
+        let mut count = 0usize;
+        let total: f32 = names
+            .map(|name| {
+                count += 1;
+                self.item_width(ctx, name)
+            })
+            .sum();
+        let gaps = count.saturating_sub(1) as f32 * gap;
+        total + gaps + if count > 0 { outer } else { 0. } <= available
     }
 
     pub fn render(
@@ -181,10 +196,10 @@ fn check_button_inner(
     };
     state
         .chrome(base, radius.into_reactive())
-        .border_color(state.bind(|s| {
+        .border_color(state.bind(move |s| {
             if s.ring() {
                 tokens::FOCUS_RING.rgba()
-            } else if s.active() {
+            } else if style == CheckStyle::Segment || s.active() {
                 tokens::transparent()
             } else {
                 tokens::BORDER.rgba()

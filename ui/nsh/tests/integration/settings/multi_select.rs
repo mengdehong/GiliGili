@@ -7,13 +7,12 @@ use nsh_testing::Headless;
 use std::time::Duration;
 
 fn group(ui: &Headless, ids: &[&str], columns: usize) -> Result<(), String> {
+    let gap = ui_nsh_widgets::settings::SEGMENT_INSET;
     let mut top = None;
+    let mut bottom: Option<f32> = None;
     for row in ids.chunks(columns) {
         let mut right: Option<f32> = None;
-        let checked = |id: &str| -> Result<bool, String> {
-            Ok(ui.screen().accessibility_state(id)?.checked.ok_or(id)? == Checked::True)
-        };
-        for (index, &id) in row.iter().enumerate() {
+        for &id in row {
             let layout = ui.screen().layout(id)?.ok_or(id)?;
             let bounds = layout.bounds;
             assert!(
@@ -22,30 +21,28 @@ fn group(ui: &Headless, ids: &[&str], columns: usize) -> Result<(), String> {
             );
             if let Some(x) = right {
                 assert_eq!(bounds.origin.y, top.ok_or("first item")?);
-                assert!((bounds.origin.x.0 - x).abs() <= 1., "{id}: {layout:?}");
+                assert!(
+                    (bounds.origin.x.0 - x - gap).abs() <= 1.,
+                    "{id}: {layout:?}"
+                );
             } else {
-                assert!(top.is_none_or(|y| bounds.origin.y > y));
+                if let Some(prev_bottom) = bottom {
+                    assert!(
+                        (bounds.origin.y.0 - prev_bottom - gap).abs() <= 1.,
+                        "{id}: {layout:?}"
+                    );
+                }
                 top = Some(bounds.origin.y);
             }
             right = Some(bounds.origin.x.0 + bounds.size.width.0);
+            bottom = Some(bounds.origin.y.0 + bounds.size.height.0);
             if columns < ids.len() {
                 assert!(bounds.size.height.0 >= 44., "{id}: {layout:?}");
             }
-            if checked(id)? {
-                let radius = px(ui_nsh_widgets::tokens::radius::SEGMENT);
-                let left = if index > 0 && checked(row[index - 1])? {
-                    px(0.)
-                } else {
-                    radius
-                };
-                let right = if index + 1 < row.len() && checked(row[index + 1])? {
-                    px(0.)
-                } else {
-                    radius
-                };
+            if ui.screen().accessibility_state(id)?.checked == Some(Checked::True) {
                 assert_eq!(
                     ui.screen().view_style(id)?.ok_or(id)?.corner_radii,
-                    [left, right, right, left],
+                    [px(ui_nsh_widgets::tokens::radius::SEGMENT); 4],
                     "{id}"
                 );
             }

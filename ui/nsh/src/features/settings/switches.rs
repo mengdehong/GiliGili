@@ -1,5 +1,5 @@
 use super::*;
-use crate::kit::controls::{CheckStyle, control_row, joined_segments};
+use crate::kit::controls::{CheckStyle, control_row};
 
 impl Setting {
     pub(super) fn danmaku_visibility(self) -> Option<&'static str> {
@@ -130,13 +130,14 @@ impl Editor {
                     button(item).when(stacked && items.len() >= 4, |v| v.w(relative(0.48)))
                 }))
         } else {
-            let slot = width / items.len() as f32;
+            let slot = (width - 2. - settings::SEGMENT_INSET * (items.len() as f32 + 1.))
+                / items.len() as f32;
             let wrap = stacked
                 && items.len() >= 4
                 && items
                     .iter()
-                    .any(|item| !style.fits(ctx.get(), std::iter::once(item.short_label()), slot));
-            joined_switches(items, stacked, wrap, selected, button)
+                    .any(|item| style.item_width(ctx.get(), item.short_label()) > slot);
+            joined_switches(items, stacked, wrap, button)
         };
         control_row(ctx, None, title, help, row, || false, stacked)
             .px(move || px(settings::row_padding(ctx.get())))
@@ -168,7 +169,6 @@ fn joined_switches(
     items: &[Setting],
     stacked: bool,
     wrap: bool,
-    selected: impl Fn(Setting) -> bool + Copy + 'static,
     button: impl Fn(Setting) -> View,
 ) -> View {
     let columns = if wrap {
@@ -181,30 +181,26 @@ fn joined_switches(
     } else {
         settings::SEGMENT_HEIGHT
     };
-    let vertical = px((tokens::MIN_TOUCH_TARGET - height) * 0.5);
-    let mut group = view()
-        .flex_col()
-        .when(stacked, |v| v.w_full())
-        .when(wrap, |v| v.overflow_hidden())
-        .rounded(px(tokens::radius::SM))
-        .bg(tokens::BG)
-        .border(tokens::hairline_width)
-        .border_color(tokens::BORDER);
-    for (index, row) in items.chunks(columns).enumerate() {
-        if index > 0 {
-            group = group.child(view().w_full().h(tokens::hairline_width).bg(tokens::BORDER));
-        }
-        let segments = joined_segments(row, selected, |item| {
-            button(item)
-                .when(stacked, |v| v.flex_1())
-                .h(px(height))
-                .hit_slop(move || EdgeInsets {
-                    top: vertical,
-                    bottom: vertical,
-                    ..Default::default()
-                })
-        });
-        group = group.child(segments.when(stacked, |v| v.w_full()));
-    }
-    group
+    let vertical = px(((tokens::MIN_TOUCH_TARGET - height) * 0.5).max(0.));
+    let outer_vertical =
+        px(((tokens::MIN_TOUCH_TARGET - (height + 2. * settings::SEGMENT_INSET)) * 0.5).max(0.));
+    settings::segment_trough(items, columns, stacked, |_, &item| {
+        button(item)
+            .relative()
+            .when(stacked, |v| v.flex_1().min_w_0())
+            .h(px(height))
+            .hit_slop(move || EdgeInsets {
+                top: vertical,
+                bottom: vertical,
+                ..Default::default()
+            })
+    })
+    .when(stacked, |v| v.w_full())
+    .when(!wrap, |v| {
+        v.hit_slop(EdgeInsets {
+            top: outer_vertical,
+            bottom: outer_vertical,
+            ..Default::default()
+        })
+    })
 }
