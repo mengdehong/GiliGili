@@ -814,7 +814,7 @@ impl SpaceView {
                                     live.online.then_some(self.palette.danger),
                                     false,
                                 )
-                                .when(!live.online, |badge| badge.bg(rgb(self.palette.chrome))),
+                                .when(!live.online, |badge| badge.bg(self.palette.chrome_fill())),
                             ),
                         )
                         .when(!live.title.is_empty(), |info| {

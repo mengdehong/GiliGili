@@ -64,16 +64,23 @@ objc2-media-player = { version = "0.3.2", default-features = false, features = [
 ] }
 dispatch2 = { version = "0.3.1", default-features = false, features = ["alloc", "block2"] }
 objc2-app-kit = { workspace = true, features = [
+    "NSAccessibility",
     "NSAnimation",
     "NSAnimationContext",
+    "NSAppearance",
+    "NSGraphics",
     "NSHapticFeedback",
     "NSImage",
     "NSResponder",
     "NSScreen",
+    "NSUserInterfaceItemIdentification",
+    "NSVisualEffectView",
+    "NSWorkspace",
     "block2",
     "objc2-quartz-core",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "NSArray",
     "NSBundle",
     "NSData",
     "NSDictionary",
@@ -94,12 +101,13 @@ rustix = { workspace = true, features = ["event"] }
 windows = { version = "0.62.2", features = [
     "Foundation", "Management_Deployment", "Media", "Storage_Streams", "Win32_Foundation", "Win32_Media_Audio",
     "Win32_Media_KernelStreaming", "Win32_System_Com", "Win32_System_Com_StructuredStorage",
-    "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_Shell_Common",
+    "Win32_System_SystemInformation", "Win32_System_Variant", "Win32_System_WinRT",
+    "Win32_UI_Shell_Common", "Wdk_System_SystemServices",
 ] }
 raw-window-handle.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_Packaging_Appx",
     "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Shell",
-    "Win32_System_Memory", "Win32_Security",
+    "Win32_System_Memory", "Win32_Security", "Win32_UI_WindowsAndMessaging",
 ] }
 winreg.workspace = true

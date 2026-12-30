@@ -97,7 +97,7 @@ pub fn scroll_actions(
         .rounded_full()
         .border_1()
         .border_color(palette.panel_border())
-        .bg(rgb(palette.popover))
+        .bg(palette.popover_fill())
         .shadow_md()
         .block_mouse_except_scroll()
         .when_some(leading, |capsule, button| {

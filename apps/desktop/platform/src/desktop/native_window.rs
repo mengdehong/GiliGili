@@ -110,7 +110,7 @@ use objc2_app_kit::{
 };
 
 #[cfg(target_os = "macos")]
-fn ns_window(window: &Window) -> Option<impl std::ops::Deref<Target = NSWindow> + use<>> {
+pub(super) fn ns_window(window: &Window) -> Option<impl std::ops::Deref<Target = NSWindow> + use<>> {
     let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
         return None;
     };
@@ -361,7 +361,7 @@ pub(super) fn is_frontmost(window: &Window) -> bool {
 }
 
 #[cfg(windows)]
-fn hwnd(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
+pub(super) fn hwnd(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
     let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
         return None;
     };
@@ -555,7 +555,7 @@ fn frontmost_app_window(shell: u32) -> windows_sys::Win32::Foundation::HWND {
 }
 
 #[cfg(target_os = "linux")]
-fn x11_window(
+pub(super) fn x11_window(
     window: &Window,
     cx: &App,
 ) -> Option<(x11rb::rust_connection::RustConnection, usize, u32)> {

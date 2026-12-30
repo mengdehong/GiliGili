@@ -11,10 +11,13 @@ use gpui_kit::{
 use crate::{
     Card, InterfaceFonts, SettingsView,
     controls::{
-        Adjustment, Unit, disclosure_row, edit_button, edit_toggle, editable_presets, inset_panel,
-        segmented, segmented_control, toggle_chip,
+        Adjustment, Unit, disclosure_row, divided_rows, edit_button, edit_toggle, editable_presets,
+        inset_panel, segmented, segmented_control, slider_row, toggle_chip,
     },
-    preferences::{AppearanceMode, CardDensity, DarkTheme, LightTheme, ThemeColors, ThemePreset},
+    preferences::{
+        AppearanceMode, BackdropCapabilities, BackdropMode, BackdropStyle, CardDensity, DarkTheme,
+        LightTheme, ThemeColors, ThemePreset,
+    },
     ui::Palette,
 };
 
@@ -23,10 +26,20 @@ use ui_kit::ui::settings::{SettingRow, action_flow, hint, row_inset};
 const MODE_LABEL: &str = "外观模式";
 pub(super) const FIELD_WIDTH: gpui_kit::Rems = crate::ui::rem(224.);
 const SOURCE_LABEL: &str = "配色来源";
+const BACKDROP_LABEL: &str = "背景样式";
+const BACKDROP_OPACITY_LABEL: &str = "面板不透明度";
+const BACKDROP_EFFECT_LABEL: &str = "背景透出浓度";
 const DENSITY_LABEL: &str = "卡片密度";
 const CUSTOM_DENSITY: &str = "自定义卡片密度";
 const WIDTH_LABEL: &str = "卡片最小宽度";
 const MODES: [(ThemeMode, &str); 2] = [(ThemeMode::Light, "浅色"), (ThemeMode::Dark, "深色")];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BackgroundChoice {
+    Solid,
+    Backdrop(BackdropStyle),
+    Wallpaper,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
@@ -75,7 +88,33 @@ pub(super) fn matches_display(title: &str, query: &str) -> bool {
         .chain(LightTheme::ALL.map(LightTheme::label))
         .chain(DarkTheme::ALL.map(DarkTheme::label))
         .any(matches),
-        wallpaper::LABEL => [
+        BACKDROP_LABEL => [
+            BACKDROP_LABEL,
+            BACKDROP_OPACITY_LABEL,
+            BACKDROP_EFFECT_LABEL,
+            "窗口背景",
+            "背景壁纸",
+            "窗口材质",
+            "材质",
+            "纯色",
+            "磨砂",
+            "毛玻璃",
+            "透明",
+            "图片",
+            "云母",
+            "深云母",
+            "亚克力",
+            "柔和磨砂",
+            "通透磨砂",
+            "Mica",
+            "Mica Alt",
+            "Acrylic",
+            "Solid",
+            "模糊",
+            "不透明度",
+            "透明度",
+            "透出浓度",
+            wallpaper::LABEL,
             wallpaper::BLUR,
             wallpaper::MASK,
             wallpaper::OPACITY,
@@ -133,6 +172,7 @@ impl SettingsView {
         &self,
         matches: &impl Fn(Card, &str) -> bool,
         palette: Palette,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Vec<(Card, Stateful<Div>)> {
         let mut rows = Vec::new();
@@ -157,12 +197,10 @@ impl SettingsView {
         if matches(Card::Theme, SOURCE_LABEL) {
             rows.push((Card::Theme, self.source_row(palette, cx).id(SOURCE_LABEL)));
         }
-        if platform::capabilities().local_filesystem && matches(Card::Wallpaper, wallpaper::LABEL) {
-            let mut row = div().child(self.wallpaper.controls(palette, cx));
-            if let Some(effects) = self.wallpaper.adjustment_rows(palette, cx) {
-                row = row.child(inset_panel(palette).children(effects));
-            }
-            rows.push((Card::Wallpaper, row.id(wallpaper::LABEL)));
+        if matches(Card::Wallpaper, BACKDROP_LABEL)
+            && let Some(row) = self.backdrop_row(palette, window, cx)
+        {
+            rows.push((Card::Wallpaper, row.id(BACKDROP_LABEL)));
         }
         let card = Card::Layout;
         let mut push = |title: &'static str, row: Div| rows.push((card, row.id(title)));
@@ -279,7 +317,7 @@ impl SettingsView {
         let generator = self.theme_editor.as_ref().and_then(|e| e.generator(prefs, palette, cx));
         let source = if generator.is_some() {
             Source::Generated
-        } else if self.wallpaper.following() {
+        } else if self.wallpaper.following(self.settings.wallpaper_active()) {
             Source::Wallpaper
         } else if prefs.preset(mode) == ThemePreset::generated(mode) && prefs.seed().is_some() {
             Source::Generated
@@ -382,6 +420,149 @@ impl SettingsView {
         row.child(panel)
     }
 
+    fn backdrop_row(&self, palette: Palette, window: &Window, cx: &Context<Self>) -> Option<Div> {
+        let caps = BackdropCapabilities::for_window(window, cx);
+        let local_fs = platform::capabilities().local_filesystem;
+        let mut options = Vec::with_capacity(caps.styles.len() + 2);
+        options.push((BackgroundChoice::Solid, "纯色"));
+        for &style in caps.styles {
+            options.push((BackgroundChoice::Backdrop(style), caps.style_label(style)));
+        }
+        if local_fs {
+            options.push((BackgroundChoice::Wallpaper, "图片"));
+        }
+        if options.len() <= 1 {
+            return None;
+        }
+        let selected = match self.settings.backdrop_mode() {
+            BackdropMode::Solid => BackgroundChoice::Solid,
+            BackdropMode::Frosted => caps
+                .resolve_style(self.settings.backdrop.style)
+                .map_or(BackgroundChoice::Solid, BackgroundChoice::Backdrop),
+            BackdropMode::Wallpaper if local_fs => BackgroundChoice::Wallpaper,
+            BackdropMode::Wallpaper => BackgroundChoice::Solid,
+        };
+        let can_adjust = match selected {
+            BackgroundChoice::Solid => false,
+            BackgroundChoice::Backdrop(_) => true,
+            BackgroundChoice::Wallpaper => self.wallpaper.has_displayed(),
+        };
+        let status = self.wallpaper.status();
+        let compact = options.len() <= 3;
+        let choices = segmented(
+            "background-style",
+            options,
+            selected,
+            |view, next, window, cx| match next {
+                BackgroundChoice::Solid => {
+                    view.backdrop_preview = None;
+                    view.backdrop_expanded = false;
+                    view.wallpaper.cancel_follow();
+                    view.edit_settings(window, cx, |settings| {
+                        settings.set_backdrop_mode(BackdropMode::Solid);
+                    });
+                }
+                BackgroundChoice::Backdrop(style) => {
+                    view.backdrop_preview = None;
+                    view.wallpaper.cancel_follow();
+                    view.edit_settings(window, cx, |settings| {
+                        settings.backdrop.style = style;
+                        settings.set_backdrop_mode(BackdropMode::Frosted);
+                    });
+                    view.sync_backdrop_sliders(window, cx);
+                }
+                BackgroundChoice::Wallpaper => {
+                    view.backdrop_preview = None;
+                    if view.settings.wallpaper.path.is_some() {
+                        view.backdrop_expanded = true;
+                        view.edit_settings(window, cx, |settings| {
+                            settings.set_backdrop_mode(BackdropMode::Wallpaper);
+                        });
+                    } else {
+                        view.choose_wallpaper(wallpaper::Load::Select, window, cx);
+                    }
+                }
+            },
+            cx,
+        )
+        .when(compact, |control| control.min_w(FIELD_WIDTH));
+        let control = action_flow()
+            .justify_end()
+            .max_w_full()
+            .children(status.map(|(message, is_error)| {
+                hint(message.to_owned(), cx)
+                    .when(is_error, |el| el.text_color(rgb(palette.danger.ink)))
+            }))
+            .child(choices)
+            .when(can_adjust, |row| {
+                row.child(edit_toggle("adjust-backdrop", "背景效果", self.backdrop_expanded).on_click(
+                    cx.listener(|view, _, _, cx| {
+                        view.backdrop_expanded = !view.backdrop_expanded;
+                        cx.notify();
+                    }),
+                ))
+            });
+        let row = div().child(SettingRow::new(BACKDROP_LABEL, control).render(cx));
+        let panel_rows = match selected {
+            BackgroundChoice::Solid => return Some(row),
+            BackgroundChoice::Backdrop(_) if self.backdrop_expanded => {
+                self.frosted_panel_rows(caps, palette, cx)
+            }
+            BackgroundChoice::Backdrop(_) => return Some(row),
+            BackgroundChoice::Wallpaper => {
+                self.wallpaper.panel_rows(self.backdrop_expanded, palette, cx)
+            }
+        };
+        Some(row.child(inset_panel(palette).child(divided_rows(panel_rows, cx))))
+    }
+
+    fn frosted_panel_rows(
+        &self,
+        caps: BackdropCapabilities,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> Vec<Div> {
+        let mut rows = Vec::new();
+        if !caps.system_blur {
+            rows.push(
+                row_inset().child(hint("当前桌面未提供系统模糊协议，模糊效果由桌面合成器规则控制", cx)),
+            );
+        }
+        let opacity = self.backdrop_opacity.read(cx).value().end().round().clamp(0., 100.) as u8;
+        let effect = self.backdrop_effect.read(cx).value().end().round().clamp(0., 100.) as u8;
+        rows.push(
+            SettingRow::new(
+                BACKDROP_OPACITY_LABEL,
+                slider_row(
+                    "backdrop-opacity",
+                    BACKDROP_OPACITY_LABEL,
+                    &self.backdrop_opacity,
+                    format!("{opacity}%"),
+                    Unit::Suffix(""),
+                    palette,
+                )
+                .w(FIELD_WIDTH),
+            )
+            .render(cx),
+        );
+        rows.push(
+            SettingRow::new(
+                BACKDROP_EFFECT_LABEL,
+                slider_row(
+                    "backdrop-effect",
+                    BACKDROP_EFFECT_LABEL,
+                    &self.backdrop_effect,
+                    format!("{effect}%"),
+                    Unit::Suffix(""),
+                    palette,
+                )
+                .w(FIELD_WIDTH),
+            )
+            .render(cx),
+        );
+        rows
+    }
+
     fn select_source(
         &mut self,
         source: Source,
@@ -401,6 +582,9 @@ impl SettingsView {
             return;
         }
         self.edit_settings(window, cx, |s| {
+            if source == Source::Wallpaper {
+                s.set_backdrop_mode(BackdropMode::Wallpaper);
+            }
             s.wallpaper.adjustments.follow_colors = source == Source::Wallpaper;
             match source {
                 Source::Preset => s.theme.use_preset(mode),
@@ -411,6 +595,34 @@ impl SettingsView {
         if self.settings_error.is_none() {
             self.sync_wallpaper(window, cx);
             self.preview_mode(mode, window, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backdrop_search_matches_cross_platform_and_wallpaper_keywords() {
+        for query in [
+            "窗口背景",
+            "背景样式",
+            "背景壁纸",
+            "磨砂",
+            "透明",
+            "云母",
+            "深云母",
+            "亚克力",
+            "柔和磨砂",
+            "通透磨砂",
+            "mica",
+            "acrylic",
+            "面板不透明度",
+            "背景透出浓度",
+            "背景模糊",
+        ] {
+            assert!(matches_display(BACKDROP_LABEL, query), "missing match for {query}");
         }
     }
 }

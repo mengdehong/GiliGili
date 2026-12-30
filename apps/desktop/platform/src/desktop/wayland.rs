@@ -12,6 +12,9 @@ use wayland_client::{
         wl_surface::WlSurface,
     },
 };
+use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::{
+    self, Capability, ExtBackgroundEffectManagerV1,
+};
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 
 pub(super) fn border_only() -> bool {
@@ -27,6 +30,7 @@ pub(super) fn border_only() -> bool {
 pub struct WaylandCapabilities {
     pub activation: bool,
     pub layer_shell_on_demand: bool,
+    pub background_blur: bool,
 }
 
 impl Global for WaylandCapabilities {}
@@ -38,19 +42,37 @@ impl WaylandCapabilities {
 
     fn detect() -> Result<Self, Box<dyn Error>> {
         let connection = Connection::connect_to_env()?;
-        let (globals, _queue) = registry_queue_init::<Activation>(&connection)?;
-        let capabilities = globals.contents().with_list(|list| {
-            let supports = |name: &str, version| {
-                list.iter()
-                    .any(|global| global.interface == name && global.version >= version)
-            };
-            Self {
-                activation: supports(XdgActivationV1::interface().name, 1),
-                layer_shell_on_demand: supports("zwlr_layer_shell_v1", 4),
+        let (globals, mut queue) = registry_queue_init::<Probe>(&connection)?;
+        let (activation, layer_shell_on_demand, kde_blur, ext_blur_advertised) =
+            globals.contents().with_list(|list| {
+                let supports = |name: &str, version| {
+                    list.iter()
+                        .any(|global| global.interface == name && global.version >= version)
+                };
+                (
+                    supports(XdgActivationV1::interface().name, 1),
+                    supports("zwlr_layer_shell_v1", 4),
+                    supports("org_kde_kwin_blur_manager", 1),
+                    supports(ExtBackgroundEffectManagerV1::interface().name, 1),
+                )
+            });
+        let background_blur = if ext_blur_advertised {
+            let mut probe = Probe::default();
+            if let Ok(manager) =
+                globals.bind::<ExtBackgroundEffectManagerV1, _, _>(&queue.handle(), 1..=1, ())
+            {
+                let _ = queue.roundtrip(&mut probe);
+                manager.destroy();
+                let _ = connection.flush();
+                probe.ext_blur.unwrap_or(true)
+            } else {
+                kde_blur
             }
-        });
+        } else {
+            kde_blur
+        };
         globals.destroy();
-        Ok(capabilities)
+        Ok(Self { activation, layer_shell_on_demand, background_blur })
     }
 
     pub(super) fn init(cx: &mut App) {
@@ -61,16 +83,22 @@ impl WaylandCapabilities {
             .background_executor()
             .spawn(async { Self::detect().map_err(|error| error.to_string()) });
         cx.spawn(async move |cx| match detection.await {
-            Ok(capabilities) => cx.update(|cx| cx.set_global(capabilities)),
+            Ok(capabilities) => cx.update(|cx| {
+                cx.set_global(capabilities);
+                cx.refresh_windows();
+            }),
             Err(error) => eprintln!("无法检测 Wayland 窗口协议：{error}"),
         })
         .detach();
     }
 }
 
-struct Activation;
+#[derive(Default)]
+struct Probe {
+    ext_blur: Option<bool>,
+}
 
-impl Dispatch<WlRegistry, GlobalListContents> for Activation {
+impl Dispatch<WlRegistry, GlobalListContents> for Probe {
     fn event(
         _: &mut Self,
         _: &WlRegistry,
@@ -81,7 +109,22 @@ impl Dispatch<WlRegistry, GlobalListContents> for Activation {
     ) {
     }
 }
-delegate_noop!(Activation: ignore XdgActivationV1);
+
+impl Dispatch<ExtBackgroundEffectManagerV1, ()> for Probe {
+    fn event(
+        state: &mut Self,
+        _: &ExtBackgroundEffectManagerV1,
+        event: ext_background_effect_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_background_effect_manager_v1::Event::Capabilities { flags } = event {
+            state.ext_blur = Some(flags.into_result().is_ok_and(|c| c.contains(Capability::Blur)));
+        }
+    }
+}
+delegate_noop!(Probe: ignore XdgActivationV1);
 
 pub(super) fn activate(window: &Window, token: String) -> Result<(), Box<dyn Error>> {
     let display = window.display_handle()?;
@@ -95,7 +138,7 @@ pub(super) fn activate(window: &Window, token: String) -> Result<(), Box<dyn Err
     let connection = Connection::from_backend(backend);
     let id = unsafe { ObjectId::from_ptr(WlSurface::interface(), surface.surface.as_ptr().cast())? };
     let surface = WlSurface::from_id(&connection, id)?;
-    let (globals, queue) = registry_queue_init::<Activation>(&connection)?;
+    let (globals, queue) = registry_queue_init::<Probe>(&connection)?;
     let activation = globals.bind::<XdgActivationV1, _, _>(&queue.handle(), 1..=1, ());
     globals.destroy();
     let activation = activation?;

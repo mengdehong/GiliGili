@@ -6,7 +6,8 @@ use gpui_kit::{
 };
 use ui_core::{
     preferences::{
-        DarkTheme, LightTheme, ThemeColors, ThemePreset, ThemeSettings, WallpaperAdjustments,
+        BackdropCapabilities, BackdropMode, BackdropSettings, BackdropStyle, DarkTheme, LightTheme,
+        Settings, ThemeColors, ThemePreset, ThemeSettings, WallpaperAdjustments, WindowBackdrop,
     },
     services::CurrentSettings,
 };
@@ -39,6 +40,8 @@ struct WallpaperColors {
 pub struct Palette {
     colors: Option<WallpaperColors>,
     mode: ThemeMode,
+    backdrop: WindowBackdrop,
+    backdrop_effect: u8,
     panel: Option<WallpaperPanel>,
     pub background: u32,
     pub chrome: u32,
@@ -66,6 +69,12 @@ pub struct Palette {
     pub(super) primary_active: u32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BackdropPreview {
+    pub opacity: Option<u8>,
+    pub effect: Option<u8>,
+}
+
 impl Palette {
     pub const LIGHT: Self = Self::for_light(LightTheme::DEFAULT);
     pub const DARK: Self = Self::for_dark(DarkTheme::DEFAULT);
@@ -88,6 +97,8 @@ impl Palette {
         };
         Self {
             mode,
+            backdrop: WindowBackdrop::Opaque,
+            backdrop_effect: 0,
             panel: None,
             colors: None,
             family,
@@ -191,6 +202,8 @@ impl Palette {
                 adjust(color, limit, |l| l <= max)
             }
         };
+        self.backdrop = WindowBackdrop::Opaque;
+        self.backdrop_effect = 0;
         self.panel = Some(WallpaperPanel {
             opacity,
             mask: adjustments.mask,
@@ -517,7 +530,84 @@ impl Palette {
     pub fn current(window: &Window, cx: &App) -> Self {
         cx.try_global::<Self>()
             .copied()
-            .unwrap_or_else(|| Self::for_theme(&cx.global::<CurrentSettings>().0.theme, window))
+            .unwrap_or_else(|| Self::for_settings(&cx.global::<CurrentSettings>().0, window, cx))
+    }
+
+    pub fn for_settings(settings: &Settings, window: &Window, cx: &App) -> Self {
+        let palette = Self::for_theme(&settings.theme, window);
+        if settings.backdrop_mode() == BackdropMode::Frosted {
+            palette.with_backdrop(settings.backdrop, BackdropCapabilities::for_window(window, cx), None)
+        } else {
+            palette
+        }
+    }
+
+    pub fn with_backdrop(
+        mut self,
+        backdrop: BackdropSettings,
+        caps: BackdropCapabilities,
+        preview: Option<BackdropPreview>,
+    ) -> Self {
+        let Some(style) = caps.resolve_style(backdrop.style) else {
+            return self;
+        };
+        let dark = self.is_dark();
+        let resolved = backdrop.with_style(style);
+        let opacity = preview
+            .and_then(|value| value.opacity)
+            .unwrap_or_else(|| resolved.opacity_value(dark, caps.system_blur))
+            .min(100);
+        let effect = preview
+            .and_then(|value| value.effect)
+            .unwrap_or_else(|| resolved.effect_value(dark, caps.system_blur))
+            .min(100);
+        let surface_backdrop = BackdropStyle::backdrop_color(dark);
+        let adjustments = WallpaperAdjustments {
+            interface_opacity: Some(opacity),
+            chrome_opacity: opacity,
+            ..Default::default()
+        };
+        self = self.with_wallpaper(adjustments, rgb(surface_backdrop));
+        self.backdrop = WindowBackdrop::Frosted(style);
+        self.backdrop_effect = effect;
+        self
+    }
+
+    pub fn has_window_backdrop(self) -> bool {
+        !self.backdrop.is_opaque()
+    }
+
+    pub fn window_fill(self) -> Rgba {
+        if self.backdrop.is_opaque() {
+            rgb(self.background)
+        } else {
+            let effect = f32::from(self.backdrop_effect) / 100.;
+            rgb(self.background).opacity((1. - effect).max(0.))
+        }
+    }
+
+    pub fn background_fill(self) -> Rgba {
+        if self.has_wallpaper() {
+            self.surface_fill()
+        } else {
+            rgb(self.background)
+        }
+    }
+
+    pub fn popover_fill(self) -> Rgba {
+        if self.has_wallpaper() {
+            rgb(self.popover).opacity(0.94 + self.interface_alpha() * 0.06)
+        } else {
+            rgb(self.popover)
+        }
+    }
+
+    pub fn workspace_fill(self) -> Rgba {
+        if self.backdrop.is_opaque() {
+            rgb(self.background)
+        } else {
+            rgb(self.background).opacity(0.)
+        }
     }
 
     pub fn for_theme(theme: &ThemeSettings, window: &Window) -> Self {
@@ -1030,5 +1120,38 @@ mod tests {
         ] {
             assert!(Palette::for_mode(&theme, theme.effective_mode(appearance)) == expected);
         }
+    }
+
+    #[test]
+    fn backdrop_scales_window_fill_and_respects_preview_and_capabilities() {
+        const STYLES: [BackdropStyle; 3] = [
+            BackdropStyle::Subtle,
+            BackdropStyle::Rich,
+            BackdropStyle::Translucent,
+        ];
+        let caps = BackdropCapabilities { transparent: true, system_blur: true, styles: &STYLES };
+        let mut backdrop = BackdropSettings::default();
+        backdrop.style = BackdropStyle::Rich;
+        backdrop.opacity = Some(40);
+        backdrop.effect = Some(60);
+        let frosted = Palette::DARK.with_backdrop(backdrop, caps, None);
+        assert!(frosted.has_window_backdrop());
+        assert!(frosted.has_wallpaper());
+        assert!((frosted.interface_alpha() - 0.4).abs() < 0.001);
+        assert!((frosted.window_fill().a - 0.4).abs() < 0.01);
+        assert_eq!(frosted.workspace_fill().a, 0.);
+
+        let previewed = Palette::DARK.with_backdrop(
+            backdrop,
+            caps,
+            Some(BackdropPreview { opacity: Some(25), effect: Some(85) }),
+        );
+        assert!((previewed.interface_alpha() - 0.25).abs() < 0.001);
+        assert!((previewed.window_fill().a - 0.15).abs() < 0.01);
+
+        let fallback = Palette::DARK.with_backdrop(backdrop, BackdropCapabilities::default(), None);
+        assert!(!fallback.has_window_backdrop());
+        assert_eq!(fallback.window_fill().a, 1.);
+        assert_eq!(fallback.workspace_fill().a, 1.);
     }
 }

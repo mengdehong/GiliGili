@@ -322,6 +322,8 @@ impl MainView {
         let shared_settings = cx.observe_global_in::<CurrentSettings>(window, |view, window, cx| {
             let settings = &cx.global::<CurrentSettings>().0;
             let style_changed = view.settings.theme != settings.theme
+                || view.settings.backdrop != settings.backdrop
+                || view.settings.wallpaper.path != settings.wallpaper.path
                 || view.settings.window.toolbar_height != settings.window.toolbar_height
                 || view.settings.scale != settings.scale
                 || view.settings.font_family != settings.font_family;
@@ -329,7 +331,7 @@ impl MainView {
             if style_changed {
                 view.apply_theme(window, cx);
             }
-            if view.settings.wallpaper.path.is_some() {
+            if view.settings.wallpaper_active() {
                 view.settings_view(window, cx);
             }
             if !view.settings.media.home_mini_player {
@@ -564,7 +566,7 @@ impl MainView {
         cx.observe_global::<ui_core::feed::LocalBlocks>(Self::local_blocks_changed)
             .detach();
         view.apply_theme(window, cx);
-        if view.settings.wallpaper.path.is_some() {
+        if view.settings.wallpaper_active() {
             view.settings_view(window, cx);
         }
         if let Some(session) = startup.session {
@@ -590,6 +592,9 @@ impl MainView {
 
     fn apply_theme(&self, window: &Window, cx: &mut Context<Self>) {
         let family = cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned();
+        let dark = self.settings.theme.effective_mode(window.appearance())
+            == gpui_kit::component::ThemeMode::Dark;
+        desktop::Desktop::set_window_backdrop(self.settings.window_backdrop(), dark, cx);
         ui::theme::apply(&self.settings.theme, window, &family, cx);
     }
 
@@ -655,6 +660,8 @@ impl MainView {
         match local_data(cx).save_settings(&next) {
             Ok(()) => {
                 let window_style_changed = self.settings.theme != next.theme
+                    || self.settings.backdrop != next.backdrop
+                    || self.settings.wallpaper.path != next.wallpaper.path
                     || self.settings.window.toolbar_height != next.window.toolbar_height
                     || self.settings.scale != next.scale
                     || self.settings.font_family != next.font_family;
@@ -2285,11 +2292,14 @@ impl Render for MainView {
         let preview = self
             .current_settings_visit()
             .and_then(|_| self.settings_panel.view()?.read(cx).theme_preview(window, cx));
-        let wallpaper = if !player_fullscreen && self.settings.wallpaper.path.is_some() {
+        let wallpaper = if !player_fullscreen && self.settings.wallpaper_active() {
             self.settings_panel.view().and_then(|view| view.read(cx).wallpaper(cx))
         } else {
             None
         };
+        let backdrop_preview = self
+            .current_settings_visit()
+            .and_then(|_| self.settings_panel.view()?.read(cx).backdrop_preview());
         let palette = preview.unwrap_or_else(|| self.palette(window));
         let (palette, background) = if let Some((image, adjustments)) = wallpaper {
             let playback = matches!(self.history.current(), Route::Detail { .. } | Route::Live { .. });
@@ -2301,6 +2311,11 @@ impl Render for MainView {
                 gpui_kit::component::window_content_size(window),
             );
             (palette, Some(layer))
+        } else if !player_fullscreen
+            && self.settings.backdrop_mode() == preferences::BackdropMode::Frosted
+        {
+            let caps = preferences::BackdropCapabilities::for_window(window, cx);
+            (palette.with_backdrop(self.settings.backdrop, caps, backdrop_preview), None)
         } else {
             (palette, None)
         };
@@ -2512,7 +2527,7 @@ impl Render for MainView {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .bg(rgb(palette.background))
+                .bg(palette.workspace_fill())
                 .text_color(rgb(palette.ink))
                 .text_base()
                 .font_family(cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned())
@@ -2722,7 +2737,8 @@ impl Render for MainView {
             .children(self.gallery.clone())
             .children(self.lightbox.clone())
             .children(self.scale_hud(player_fullscreen, window, cx));
-        ui::theme::workspace(palette, preview.is_some(), workspace, cx)
+        ui::theme::sync_window_backdrop(palette.window_fill(), window, cx);
+        ui::theme::workspace(palette, preview.is_some() || backdrop_preview.is_some(), workspace, cx)
     }
 }
 
@@ -2917,6 +2933,7 @@ fn run_with_input<B: Backend + 'static>(
         .detach();
         let offline_root = downloads::cache_path(settings.offline_cache_path.as_ref(), cx);
         let window_prefs = settings.window;
+        let window_backdrop = settings.window_backdrop();
         sponsor::init(&settings.segments, cx);
         cx.set_global(CurrentSettings(settings));
         watch_sync::init(cx);
@@ -2950,8 +2967,13 @@ fn run_with_input<B: Backend + 'static>(
         let mut startup = MainView::prepare(session, accounts, cx);
         startup.wallpaper = wallpaper;
         let (presented, first_draw) = async_channel::bounded(1);
-        let opening =
-            desktop::Desktop::open(cx, window_prefs, placement, background, move |window, cx| {
+        let opening = desktop::Desktop::open(
+            cx,
+            window_prefs,
+            window_backdrop,
+            placement,
+            background,
+            move |window, cx| {
                 #[cfg(any(target_os = "macos", windows))]
                 if passive {
                     platform::desktop::present_in_background(window, cx);
@@ -2978,13 +3000,21 @@ fn run_with_input<B: Backend + 'static>(
                     }
                     let _ = presented.try_send(());
                 });
+                let dark = cx
+                    .global::<CurrentSettings>()
+                    .0
+                    .theme
+                    .effective_mode(window.appearance())
+                    == gpui_kit::component::ThemeMode::Dark;
+                desktop::Desktop::apply_window_backdrop(window, window_backdrop, dark, cx);
                 cx.new(|cx| {
                     let mut view = MainView::new(startup, settings_error, true, window, cx);
                     view.opening_external_target = opening_external_target;
                     started(window, cx);
                     view
                 })
-            });
+            },
+        );
         cx.spawn(async move |cx| {
             if let Err(error) = opening.await {
                 local.record_error("无法打开主窗口", &error.to_string());
@@ -3117,7 +3147,13 @@ pub fn run_web<B: Backend + 'static>(
         let mut startup = MainView::prepare(session, accounts, cx);
         startup.wallpaper = wallpaper;
         let (presented, first_draw) = async_channel::bounded(1);
-        let opening = desktop::Desktop::open(cx, window_prefs, placement, false, move |window, cx| {
+        let opening = desktop::Desktop::open(
+            cx,
+            window_prefs,
+            preferences::WindowBackdrop::Opaque,
+            placement,
+            false,
+            move |window, cx| {
             ui::after_next_draw(window, move |window, cx| {
                 on_ready(window, cx);
                 let _ = presented.try_send(());

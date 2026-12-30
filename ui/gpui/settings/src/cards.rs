@@ -75,7 +75,7 @@ impl Card {
             Self::Cloud => "B 站云端设置",
             Self::ShortcutGroups => "快捷键分组",
             Self::Theme => "主题与配色",
-            Self::Wallpaper => "背景壁纸",
+            Self::Wallpaper => "窗口背景",
             Self::Layout => "排版与布局",
             Self::Navigation => "导航",
             Self::PlaybackBehavior => "播放与交互",

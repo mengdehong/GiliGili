@@ -125,6 +125,7 @@ impl TheaterDrawerMode {
 
     pub fn background(self, page: Palette) -> gpui_kit::Rgba {
         match self {
+            Self::Push if page.has_wallpaper() => page.background_fill(),
             Self::Push if page.background == Palette::DARK.background => rgb(0x20242a),
             Self::Push => rgb(page.background),
             Self::Overlay => gpui_kit::rgba(FULLSCREEN_SURFACE),

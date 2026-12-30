@@ -120,7 +120,7 @@ impl Render for Rail {
                         .size(px(12.))
                         .rounded_full()
                         .opacity(progress)
-                        .bg(rgb(self.palette.chrome))
+                        .bg(self.palette.chrome_fill())
                         .child(div().absolute().inset(px(1.)).rounded_full().bg(accent)),
                 )
             });
@@ -172,7 +172,7 @@ impl Render for Rail {
                         .w(bubble)
                         .rounded_md()
                         .shadow_md()
-                        .bg(rgb(self.palette.popover))
+                        .bg(self.palette.popover_fill())
                         .border_1()
                         .border_color(self.palette.panel_border())
                         .text_color(rgb(self.palette.ink))

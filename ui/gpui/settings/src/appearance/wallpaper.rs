@@ -6,9 +6,9 @@ use gpui_kit::{
     component::Disableable,
     img,
     prelude::*,
-    rems, rgb,
+    rems,
 };
-use ui_core::preferences::{Wallpaper, WallpaperAdjustments};
+use ui_core::preferences::{BackdropMode, Wallpaper, WallpaperAdjustments};
 use ui_kit::ui::{
     Palette,
     settings::{CONTROL_HEIGHT, SettingRow, action_flow, hint, settings_switch},
@@ -17,7 +17,7 @@ use ui_kit::ui::{
 
 use crate::{
     SettingsView,
-    controls::{edit_toggle, Unit, slider_row},
+    controls::{Unit, slider_row},
     data,
 };
 
@@ -39,7 +39,6 @@ pub(crate) struct WallpaperEditor {
     saved: Wallpaper,
     extracting: Option<Task<()>>,
     displayed: Option<WallpaperFrame>,
-    expanded: bool,
     error: Option<String>,
     render_error: Option<&'static str>,
     loading: Option<(Load, Task<()>)>,
@@ -100,7 +99,6 @@ impl WallpaperEditor {
             saved,
             extracting: None,
             displayed: None,
-            expanded: false,
             error: None,
             render_error: None,
             loading: None,
@@ -167,6 +165,7 @@ impl WallpaperEditor {
                         let follow = matches!(view.wallpaper.loading, Some((Load::Follow, _)));
                         if let Err(error) = view.try_edit_settings(window, cx, |s| {
                             s.wallpaper.path = Some(path);
+                            s.set_backdrop_mode(BackdropMode::Wallpaper);
                             s.wallpaper.adjustments.follow_colors |= follow;
                         }) {
                             view.wallpaper.loading = None;
@@ -178,7 +177,7 @@ impl WallpaperEditor {
                             view.theme_editor = None;
                         }
                         view.wallpaper.saved = view.settings.wallpaper.clone();
-                        view.wallpaper.expanded = true;
+                        view.backdrop_expanded = true;
                     }
                     view.wallpaper.apply(result, window, cx);
                 });
@@ -230,7 +229,7 @@ impl WallpaperEditor {
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.wallpaper.extracting = None;
-                if view.wallpaper.following() {
+                if view.wallpaper.following(view.settings.wallpaper_active()) {
                     window.refresh();
                     cx.notify();
                 }
@@ -275,26 +274,25 @@ impl WallpaperEditor {
         }));
     }
 
-    pub(super) fn controls(&self, palette: Palette, cx: &Context<SettingsView>) -> Div {
-        let configured = self.saved.path.is_some();
-        let status = if self.loading.is_some() {
-            Some("正在加载…")
+    pub(super) fn status(&self) -> Option<(&str, bool)> {
+        if self.loading.is_some() {
+            Some(("正在加载…", false))
         } else if let Some(error) = self.error.as_deref().or(self.render_error) {
-            Some(error)
-        } else if !configured {
-            Some("未设置")
+            Some((error, true))
         } else {
             None
-        };
+        }
+    }
+
+    pub(super) fn has_displayed(&self) -> bool {
+        self.displayed.is_some()
+    }
+
+    pub(super) fn image_row(&self, cx: &Context<SettingsView>) -> Div {
+        let configured = self.saved.path.is_some();
         let control = action_flow()
             .justify_end()
             .max_w_full()
-            .children(status.map(|message| {
-                hint(message.to_owned(), cx)
-                    .when(self.error.is_some() || self.render_error.is_some(), |el| {
-                        el.text_color(rgb(palette.danger.ink))
-                    })
-            }))
             .children(self.displayed.as_ref().map(|frame| {
                 img(frame.source.thumbnail.clone())
                     .w(rems(3.25))
@@ -316,23 +314,25 @@ impl WallpaperEditor {
                         .label("移除")
                         .accessibility_label("移除背景图片")
                         .on_click(cx.listener(|view, _, window, cx| {
-                            view.edit_settings(window, cx, |s| s.wallpaper.path = None);
+                            view.backdrop_expanded = false;
+                            view.edit_settings(window, cx, |s| {
+                                s.wallpaper.path = None;
+                                s.set_backdrop_mode(BackdropMode::Solid);
+                            });
                         })),
                 )
-            })
-            .when(self.displayed.is_some(), |row| {
-                row.child(edit_toggle("adjust-wallpaper", "壁纸效果", self.expanded).on_click(
-                    cx.listener(|view, _, _, cx| {
-                        view.wallpaper.expanded = !view.wallpaper.expanded;
-                        cx.notify();
-                    }),
-                ))
             });
         SettingRow::new(LABEL, control).render(cx)
     }
 
-    pub(crate) fn sync_opacity_slider(&self, palette: Palette, window: &mut Window, cx: &mut App) {
-        if self.expanded && self.opacity_preview.is_none() {
+    pub(crate) fn sync_opacity_slider(
+        &self,
+        expanded: bool,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if expanded && self.opacity_preview.is_none() {
             let value = f32::from(self.adjustments(cx).interface_opacity(palette.is_dark()));
             if self.opacity.read(cx).value().end() != value {
                 self.opacity
@@ -345,8 +345,8 @@ impl WallpaperEditor {
         self.displayed.as_ref()?.source.palette(base)
     }
 
-    pub(super) fn following(&self) -> bool {
-        (self.saved.path.is_some() && self.saved.adjustments.follow_colors)
+    pub(super) fn following(&self, active: bool) -> bool {
+        (active && self.saved.path.is_some() && self.saved.adjustments.follow_colors)
             || matches!(self.loading, Some((Load::Follow, _)))
     }
 
@@ -378,6 +378,7 @@ impl WallpaperEditor {
 
     pub(crate) fn reset_effects(
         &self,
+        expanded: bool,
         cx: &Context<SettingsView>,
     ) -> Option<gpui_kit::component::button::Button> {
         let current = self.saved.adjustments;
@@ -389,7 +390,7 @@ impl WallpaperEditor {
             chrome_opacity: defaults.chrome_opacity,
             ..current
         };
-        (self.displayed.is_some() && self.expanded && current != restored).then(|| {
+        (self.displayed.is_some() && expanded && current != restored).then(|| {
             crate::controls::group_reset("恢复默认壁纸效果").on_click(cx.listener(
                 move |view, _, window, cx| {
                     view.edit_settings(window, cx, |s| s.wallpaper.adjustments = restored);
@@ -400,13 +401,15 @@ impl WallpaperEditor {
         })
     }
 
-    pub(super) fn adjustment_rows(
+    pub(super) fn panel_rows(
         &self,
+        expanded: bool,
         palette: Palette,
         cx: &Context<SettingsView>,
-    ) -> Option<[Div; 5]> {
-        if !self.expanded || self.displayed.is_none() {
-            return None;
+    ) -> Vec<Div> {
+        let mut rows = vec![self.image_row(cx)];
+        if !expanded || self.displayed.is_none() {
+            return rows;
         }
         let values = self.adjustments(cx);
         let row = |label: &'static str, slider: &Entity<SliderState>, readout: String| {
@@ -420,7 +423,7 @@ impl WallpaperEditor {
                 view.sync_wallpaper(window, cx);
                 window.refresh();
             }));
-        Some([
+        rows.extend([
             row(BLUR, &self.blur, values.blur.to_string()),
             row(MASK, &self.mask, format!("{}%", values.mask)),
             row(
@@ -430,7 +433,8 @@ impl WallpaperEditor {
             ),
             row(CHROME_OPACITY, &self.chrome_opacity, format!("{}%", values.chrome_opacity)),
             SettingRow::new(CHROME_DIVIDER, divider).render(cx),
-        ])
+        ]);
+        rows
     }
 }
 

@@ -433,7 +433,7 @@ impl SettingsView {
     }
 
     pub(super) fn color_target(&self, mode: ThemeMode) -> ColorTarget {
-        if self.wallpaper.following() {
+        if self.wallpaper.following(self.settings.wallpaper_active()) {
             ColorTarget::Wallpaper(mode)
         } else {
             ColorTarget::Theme(self.settings.theme.preset(mode))

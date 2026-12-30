@@ -1,3 +1,4 @@
+mod backdrop;
 #[cfg(target_os = "linux")]
 mod entry;
 mod geometry;
@@ -27,6 +28,7 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 
+pub use backdrop::{BackdropCapabilities, BackdropStyle, WindowBackdrop};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::APP_NAME;
 #[cfg(not(target_arch = "wasm32"))]
@@ -288,6 +290,8 @@ type WindowRequest = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 pub struct Desktop<T: DesktopView> {
     prefs: WindowPrefs,
+    backdrop: WindowBackdrop,
+    backdrop_dark: bool,
     placement: Option<Placement>,
     screens: Vec<Screen>,
     view: Option<Entity<T>>,
@@ -344,6 +348,7 @@ impl<T: DesktopView> Desktop<T> {
     pub fn open(
         cx: &mut App,
         prefs: WindowPrefs,
+        backdrop: WindowBackdrop,
         placement: Option<Placement>,
         background: bool,
         build: impl FnOnce(&mut Window, &mut App) -> Entity<T> + 'static,
@@ -352,6 +357,8 @@ impl<T: DesktopView> Desktop<T> {
         WaylandCapabilities::init(cx);
         cx.set_global(Self {
             prefs,
+            backdrop,
+            backdrop_dark: true,
             placement,
             screens: Screen::all(cx),
             view: None,
@@ -561,6 +568,7 @@ impl<T: DesktopView> Desktop<T> {
                 window_min_size: Some(min_size),
                 window_decorations: Some(decorations),
                 app_id: Some(desktop_id()),
+                window_background: desktop.backdrop.initial_appearance(cx),
                 ..defaults
             };
             options.titlebar.get_or_insert_default().title = Some(APP_NAME.into());
@@ -581,8 +589,13 @@ impl<T: DesktopView> Desktop<T> {
             origin.display(cx).map(|screen| screen.id()),
             cx,
         );
+        let (backdrop, backdrop_dark) = {
+            let desktop = cx.global::<Self>();
+            (desktop.backdrop, desktop.backdrop_dark)
+        };
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             Self::leaving_tray(cx);
+            backdrop::apply(window, backdrop, backdrop_dark, cx);
             let view = build(window, cx);
             view.update(cx, |view, cx| view.attach_window(window, cx));
             cx.global_mut::<Self>()
@@ -629,6 +642,32 @@ impl<T: DesktopView> Desktop<T> {
             }
             cx.refresh_windows();
         });
+    }
+
+    pub fn apply_window_backdrop(window: &mut Window, backdrop: WindowBackdrop, dark: bool, cx: &App) {
+        backdrop::apply(window, backdrop, dark, cx);
+    }
+
+    pub fn set_window_backdrop(backdrop: WindowBackdrop, dark: bool, cx: &mut App) {
+        let handles = {
+            let desktop = cx.global_mut::<Self>();
+            desktop.backdrop = backdrop;
+            desktop.backdrop_dark = dark;
+            desktop
+                .main
+                .handle()
+                .into_iter()
+                .chain(desktop.browsers.keys().copied())
+                .collect::<Vec<_>>()
+        };
+        for handle in handles {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    Self::apply_window_backdrop(window, backdrop, dark, cx);
+                });
+            });
+        }
+        cx.refresh_windows();
     }
 
     pub fn set_window_behavior(prefs: WindowPrefs, cx: &mut App) {

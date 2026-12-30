@@ -91,6 +91,7 @@ impl SettingsView {
         visit: &SettingsVisit,
         width: f32,
         palette: Palette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let selected = visit.section.get();
@@ -132,7 +133,7 @@ impl SettingsView {
                             .anchor_scroll(visit.anchor_for(Card::ShortcutGroups)),
                     )
                 } else {
-                    self.settings_options(visit, &query, row_width, reading_column(), palette, cx)
+                    self.settings_options(visit, &query, row_width, palette, window, cx)
                 }),
             ))
             .into_any_element()
@@ -143,14 +144,15 @@ impl SettingsView {
         visit: &SettingsVisit,
         query: &str,
         row_width: f32,
-        reading_column: Div,
         palette: Palette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let selected = visit.section.get();
         let filtering = !query.is_empty();
         let settings = &self.settings;
         let scale = self.content_scale();
+        let reading_column = details::reading_column(scale);
         let show_shortcut_link = filtering
             && [
                 Section::Shortcuts.label(),
@@ -633,7 +635,7 @@ impl SettingsView {
         ];
         let mut watching = WatchRows::new(visit, query, &matches, row_width).render(self, palette, cx);
         let appearance = if filtering || selected == Section::Appearance {
-            let mut rows = self.display_rows(&matches, palette, cx);
+            let mut rows = self.display_rows(&matches, palette, window, cx);
             rows.extend(self.navigation_rows(&matches, filtering, row_width, palette, cx));
             rows
         } else {
@@ -711,7 +713,13 @@ impl SettingsView {
                 let reset = if filtering {
                     None
                 } else if card == Card::Wallpaper {
-                    self.wallpaper.reset_effects(cx)
+                    match self.settings.backdrop_mode() {
+                        preferences::BackdropMode::Wallpaper => {
+                            self.wallpaper.reset_effects(self.backdrop_expanded, cx)
+                        }
+                        preferences::BackdropMode::Frosted => self.reset_backdrop_effects(cx),
+                        preferences::BackdropMode::Solid => None,
+                    }
                 } else {
                     watching
                         .resets

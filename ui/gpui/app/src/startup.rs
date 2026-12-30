@@ -24,6 +24,9 @@ fn prepare_wallpaper(_settings: &Settings) -> Option<WallpaperJob> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn prepare_wallpaper(settings: &Settings) -> Option<WallpaperJob> {
+    if !settings.wallpaper_active() {
+        return None;
+    }
     let path = settings.wallpaper.path.clone()?;
     let adjustments = settings.wallpaper.adjustments;
     if adjustments.blur == 0 {
@@ -70,7 +73,7 @@ impl Data {
                 )
             }
         };
-        if settings.wallpaper.path.is_none() || settings.wallpaper.adjustments.chrome_opacity != 0 {
+        if !settings.wallpaper_active() || settings.wallpaper.adjustments.chrome_opacity != 0 {
             navigation_texture();
         }
         let wallpaper = prepare_wallpaper(&settings);

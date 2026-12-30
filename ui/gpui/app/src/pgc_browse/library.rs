@@ -1039,7 +1039,7 @@ impl MainView {
                 .shadow_md()
                 .border_1()
                 .border_color(palette.panel_border())
-                .bg(rgb(palette.popover))
+                .bg(palette.popover_fill())
                 .text_sm()
         };
         Some(
@@ -1422,7 +1422,7 @@ impl MainView {
                         .rounded_full()
                         .p_0()
                         .size(size)
-                        .bg(rgb(palette.popover))
+                        .bg(palette.popover_fill())
                         .border_color(palette.panel_border())
                         .text_color(rgb(palette.ink))
                         .tab_stop(false)
