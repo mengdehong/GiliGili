@@ -225,7 +225,7 @@ impl SettingsView {
                 title.to_lowercase().contains(query)
                     || card.heading().to_lowercase().contains(query)
                     || card.matches_location(query)
-                    || matches!(card, Card::Theme | Card::Wallpaper | Card::Layout)
+                    || matches!(card, Card::Theme | Card::Layout)
                         && appearance::matches_display(title, query)
                     || title == messages::UNREAD_BADGES
                         && crate::preferences::message_badge::BadgeSource::ALL.into_iter().any(
@@ -657,9 +657,7 @@ impl SettingsView {
                 cards.push((card, vec![row]));
             }
         }
-        let show_data_notice = cards
-            .iter()
-            .any(|(card, _)| matches!(card, Card::Theme | Card::Wallpaper | Card::Layout));
+        let show_data_notice = cards.iter().any(|(card, _)| matches!(card, Card::Theme | Card::Layout));
         reading_column
             .flex()
             .flex_col()
@@ -712,14 +710,6 @@ impl SettingsView {
                 let note = card.note().map(|text| hint(text, cx));
                 let reset = if filtering {
                     None
-                } else if card == Card::Wallpaper {
-                    match self.settings.backdrop_mode() {
-                        preferences::BackdropMode::Wallpaper => {
-                            self.wallpaper.reset_effects(self.backdrop_expanded, cx)
-                        }
-                        preferences::BackdropMode::Frosted => self.reset_backdrop_effects(cx),
-                        preferences::BackdropMode::Solid => None,
-                    }
                 } else {
                     watching
                         .resets

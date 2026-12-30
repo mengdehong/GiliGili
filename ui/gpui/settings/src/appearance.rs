@@ -26,7 +26,7 @@ use ui_kit::ui::settings::{SettingRow, action_flow, hint, row_inset};
 const MODE_LABEL: &str = "外观模式";
 pub(super) const FIELD_WIDTH: gpui_kit::Rems = crate::ui::rem(224.);
 const SOURCE_LABEL: &str = "配色来源";
-const BACKDROP_LABEL: &str = "背景样式";
+const BACKDROP_LABEL: &str = "窗口背景";
 const BACKDROP_OPACITY_LABEL: &str = "面板不透明度";
 const BACKDROP_EFFECT_LABEL: &str = "背景透出浓度";
 const DENSITY_LABEL: &str = "卡片密度";
@@ -61,6 +61,7 @@ pub(super) fn matches_display(title: &str, query: &str) -> bool {
     match title {
         MODE_LABEL | SOURCE_LABEL => [
             "显示与主题",
+            "外观与主题",
             "浅色主题",
             "深色主题",
             "主题配色",
@@ -92,7 +93,7 @@ pub(super) fn matches_display(title: &str, query: &str) -> bool {
             BACKDROP_LABEL,
             BACKDROP_OPACITY_LABEL,
             BACKDROP_EFFECT_LABEL,
-            "窗口背景",
+            "背景样式",
             "背景壁纸",
             "窗口材质",
             "材质",
@@ -197,10 +198,10 @@ impl SettingsView {
         if matches(Card::Theme, SOURCE_LABEL) {
             rows.push((Card::Theme, self.source_row(palette, cx).id(SOURCE_LABEL)));
         }
-        if matches(Card::Wallpaper, BACKDROP_LABEL)
+        if matches(Card::Theme, BACKDROP_LABEL)
             && let Some(row) = self.backdrop_row(palette, window, cx)
         {
-            rows.push((Card::Wallpaper, row.id(BACKDROP_LABEL)));
+            rows.push((Card::Theme, row.id(BACKDROP_LABEL)));
         }
         let card = Card::Layout;
         let mut push = |title: &'static str, row: Div| rows.push((card, row.id(title)));
@@ -502,7 +503,7 @@ impl SettingsView {
                 ))
             });
         let row = div().child(SettingRow::new(BACKDROP_LABEL, control).render(cx));
-        let panel_rows = match selected {
+        let mut panel_rows = match selected {
             BackgroundChoice::Solid => return Some(row),
             BackgroundChoice::Backdrop(_) if self.backdrop_expanded => {
                 self.frosted_panel_rows(caps, palette, cx)
@@ -512,6 +513,14 @@ impl SettingsView {
                 self.wallpaper.panel_rows(self.backdrop_expanded, palette, cx)
             }
         };
+        let reset = match selected {
+            BackgroundChoice::Solid => None,
+            BackgroundChoice::Backdrop(_) => self.reset_backdrop_effects(cx),
+            BackgroundChoice::Wallpaper => self.wallpaper.reset_effects(self.backdrop_expanded, cx),
+        };
+        if let Some(reset) = reset {
+            panel_rows.push(row_inset().flex().justify_end().child(reset));
+        }
         Some(row.child(inset_panel(palette).child(divided_rows(panel_rows, cx))))
     }
 

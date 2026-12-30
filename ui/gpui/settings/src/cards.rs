@@ -6,7 +6,6 @@ pub(super) enum Card {
     Cloud,
     ShortcutGroups,
     Theme,
-    Wallpaper,
     Layout,
     Navigation,
     PlaybackBehavior,
@@ -35,7 +34,7 @@ impl Card {
         match self {
             Self::Privacy | Self::Cloud => Section::Accounts,
             Self::ShortcutGroups => Section::Shortcuts,
-            Self::Theme | Self::Wallpaper | Self::Layout | Self::Navigation => Section::Appearance,
+            Self::Theme | Self::Layout | Self::Navigation => Section::Appearance,
             Self::PlaybackBehavior
             | Self::AutoSkip
             | Self::Screenshot
@@ -74,8 +73,7 @@ impl Card {
             Self::Privacy => "隐私与消息入口",
             Self::Cloud => "B 站云端设置",
             Self::ShortcutGroups => "快捷键分组",
-            Self::Theme => "主题与配色",
-            Self::Wallpaper => "窗口背景",
+            Self::Theme => "外观与主题",
             Self::Layout => "排版与布局",
             Self::Navigation => "导航",
             Self::PlaybackBehavior => "播放与交互",
