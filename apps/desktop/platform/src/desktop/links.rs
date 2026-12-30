@@ -1,9 +1,10 @@
 #[cfg(target_os = "macos")]
 use app_core::cli::LaunchTarget;
-use app_core::{
-    cli::{OPEN_FILE_FLAG, ROOT_URI, parse_bilibili_link, parse_file_url},
-    links::LinkTarget,
-};
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+use app_core::cli::{OPEN_FILE_FLAG, ROOT_URI, parse_bilibili_link};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use app_core::cli::parse_file_url;
+use app_core::links::LinkTarget;
 use gpui_kit::Window;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use std::{ffi::OsString, io};

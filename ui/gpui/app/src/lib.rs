@@ -2798,6 +2798,8 @@ fn run_with_input<B: Backend + 'static>(
     let perf_worker = std::env::var_os("GILIGILI_PERF_WORKER");
     let passive = !background && perf_worker.as_deref() == Some(std::ffi::OsStr::new("1"));
     #[cfg(target_arch = "wasm32")]
+    let _ = startup_input;
+    #[cfg(target_arch = "wasm32")]
     let (activations, restore_session) = (async_channel::unbounded().1, false);
     #[cfg(any(target_os = "linux", windows))]
     let (activations, restore_session) = if background

@@ -606,9 +606,17 @@ pub fn parse_file_url(uri: &str) -> Result<PathBuf, CliError> {
     if url.scheme() != "file" || url.query().is_some() || url.fragment().is_some() {
         return Err(invalid());
     }
-    let path = url.to_file_path().map_err(|()| invalid())?;
-    validate_local_path_syntax(&path)?;
-    Ok(path)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = url.to_file_path().map_err(|()| invalid())?;
+        validate_local_path_syntax(&path)?;
+        Ok(path)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = url;
+        Err(invalid())
+    }
 }
 
 pub fn validate_local_path_syntax(path: &Path) -> Result<(), CliError> {
