@@ -376,16 +376,7 @@ opt-level = 3
 [profile.dist.package.png]
 opt-level = 3
 
-[profile.dist.package.swash]
-opt-level = 3
-
 [profile.dist.package.taffy]
-opt-level = 3
-
-[profile.dist.package.tiny-skia]
-opt-level = 3
-
-[profile.dist.package.zeno]
 opt-level = 3
 
 [profile.dist.package.zune-jpeg]
