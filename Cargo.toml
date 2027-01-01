@@ -176,6 +176,9 @@ taffy = { opt-level = 0 }
 [profile.release.package.giligili]
 strip = "symbols"
 
+[profile.release.package.app-ui]
+opt-level = "s"
+
 [profile.release.package.ui-account]
 opt-level = "s"
 
@@ -194,6 +197,9 @@ opt-level = "s"
 [profile.release.package.ui-dynamics]
 opt-level = "s"
 
+[profile.release.package.ui-kit]
+opt-level = "s"
+
 [profile.release.package.ui-library]
 opt-level = "s"
 
@@ -201,6 +207,12 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.ui-messages]
+opt-level = "s"
+
+[profile.release.package.ui-model]
+opt-level = "s"
+
+[profile.release.package.ui-search]
 opt-level = "s"
 
 [profile.release.package.ui-settings]
