@@ -210,7 +210,7 @@ fn decode_json<T: DeserializeOwned>(bytes: &[u8], kind: Kind) -> Result<T, Strin
 
     let envelope: Encoded<'_> = serde_json::from_slice(bytes).map_err(|_| "备份格式有误。")?;
     envelope.header.check(kind)?;
-    serde_json::from_str(envelope.data.get()).map_err(|_| "备份数据格式有误。".to_owned())
+    serde_json::from_slice(envelope.data.get().as_bytes()).map_err(|_| "备份数据格式有误。".to_owned())
 }
 
 #[derive(Deserialize, Serialize)]
