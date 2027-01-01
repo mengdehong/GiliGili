@@ -102,7 +102,7 @@ const TOPIC_SEARCH_DELAY: Duration = Duration::from_millis(260);
 
 use self::actions::{Panel, ReactionKind};
 use self::compose::{ComposeMode, ResolveComposerChrome, ComposerEvent, ComposerView};
-use self::feed::Feed;
+use self::feed::{Feed, PortalRequest};
 use self::snapshot::{FeedRow, PostSnapshot};
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -797,7 +797,8 @@ impl DynamicsView {
         if self.scale != scale
             && let Body::Feed(feed) = &mut self.body
         {
-            feed.followed_sizes.take();
+            feed.followed_rail.sizes.take();
+            feed.live.rail.sizes.take();
         }
         self.scale = scale;
         self.palette = palette;
@@ -1000,11 +1001,16 @@ impl DynamicsView {
         self.dismiss_refresh_error(cx)
     }
 
-    fn sign_in_and_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn sign_in_then(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        resume: fn(&mut Self, &mut Context<Self>),
+    ) {
         match LoginTarget::selected(&ui_core::services::application(cx), Purpose::Main) {
-            Ok(target) => login_and_resume(target, window, cx, |view, _, cx| {
+            Ok(target) => login_and_resume(target, window, cx, move |view, _, cx| {
                 view.account_changed(false, cx);
-                view.refresh(cx);
+                resume(view, cx);
             }),
             Err(_) => cx.emit(DynamicsEvent::SignIn),
         }
@@ -1226,113 +1232,101 @@ impl DynamicsView {
         }
     }
 
-    fn load_followed(&mut self, append: bool, cx: &mut Context<Self>) {
-        if append {
-            self.request_followed(true, false, cx);
-        } else {
-            self.open_followed(LoadMode::Refresh, cx);
-        }
-    }
-
     fn open_followed(&mut self, mode: LoadMode, cx: &mut Context<Self>) {
         let Body::Feed(feed) = &mut self.body else {
             return;
         };
-        let (hydrated, fetch) = feed.begin_followed(mode, self.api.snapshots());
-        if hydrated {
+        let (changed, fetch) = feed.begin_followed(mode, self.api.snapshots());
+        if changed {
             cx.notify();
         }
         if fetch {
-            let silent = mode == LoadMode::Open && feed.followed.loaded;
-            self.request_followed(false, silent, cx);
+            let request = if mode == LoadMode::Open && feed.followed.loaded {
+                PortalRequest::Revalidate
+            } else {
+                PortalRequest::Refresh
+            };
+            self.request_portal(request, cx);
         }
     }
 
-    fn request_followed(&mut self, append: bool, silent: bool, cx: &mut Context<Self>) {
-        let Some(writer) = self.signed_in() else {
-            return;
+    fn followed_feed_for(&mut self, uid: NonZeroU64, cx: &mut Context<Self>) -> Option<&mut Feed> {
+        if self.account_revision != AccountChanges::revision(cx, Purpose::Main) {
+            self.account_changed(false, cx);
+        }
+        if self.signed_in().map(Writer::uid) != Some(uid) {
+            return None;
+        }
+        let Body::Feed(feed) = &mut self.body else {
+            return None;
         };
+        Some(feed)
+    }
+
+    fn request_portal(&mut self, request: PortalRequest, cx: &mut Context<Self>) {
+        let Some(writer) = self.signed_in() else { return };
         let uid = writer.uid();
         let cookie = writer.cookie.clone();
         let api = self.api.clone();
         let revision = api.snapshots().revision();
-        if let Body::Feed(feed) = &mut self.body
-            && feed.shows_followed()
-            && let Some(offset) = if silent {
-                Some(None)
-            } else {
-                feed.followed.offset(append)
-            }
-        {
-            if !append && !silent {
-                feed.followed_refresh = None;
-            }
-            let cursor = offset.clone();
-            let task = cx.spawn(async move |view, cx| {
-                let request = api.clone();
+        let Body::Feed(feed) = &mut self.body else { return };
+        let silent = request == PortalRequest::Revalidate;
+        let started = feed.start_portal(request, || {
+            cx.spawn(async move |view, cx| {
+                let remote = api.clone();
                 let result = cx
                     .background_executor()
                     .spawn_read(Priority::page(silent), async move {
-                        let page = request
-                            .dynamic_feed()
-                            .dynamic_followed(cursor.as_deref(), Some(&cookie))?;
-                        let rooms = if cursor.is_none() {
-                            app_core::live_browse::followed_rooms(|number| {
-                                request
-                                    .live_directory()
-                                    .live_following(number, &cookie)
-                                    .inspect_err(|error| {
-                                        eprintln!("动态页关注直播加载失败：{}", error.diagnostic());
-                                    })
-                                    .ok()
-                            })
-                        } else {
-                            Vec::new()
-                        };
-                        Ok((page, rooms))
+                        remote.dynamic_feed().dynamic_portal(Some(&cookie))
                     })
                     .await;
                 let _ = view.update(cx, |view, cx| {
-                    if view.account_revision != AccountChanges::revision(cx, Purpose::Main) {
-                        view.account_changed(false, cx);
-                    }
-                    if view.signed_in().map(Writer::uid) != Some(uid) {
-                        return;
-                    }
-                    let Body::Feed(feed) = &mut view.body else {
+                    let Some(feed) = view.followed_feed_for(uid, cx) else {
                         return;
                     };
-                    let result = result.map(|(mut page, rooms)| {
-                        if offset.is_none() {
-                            if Reader::selected(&api).is_ok_and(|reader| reader.uid() == Some(uid)) {
-                                snapshots::followed_authors(uid).write_at(
-                                    api.snapshots(),
-                                    revision,
-                                    &page,
-                                );
-                            }
-                            ui_core::dynamics::merge_followed(&mut page.items, &rooms);
-                        }
-                        page
-                    });
-                    if silent {
-                        feed.followed_refresh = None;
-                        if result.is_ok_and(|page| feed.replace_followed_head(page)) {
-                            cx.notify();
-                        }
-                    } else {
-                        feed.receive_followed(result, offset.as_deref());
-                        cx.notify();
+                    if let Some(authors) = feed.receive_portal(request, result)
+                        && Reader::selected(&api).is_ok_and(|reader| reader.uid() == Some(uid))
+                    {
+                        snapshots::followed_authors(uid).write_at(api.snapshots(), revision, authors);
                     }
+                    feed.live.schedule_expiry(cx);
+                    cx.notify();
                 });
-            });
-            if silent {
-                feed.followed_refresh = Some(task);
-            } else {
-                feed.followed.request = Some(task);
-                cx.notify();
-            }
+            })
+        });
+        if started && !silent {
+            cx.notify();
         }
+    }
+
+    fn more_followed(&mut self, cx: &mut Context<Self>) {
+        let Some(writer) = self.signed_in() else { return };
+        let uid = writer.uid();
+        let cookie = writer.cookie.clone();
+        let api = self.api.clone();
+        let Body::Feed(feed) = &mut self.body else { return };
+        if !feed.can_load_more_followed() {
+            return;
+        }
+        let Some(Some(offset)) = feed.followed.offset(true) else {
+            return;
+        };
+        let cursor = offset.clone();
+        feed.followed.request = Some(cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn_read(Priority::Interactive, async move {
+                    api.dynamic_feed().dynamic_followed(Some(&cursor), Some(&cookie))
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                if let Some(feed) = view.followed_feed_for(uid, cx) {
+                    feed.append_followed(result, &offset);
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
     }
 
     fn search_topics(&mut self, delay: Duration, cx: &mut Context<Self>) {

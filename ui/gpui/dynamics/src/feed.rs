@@ -1,10 +1,16 @@
 use ui_core::network::{Priority, ReadExecutor};
 use ui_core::time::Instant;
-use std::{collections::VecDeque, num::NonZeroU64, time::Duration};
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, VecDeque},
+    num::NonZeroU64,
+    rc::Rc,
+    time::Duration,
+};
 
 use app_core::{
     RequestError,
-    dynamics::{DynamicId, FeedItem, FeedPage, FollowedAuthor, Page, Source},
+    dynamics::{DynamicId, DynamicPortal, FeedItem, FeedPage, FollowedAuthor, Page, Source},
     snapshots::{self, SnapshotStore},
 };
 use gpui_kit::{Context, Entity, ScrollStrategy, Task, base::VirtualListScrollHandle};
@@ -15,17 +21,139 @@ use ui_kit::ui::{feedback::Feedback};
 use super::{Body, DynamicsView, FeedRow, FeedTab, Listing, PageError, Pages};
 
 const FRESH_FOR: Duration = Duration::from_mins(3);
+const LIVE_RETRY_AFTER: Duration = Duration::from_secs(30);
+const LIVE_MAX_STALE_AGE: Duration = Duration::from_mins(5);
 const RETAINED_FEEDS: usize = 5;
+
+pub(super) struct Rail {
+    pub(super) scroll: VirtualListScrollHandle,
+    pub(super) sizes: OnceCell<Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>>,
+}
+
+impl Default for Rail {
+    fn default() -> Self {
+        Self {
+            scroll: VirtualListScrollHandle::new(),
+            sizes: OnceCell::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PortalRequest {
+    Refresh,
+    Revalidate,
+    RetryAuthors,
+}
+
+enum PortalState {
+    Idle,
+    Loading { request: PortalRequest, _task: Task<()> },
+    AuthorsFailed(RequestError),
+    Failed(RequestError),
+}
+
+#[derive(Default)]
+pub(super) struct LiveFollowing {
+    pub(super) rows: Vec<FollowedAuthor>,
+    pub(super) rail: Rail,
+    fetched_at: Option<Instant>,
+    failure: Option<LiveFailure>,
+    expiry: Option<Task<()>>,
+}
+
+struct LiveFailure {
+    at: Instant,
+    error: RequestError,
+}
+
+impl LiveFailure {
+    fn diagnostic(&self) -> String {
+        format!("动态页关注直播加载失败：{}", self.error.diagnostic())
+    }
+
+    fn can_retry(&self, now: Instant, mode: LoadMode) -> bool {
+        let delay = match &self.error {
+            RequestError::Cooldown { retry_after: Some(delay), .. } => *delay,
+            _ if mode == LoadMode::Refresh => return true,
+            error if error.can_auto_retry() => LIVE_RETRY_AFTER,
+            _ => FRESH_FOR,
+        };
+        now.saturating_duration_since(self.at) >= delay
+    }
+}
+
+impl LiveFollowing {
+    pub(super) fn is_visible(&self) -> bool {
+        !self.rows.is_empty()
+    }
+
+    fn should_fetch(&self, now: Instant, mode: LoadMode, authors_due: bool) -> bool {
+        if let Some(failure) = &self.failure {
+            return failure.can_retry(now, mode);
+        }
+        authors_due
+            || self
+                .fetched_at
+                .is_some_and(|last| now.saturating_duration_since(last) >= FRESH_FOR)
+    }
+
+    fn failed(&mut self, error: RequestError, now: Instant) {
+        let failure = LiveFailure { at: now, error };
+        eprintln!("{}", failure.diagnostic());
+        self.failure = Some(failure);
+        self.expire_if_due(now);
+    }
+
+    fn time_until_expiry(&self, now: Instant) -> Option<Duration> {
+        if self.failure.is_none() || self.rows.is_empty() {
+            return None;
+        }
+        Some(LIVE_MAX_STALE_AGE.saturating_sub(now.saturating_duration_since(self.fetched_at?)))
+    }
+
+    fn expire_if_due(&mut self, now: Instant) -> bool {
+        if self.time_until_expiry(now) != Some(Duration::ZERO) {
+            return false;
+        }
+        self.rows.clear();
+        self.rail = Rail::default();
+        self.expiry = None;
+        true
+    }
+
+    pub(super) fn schedule_expiry(&mut self, cx: &mut Context<DynamicsView>) {
+        if self.expiry.is_some() {
+            return;
+        }
+        let Some(delay) = self.time_until_expiry(Instant::now()) else {
+            return;
+        };
+        let timer = cx.background_executor().timer(delay);
+        self.expiry = Some(cx.spawn(async move |view, cx| {
+            timer.await;
+            let _ = view.update(cx, |view, cx| {
+                let Body::Feed(feed) = &mut view.body else { return };
+                feed.live.expiry = None;
+                if feed.live.expire_if_due(Instant::now()) {
+                    cx.notify();
+                } else {
+                    feed.live.schedule_expiry(cx);
+                }
+            });
+        }));
+    }
+}
 
 pub(super) struct Feed {
     owner: Option<NonZeroU64>,
     pub(super) tab: FeedTab,
     pub(super) active: FeedEntry,
     pub(super) followed: Pages<FollowedAuthor>,
-    pub(super) followed_scroll: VirtualListScrollHandle,
-    pub(super) followed_sizes: std::cell::OnceCell<std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>>,
+    pub(super) followed_rail: Rail,
+    pub(super) live: LiveFollowing,
     followed_head: Option<Page<FollowedAuthor>>,
-    pub(super) followed_refresh: Option<Task<()>>,
+    portal: PortalState,
     recent: VecDeque<FeedEntry>,
 }
 
@@ -36,10 +164,10 @@ impl Feed {
             tab,
             active: FeedEntry::new(tab.source()),
             followed: Pages::default(),
-            followed_scroll: VirtualListScrollHandle::new(),
-            followed_sizes: Default::default(),
+            followed_rail: Rail::default(),
+            live: LiveFollowing::default(),
             followed_head: None,
-            followed_refresh: None,
+            portal: PortalState::Idle,
             recent: VecDeque::new(),
         }
     }
@@ -80,7 +208,7 @@ impl Feed {
             return false;
         };
         author.has_update = false;
-        self.followed_scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        self.followed_rail.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
         self.select(Source::Followed(id))
     }
 
@@ -88,25 +216,114 @@ impl Feed {
         let Some(owner) = self.owner.filter(|_| self.shows_followed()) else {
             return (false, false);
         };
-        if mode == LoadMode::Open && (self.followed_refresh.is_some() || self.followed.request.is_some())
+        let now = Instant::now();
+        let expired = self.live.expire_if_due(now);
+        if mode == LoadMode::Open
+            && (matches!(self.portal, PortalState::Loading { .. }) || self.followed.request.is_some())
         {
-            return (false, false);
+            return (expired, false);
         }
         let (page, fetch) = mode.plan(|| snapshots::followed_authors(owner).read(store));
         let fetch = fetch && (mode == LoadMode::Refresh || page.is_some() || !self.followed.loaded);
-        let hydrated = !self.followed.loaded
-            && page.is_some_and(|mut page| {
-                ui_core::dynamics::merge_followed(&mut page.items, &[]);
-                self.replace_followed_head(page)
-            });
-        (hydrated, fetch || hydrated)
+        let hydrated =
+            !self.followed.loaded && page.is_some_and(|page| self.replace_followed_head(page));
+        (hydrated || expired, self.live.should_fetch(now, mode, fetch || hydrated))
     }
 
-    pub(super) fn replace_followed_head(&mut self, page: Page<FollowedAuthor>) -> bool {
+    pub(super) fn loading_followed_head(&self) -> bool {
+        matches!(
+            self.portal,
+            PortalState::Loading {
+                request: PortalRequest::Refresh | PortalRequest::RetryAuthors,
+                ..
+            }
+        )
+    }
+
+    pub(super) fn can_load_more_followed(&self) -> bool {
+        self.shows_followed() && self.followed.request.is_none() && self.followed.next.is_some()
+    }
+
+    pub(super) fn portal_retry(&self) -> Option<(&RequestError, PortalRequest)> {
+        match &self.portal {
+            PortalState::AuthorsFailed(error)
+                if !self.live.is_visible() && self.live.failure.is_some() =>
+            {
+                Some((error, PortalRequest::Refresh))
+            }
+            PortalState::AuthorsFailed(error) => Some((error, PortalRequest::RetryAuthors)),
+            PortalState::Failed(error) => Some((error, PortalRequest::Refresh)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn start_portal(
+        &mut self,
+        request: PortalRequest,
+        spawn: impl FnOnce() -> Task<()>,
+    ) -> bool {
+        if !self.shows_followed()
+            || self
+                .live
+                .failure
+                .as_ref()
+                .is_some_and(|failure| !failure.can_retry(Instant::now(), LoadMode::Refresh))
+        {
+            return false;
+        }
+        if request == PortalRequest::RetryAuthors
+            && !matches!(self.portal, PortalState::AuthorsFailed(_))
+        {
+            return false;
+        }
+        self.portal = PortalState::Loading { request, _task: spawn() };
+        true
+    }
+
+    pub(super) fn receive_portal(
+        &mut self,
+        request: PortalRequest,
+        result: Result<DynamicPortal, RequestError>,
+    ) -> Option<&Page<FollowedAuthor>> {
+        if !matches!(self.portal, PortalState::Loading { request: active, .. } if active == request) {
+            return None;
+        }
+        let (authors, live) = match result {
+            Ok(portal) => (
+                portal.authors,
+                (request != PortalRequest::RetryAuthors).then_some(portal.live),
+            ),
+            Err(error) if request == PortalRequest::RetryAuthors => (Err(error), None),
+            Err(error) => {
+                self.live.failed(error.clone(), Instant::now());
+                self.portal = PortalState::Failed(error);
+                return None;
+            }
+        };
+        self.portal = match authors {
+            Ok(page) => {
+                self.replace_followed_head(page);
+                PortalState::Idle
+            }
+            Err(error) => PortalState::AuthorsFailed(error),
+        };
+        if let Some(live) = live {
+            self.receive_live(live);
+        }
+        if matches!(self.portal, PortalState::Idle) {
+            Self::fill_missing_avatars(&mut self.followed.rows, &self.live.rows);
+            self.followed_head.as_ref()
+        } else {
+            None
+        }
+    }
+
+    fn replace_followed_head(&mut self, mut page: Page<FollowedAuthor>) -> bool {
+        ui_core::dynamics::merge_followed(&mut page.items, &[]);
         if self.followed_head.as_ref() == Some(&page) {
             return false;
         }
-        self.followed_sizes.take();
+        self.followed_rail.sizes.take();
         self.followed = Pages {
             rows: page.items.clone(),
             next: page.next.clone(),
@@ -117,27 +334,57 @@ impl Feed {
         true
     }
 
-    pub(super) fn receive_followed(
+    pub(super) fn append_followed(
         &mut self,
         result: Result<Page<FollowedAuthor>, RequestError>,
-        offset: Option<&str>,
+        offset: &str,
     ) {
-        let result = match (offset, result) {
-            (None, Ok(page)) => {
-                self.followed.request = None;
-                self.followed.error = None;
-                self.replace_followed_head(page);
-                return;
-            }
-            (_, result) => result,
-        };
-        let Some(items) = self.followed.finish(result, offset) else {
+        if self.followed.next.as_deref() != Some(offset) {
+            return;
+        }
+        let Some(items) = self.followed.finish(result, Some(offset)) else {
             return;
         };
-        self.followed_sizes.take();
+        self.followed_rail.sizes.take();
         let rows = &mut self.followed.rows;
         rows.extend(items);
         ui_core::dynamics::merge_followed(rows, &[]);
+        Self::fill_missing_avatars(rows, &self.live.rows);
+        Self::fill_missing_avatars(&mut self.live.rows, rows);
+    }
+
+    fn receive_live(&mut self, result: Result<Vec<FollowedAuthor>, RequestError>) {
+        let now = Instant::now();
+        match result {
+            Ok(mut rows) => {
+                Self::fill_missing_avatars(&mut rows, &self.followed.rows);
+                self.live.fetched_at = Some(now);
+                self.live.failure = None;
+                self.live.expiry = None;
+                self.live.rows = rows;
+                self.live.rail.sizes.take();
+            }
+            Err(error) => self.live.failed(error, now),
+        }
+    }
+
+    fn fill_missing_avatars(rows: &mut [FollowedAuthor], source: &[FollowedAuthor]) {
+        if rows.is_empty() || source.is_empty() {
+            return;
+        }
+        let mut missing = rows
+            .iter_mut()
+            .filter(|row| row.person.avatar.is_none())
+            .map(|row| (row.person.id, &mut row.person.avatar))
+            .collect::<HashMap<_, _>>();
+        for author in source {
+            if missing.is_empty() {
+                break;
+            }
+            if let Some(avatar) = missing.remove(&author.person.id) {
+                avatar.clone_from(&author.person.avatar);
+            }
+        }
     }
 
     pub(super) fn set_owner(&mut self, owner: Option<NonZeroU64>) {
@@ -552,7 +799,7 @@ impl DynamicsView {
 
 #[cfg(test)]
 mod tests {
-    use std::{rc::Rc, sync::Arc};
+    use std::sync::Arc;
 
     use app_core::{
         comments::Picture,
@@ -631,7 +878,7 @@ mod tests {
         let mut feed = Feed::new(FeedTab::All, Some(uid));
         assert_eq!(feed.begin_followed(LoadMode::Open, &stale), (true, true));
         assert!(feed.select_followed_author(Some(first.items[0].person.id)));
-        feed.receive_followed(Ok(Page { items: vec![followed_author(4)], next: None }), Some("next"));
+        feed.append_followed(Ok(Page { items: vec![followed_author(4)], next: None }), "next");
         assert!(!feed.replace_followed_head(first));
         assert_eq!(
             feed.followed.rows,
@@ -664,7 +911,7 @@ mod tests {
         let mut later = followed_author(3);
         later.person.avatar = Some("https://i0.hdslb.com/bfs/face/3.jpg".into());
         live.person.avatar = later.person.avatar.clone();
-        feed.receive_followed(Ok(Page { items: vec![later], next: None }), Some("more"));
+        feed.append_followed(Ok(Page { items: vec![later], next: None }), "more");
         assert_eq!(feed.followed.rows, [live]);
     }
 
@@ -676,13 +923,10 @@ mod tests {
         let other = followed_author(2);
         let id = first.person.id;
         feed.active.replace(page(10, "all"), Instant::now(), false);
-        feed.receive_followed(
-            Ok(Page {
-                items: vec![first.clone(), other.clone()],
-                next: Some("more".into()),
-            }),
-            None,
-        );
+        feed.replace_followed_head(Page {
+            items: vec![first.clone(), other.clone()],
+            next: Some("more".into()),
+        });
 
         assert!(feed.select_followed_author(Some(id)));
         assert!(feed.shows_followed());
@@ -693,12 +937,12 @@ mod tests {
         assert!(feed.followed.rows[1].has_update);
 
         let appended = followed_author(3);
-        feed.receive_followed(
+        feed.append_followed(
             Ok(Page {
                 items: vec![first.clone(), appended.clone()],
                 next: None,
             }),
-            Some("more"),
+            "more",
         );
         assert_eq!(
             feed.followed.rows,
@@ -990,8 +1234,7 @@ mod tests {
         let mut followed_feed = Feed::new(FeedTab::All, original);
         let author = followed_author(42);
         let id = author.person.id;
-        followed_feed
-            .receive_followed(Ok(Page { items: vec![author], next: Some("more".into()) }), None);
+        followed_feed.replace_followed_head(Page { items: vec![author], next: Some("more".into()) });
         assert!(followed_feed.select_followed_author(Some(id)));
         followed_feed.followed.request = Some(Task::ready(()));
 

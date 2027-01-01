@@ -1099,7 +1099,7 @@ impl DynamicsView {
                         .small()
                         .label("重新登录")
                         .on_click(cx.listener(|view, _, window, cx| {
-                            view.sign_in_and_refresh(window, cx);
+                            view.sign_in_then(window, cx, Self::refresh);
                         })),
                 ),
                 ui::RequestNoticeAction::Retry => Some(
