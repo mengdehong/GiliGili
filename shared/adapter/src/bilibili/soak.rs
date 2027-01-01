@@ -497,7 +497,7 @@ fn payload(url: &Url, replay: Replay) -> Option<Vec<u8>> {
                     })
                 })
                 .collect::<Vec<_>>();
-            json!({"up_list":{"items":items,"has_more":false}})
+            json!({"up_list":{"items":items,"has_more":false},"live_users":{"count":0,"items":[]}})
         }
         "/x/polymer/web-dynamic/v1/feed/space" => {
             let uid = number("host_mid").unwrap_or(1);

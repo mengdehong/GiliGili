@@ -340,6 +340,11 @@ pub struct VoteChoice {
     pub count: Option<u64>,
 }
 
+pub struct DynamicPortal {
+    pub authors: Result<Page<FollowedAuthor>, RequestError>,
+    pub live: Result<Vec<FollowedAuthor>, RequestError>,
+}
+
 pub trait DynamicRead {
     fn dynamic_feed(
         &self,
@@ -362,6 +367,13 @@ pub trait DynamicRead {
     ) -> Result<Post, RequestError>;
 
     fn check_dynamic_visibility(&self, id: DynamicId) -> Result<bool, RequestError>;
+
+    fn dynamic_portal(&self, cookie: Option<&HeaderValue>) -> Result<DynamicPortal, RequestError> {
+        Ok(DynamicPortal {
+            authors: self.dynamic_followed(None, cookie),
+            live: Err(unavailable("当前数据源不支持动态页直播列表。")),
+        })
+    }
 
     fn dynamic_followed(
         &self,

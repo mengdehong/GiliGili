@@ -2,7 +2,7 @@ pub(in crate::bilibili) mod response;
 
 use std::{collections::HashSet, num::NonZeroU64};
 
-use app_core::dynamics::{DynamicRead, FollowedAuthor};
+use app_core::dynamics::{DynamicPortal, DynamicRead, FollowedAuthor};
 use http::{HeaderValue, header};
 use serde::Deserialize;
 use serde_json::Value;
@@ -63,7 +63,52 @@ fn followed_page(data: &Value, offset: Option<&str>) -> Result<Page<FollowedAuth
     })
 }
 
+fn parse_portal(data: &Value) -> DynamicPortal {
+    DynamicPortal {
+        authors: followed_page(data, None),
+        live: portal_live(data),
+    }
+}
+
+fn portal_live(data: &Value) -> Result<Vec<FollowedAuthor>, RequestError> {
+    let live = &data["live_users"];
+    let invalid = || RequestError::InvalidResponse("动态页直播列表格式有误。".into());
+    let count = number(&live["count"]);
+    let items = match &live["items"] {
+        Value::Array(items) => items,
+        Value::Null if count == Some(0) => return Ok(Vec::new()),
+        _ => return Err(invalid()),
+    };
+    let mut seen = HashSet::new();
+    let rows: Vec<_> = items
+        .iter()
+        .filter_map(|item| {
+            let room = ident(&item["room_id"])?;
+            let person = person(item)?;
+            seen.insert(person.id).then_some(FollowedAuthor {
+                person,
+                has_update: false,
+                room: Some(room),
+            })
+        })
+        .collect();
+    if rows.is_empty() && (!items.is_empty() || count.is_some_and(|n| n > 0)) {
+        return Err(invalid());
+    }
+    Ok(rows)
+}
+
 impl Api {
+    fn portal_data(&self, cookie: Option<&HeaderValue>) -> Result<Value, RequestError> {
+        self.get_envelope(
+            "/x/polymer/web-dynamic/v1/portal",
+            REFERER,
+            [("up_list_more", "1"), ("web_location", "333.1365")],
+            cookie,
+        )?
+        .into_data()
+    }
+
     fn dynamic_user(
         &self,
         id: NonZeroU64,
@@ -330,6 +375,11 @@ impl DynamicRead for Api {
         Ok(!post.private)
     }
 
+    fn dynamic_portal(&self, cookie: Option<&HeaderValue>) -> Result<DynamicPortal, RequestError> {
+        let data = self.portal_data(cookie)?;
+        Ok(parse_portal(&data))
+    }
+
     fn dynamic_followed(
         &self,
         offset: Option<&str>,
@@ -344,13 +394,7 @@ impl DynamicRead for Api {
             )?
             .into_data()?
         } else {
-            self.get_envelope(
-                "/x/polymer/web-dynamic/v1/portal",
-                REFERER,
-                [("up_list_more", "1"), ("web_location", "333.1365")],
-                cookie,
-            )?
-            .into_data()?
+            self.portal_data(cookie)?
         };
         followed_page(&data, offset)
     }

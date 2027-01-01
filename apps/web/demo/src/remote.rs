@@ -35,11 +35,11 @@ use app_core::{
     },
     dynamics::{
         Access as DynamicAccess, DetailTarget, Draft as DynamicDraft, DynamicAction, DynamicAttachments,
-        DynamicId, DynamicReactions, DynamicRead, DynamicWrite, FeedItem, FeedPage, FollowedAuthor,
-        Page as DynamicPage, Person, Post, Reaction, Reservation, ReservationControl, ReservationDraft,
-        ReservationToggle, ReservationUpdate, Segment as DynamicSegment, Source as DynamicSource,
-        Stats as DynamicStats, Topic, TopicAction, TopicDetail, Vote as DynamicVote, VoteChoice,
-        VoteDraft,
+        DynamicId, DynamicPortal, DynamicReactions, DynamicRead, DynamicWrite, FeedItem, FeedPage,
+        FollowedAuthor, Page as DynamicPage, Person, Post, Reaction, Reservation, ReservationControl,
+        ReservationDraft, ReservationToggle, ReservationUpdate, Segment as DynamicSegment,
+        Source as DynamicSource, Stats as DynamicStats, Topic, TopicAction, TopicDetail,
+        Vote as DynamicVote, VoteChoice, VoteDraft,
     },
     favorites::{
         FavoriteCategories, FavoriteCategory, FavoriteEntry, FavoriteEntryPage, FavoriteEntryTarget,
@@ -1812,6 +1812,24 @@ impl Comments for DemoRemote {
     }
 }
 
+fn followed_authors(state: &DemoState) -> DynamicPage<FollowedAuthor> {
+    let items = state
+        .creators
+        .values()
+        .filter(|c| c.uid.get() != DEMO_USER_MID && state.is_followed(c.uid))
+        .map(|c| FollowedAuthor {
+            person: Person {
+                id: c.uid,
+                name: c.name.clone(),
+                avatar: Some(c.avatar.clone()),
+            },
+            has_update: c.uid == nz64(720101),
+            room: c.room_id,
+        })
+        .collect();
+    DynamicPage { items, next: None }
+}
+
 impl DynamicRead for DemoRemote {
     fn dynamic_feed(
         &self,
@@ -1894,6 +1912,32 @@ impl DynamicRead for DemoRemote {
         Ok(guard.dynamics.iter().any(|p| p.id == id))
     }
 
+    fn dynamic_portal(&self, _cookie: Option<&HeaderValue>) -> Result<DynamicPortal, RequestError> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut authors = followed_authors(&state);
+        let mut people = authors
+            .items
+            .iter_mut()
+            .map(|author| {
+                author.room = None;
+                (author.person.id, &author.person)
+            })
+            .collect::<HashMap<_, _>>();
+        let live = state
+            .live_rooms
+            .iter()
+            .filter(|room| room.live)
+            .filter_map(|room| {
+                Some(FollowedAuthor {
+                    person: people.remove(&room.streamer_id)?.clone(),
+                    has_update: false,
+                    room: Some(room.room_id),
+                })
+            })
+            .collect();
+        Ok(DynamicPortal { authors: Ok(authors), live: Ok(live) })
+    }
+
     fn dynamic_followed(
         &self,
         offset: Option<&str>,
@@ -1903,21 +1947,7 @@ impl DynamicRead for DemoRemote {
             return Ok(DynamicPage { items: Vec::new(), next: None });
         }
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let items = guard
-            .creators
-            .values()
-            .filter(|c| c.uid.get() != DEMO_USER_MID && guard.is_followed(c.uid))
-            .map(|c| FollowedAuthor {
-                person: Person {
-                    id: c.uid,
-                    name: c.name.clone(),
-                    avatar: Some(c.avatar.clone()),
-                },
-                has_update: c.uid == nz64(720101),
-                room: c.room_id,
-            })
-            .collect();
-        Ok(DynamicPage { items, next: None })
+        Ok(followed_authors(&guard))
     }
 
     fn dynamic_topics(
