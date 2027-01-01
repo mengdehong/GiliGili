@@ -1,6 +1,8 @@
+use std::{cell::RefCell, rc::Rc};
+
 use gpui_kit::{
-    App, Context, ElementId, Entity, FocusHandle, Focusable, Hsla, ScrollStrategy, Subscription, Task,
-    WeakEntity, Window,
+    App, Context, ElementId, Entity, FocusHandle, Focusable, Hsla, ScrollStrategy, SharedString,
+    Subscription, Task, WeakEntity, Window,
     assets::IconName,
     base::actions::{Cancel, Confirm, SelectDown, SelectUp},
     component::{
@@ -28,8 +30,56 @@ pub struct Options<T, Row> {
     pub dismiss: DismissOnConfirm,
 }
 
-struct Picker<D: ListDelegate + 'static> {
-    list: Entity<ListState<D>>,
+trait PickerRow {
+    fn title(&self) -> SharedString;
+    fn matches(&self, query: &str) -> bool;
+}
+
+impl<T: SearchableListItem + 'static> PickerRow for T {
+    fn title(&self) -> SharedString {
+        SearchableListItem::title(self)
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        SearchableListItem::matches(self, query)
+    }
+}
+
+#[derive(Clone)]
+struct ErasedPickerItem {
+    index: usize,
+    row: Rc<dyn PickerRow>,
+}
+
+impl SearchableListItem for ErasedPickerItem {
+    type Value = usize;
+
+    fn title(&self) -> SharedString {
+        self.row.title()
+    }
+
+    fn value(&self) -> &usize {
+        &self.index
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        self.row.matches(query)
+    }
+}
+
+fn erased_items<T: SearchableListItem + 'static>(items: &[T]) -> SearchableVec<ErasedPickerItem> {
+    SearchableVec::new(
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| ErasedPickerItem { index, row: Rc::new(item.clone()) })
+            .collect::<Vec<_>>(),
+    )
+}
+
+struct Picker<T: 'static> {
+    list: Entity<ListState<Rows>>,
+    items: Rc<RefCell<Vec<T>>>,
     _subscription: Subscription,
 }
 
@@ -44,12 +94,13 @@ pub fn list<T, Row>(
     cx: &mut Context<PopoverState>,
     init: impl FnOnce() -> Options<T, Row>,
     on_select: impl Fn(T::Value, &mut Window, &mut App) + 'static,
-) -> List<Rows<T, Row>>
+) -> List<Rows>
 where
     T: SearchableListItem + 'static,
     Row: Fn(IndexPath, &T) -> ListItem + 'static,
 {
-    List::new(&list_state(id, window, cx, init, on_select, true))
+    let (list, _) = list_state(id, window, cx, init, on_select, true);
+    List::new(&list)
 }
 
 pub fn list_with_filters<T, Row>(
@@ -59,13 +110,13 @@ pub fn list_with_filters<T, Row>(
     init: impl FnOnce() -> Options<T, Row>,
     on_select: impl Fn(T::Value, &mut Window, &mut App) + 'static,
     placeholder: &'static str,
-) -> (List<Rows<T, Row>>, FilterSearch<T, Row>)
+) -> (List<Rows>, FilterSearch<T>)
 where
     T: SearchableListItem + 'static,
     Row: Fn(IndexPath, &T) -> ListItem + 'static,
 {
     let id = id.into();
-    let list = list_state(id.clone(), window, cx, init, on_select, false);
+    let (list, items) = list_state(id.clone(), window, cx, init, on_select, false);
     let popover = cx.weak_entity();
     let field = window.use_keyed_state((id, "search"), cx, |window, cx| {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
@@ -82,6 +133,7 @@ where
     let search = FilterSearch {
         input: field.read(cx).input.clone(),
         list: list.clone(),
+        items,
     };
     (List::new(&list), search)
 }
@@ -93,7 +145,7 @@ fn list_state<T, Row>(
     init: impl FnOnce() -> Options<T, Row>,
     on_select: impl Fn(T::Value, &mut Window, &mut App) + 'static,
     searchable: bool,
-) -> Entity<ListState<Rows<T, Row>>>
+) -> (Entity<ListState<Rows>>, Rc<RefCell<Vec<T>>>)
 where
     T: SearchableListItem + 'static,
     Row: Fn(IndexPath, &T) -> ListItem + 'static,
@@ -108,11 +160,16 @@ where
             empty_color,
             dismiss,
         } = init();
+        let store = Rc::new(RefCell::new(items));
+        let erased = erased_items(&store.borrow());
+        let render_store = Rc::clone(&store);
         let list = cx.new(|cx| {
             let mut list = ListState::new(
                 Rows {
-                    items: SearchableVec::new(items),
-                    render_row,
+                    items: erased,
+                    render_row: Box::new(move |index, item_index| {
+                        render_store.borrow().get(item_index).map(|item| render_row(index, item))
+                    }),
                     empty_label,
                     empty_color,
                 },
@@ -130,14 +187,19 @@ where
         if searchable {
             focus_on_open(list.focus_handle(cx), popover.clone(), window);
         }
+        let confirm_store = Rc::clone(&store);
         let subscription = window.subscribe(&list, cx, move |list, event, window, cx| {
             let ListEvent::Confirm(index) = event else {
                 return;
             };
-            let Some(item) = list.read(cx).delegate().items.item(*index) else {
+            let Some(item_index) = list.read(cx).delegate().items.item(*index).map(|item| item.index)
+            else {
                 return;
             };
-            let value = item.value().clone();
+            let Some(value) = confirm_store.borrow().get(item_index).map(|item| item.value().clone())
+            else {
+                return;
+            };
             let close = |window: &mut Window, cx: &mut App| {
                 let _ = popover.update(cx, |popover, cx| popover.dismiss(window, cx));
             };
@@ -152,9 +214,14 @@ where
                 }
             }
         });
-        Picker { list, _subscription: subscription }
+        Picker {
+            list,
+            items: store,
+            _subscription: subscription,
+        }
     });
-    picker.read(cx).list.clone()
+    let state = picker.read(cx);
+    (state.list.clone(), Rc::clone(&state.items))
 }
 
 fn focus_on_open(focus: FocusHandle, popover: WeakEntity<PopoverState>, window: &mut Window) {
@@ -165,19 +232,18 @@ fn focus_on_open(focus: FocusHandle, popover: WeakEntity<PopoverState>, window: 
     });
 }
 
-pub struct FilterSearch<T, Row>
+pub struct FilterSearch<T>
 where
     T: SearchableListItem + 'static,
-    Row: Fn(IndexPath, &T) -> ListItem + 'static,
 {
     input: Entity<InputState>,
-    list: Entity<ListState<Rows<T, Row>>>,
+    list: Entity<ListState<Rows>>,
+    items: Rc<RefCell<Vec<T>>>,
 }
 
-impl<T, Row> FilterSearch<T, Row>
+impl<T> FilterSearch<T>
 where
     T: SearchableListItem + 'static,
-    Row: Fn(IndexPath, &T) -> ListItem + 'static,
 {
     pub fn render(&self, cx: &App) -> impl IntoElement {
         let focus = self.list.focus_handle(cx);
@@ -222,8 +288,10 @@ where
 
     pub fn replace_items(&self, items: Vec<T>, window: &mut Window, cx: &mut App) {
         let query = self.input.read(cx).value();
+        let erased = erased_items(&items);
+        *self.items.borrow_mut() = items;
         self.list.update(cx, |list, cx| {
-            list.delegate_mut().items = items.into();
+            list.delegate_mut().items = erased;
             list.set_query(&query, window, cx);
             list.scroll_to_item(IndexPath::new(0), ScrollStrategy::Top, window, cx);
         });
@@ -231,18 +299,14 @@ where
     }
 }
 
-pub struct Rows<T, Row> {
-    items: SearchableVec<T>,
-    render_row: Row,
+pub struct Rows {
+    items: SearchableVec<ErasedPickerItem>,
+    render_row: Box<dyn Fn(IndexPath, usize) -> Option<ListItem>>,
     empty_label: &'static str,
     empty_color: Option<Hsla>,
 }
 
-impl<T, Row> ListDelegate for Rows<T, Row>
-where
-    T: SearchableListItem + 'static,
-    Row: Fn(IndexPath, &T) -> ListItem + 'static,
-{
+impl ListDelegate for Rows {
     type Item = ListItem;
 
     fn items_count(&self, section: usize, _: &App) -> usize {
@@ -255,7 +319,8 @@ where
         _: &mut Window,
         _: &mut Context<ListState<Self>>,
     ) -> Option<ListItem> {
-        Some((self.render_row)(index, self.items.item(index)?))
+        let item_index = self.items.item(index)?.index;
+        (self.render_row)(index, item_index)
     }
 
     fn render_empty(&mut self, _: &mut Window, cx: &mut Context<ListState<Self>>) -> impl IntoElement {

@@ -1,3 +1,5 @@
+use std::{cell::RefCell, rc::Rc};
+
 use gpui_kit::{
     AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Hsla, IntoElement, Rems, RenderOnce,
     SharedString, Stateful, Subscription, Window,
@@ -838,9 +840,84 @@ impl<T: Clone + Eq + 'static> SearchableListItem for Choice<T> {
     }
 }
 
+trait ChoiceRow {
+    fn title(&self) -> SharedString;
+    fn display_title(&self) -> Option<AnyElement>;
+    fn render(&self, window: &mut Window, cx: &mut App) -> AnyElement;
+    fn render_highlighted(&self, query: &str, window: &mut Window, cx: &mut App) -> AnyElement;
+    fn matches(&self, query: &str) -> bool;
+}
+
+impl<I: SearchableListItem + 'static> ChoiceRow for I {
+    fn title(&self) -> SharedString {
+        SearchableListItem::title(self)
+    }
+
+    fn display_title(&self) -> Option<AnyElement> {
+        SearchableListItem::display_title(self)
+    }
+
+    fn render(&self, window: &mut Window, cx: &mut App) -> AnyElement {
+        SearchableListItem::render(self, window, cx).into_any_element()
+    }
+
+    fn render_highlighted(&self, query: &str, window: &mut Window, cx: &mut App) -> AnyElement {
+        SearchableListItem::render_highlighted(self, query, window, cx).into_any_element()
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        SearchableListItem::matches(self, query)
+    }
+}
+
+#[derive(Clone)]
+struct ErasedChoice {
+    index: usize,
+    row: Rc<dyn ChoiceRow>,
+}
+
+impl SearchableListItem for ErasedChoice {
+    type Value = usize;
+
+    fn title(&self) -> SharedString {
+        self.row.title()
+    }
+
+    fn display_title(&self) -> Option<AnyElement> {
+        self.row.display_title()
+    }
+
+    fn render(&self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.row.render(window, cx)
+    }
+
+    fn render_highlighted(&self, query: &str, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.row.render_highlighted(query, window, cx)
+    }
+
+    fn value(&self) -> &usize {
+        &self.index
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        self.row.matches(query)
+    }
+}
+
+fn erased_choices<I: SearchableListItem + 'static>(items: &[I]) -> SearchableVec<ErasedChoice> {
+    SearchableVec::new(
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| ErasedChoice { index, row: Rc::new(item.clone()) })
+            .collect::<Vec<_>>(),
+    )
+}
+
 struct Picker<I: SearchableListItem + 'static> {
     items: Vec<I>,
-    select: Entity<SelectState<SearchableVec<I>>>,
+    values: Rc<RefCell<Vec<I::Value>>>,
+    select: Entity<SelectState<SearchableVec<ErasedChoice>>>,
     _subscription: Subscription,
 }
 
@@ -947,7 +1024,7 @@ where
     I::Value: 'static,
 {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let index = self.items.iter().position(|item| item.value() == &self.current);
+        let selected_index = self.items.iter().position(|item| item.value() == &self.current);
         if matches!(self.presentation, ChoicePresentation::Adaptive)
             && (2..=4).contains(&self.items.len())
         {
@@ -955,10 +1032,10 @@ where
             return preference_segments(
                 self.id,
                 labels,
-                index,
+                selected_index,
                 self.disabled,
                 move |&position, window, cx| {
-                    if Some(position) != index {
+                    if Some(position) != selected_index {
                         (self.change)(self.items[position].value().clone(), window, cx);
                     }
                 },
@@ -966,8 +1043,7 @@ where
             )
             .into_any_element();
         }
-        let selected = index.map(|index| self.items[index].value());
-        let index = index.map(IndexPath::new);
+        let index = selected_index.map(IndexPath::new);
         let search_placeholder = match &self.presentation {
             ChoicePresentation::Searchable(_, placeholder) => Some(placeholder.clone()),
             _ => None,
@@ -979,31 +1055,46 @@ where
             ChoicePresentation::Dropdown(width) => width,
         };
         let picker = window.use_keyed_state(self.id.clone(), cx, |window, cx| {
+            let values = Rc::new(RefCell::new(
+                self.items.iter().map(|item| item.value().clone()).collect::<Vec<_>>(),
+            ));
             let select = cx.new(|cx| {
-                SelectState::new(SearchableVec::new(self.items.clone()), index, window, cx)
+                SelectState::new(erased_choices(&self.items), index, window, cx)
                     .searchable(searchable)
             });
             let change = self.change;
+            let chosen_values = Rc::clone(&values);
             let subscription = window.subscribe(&select, cx, move |_, event, window, cx| {
-                if let SelectEvent::Confirm(Some(value)) = event {
-                    change(value.clone(), window, cx);
+                if let SelectEvent::Confirm(Some(chosen)) = event {
+                    let value = chosen_values.borrow().get(*chosen).cloned();
+                    if let Some(value) = value {
+                        change(value, window, cx);
+                    }
                 }
             });
             Picker {
                 items: self.items.clone(),
+                values,
                 select,
                 _subscription: subscription,
             }
         });
         let select = picker.read(cx).select.clone();
-        if picker.read(cx).items != self.items {
-            select.update(cx, |select, cx| {
-                select.set_items(SearchableVec::new(self.items.clone()), window, cx)
+        let items_changed = picker.read(cx).items != self.items;
+        if items_changed {
+            let next_values = self.items.iter().map(|item| item.value().clone()).collect::<Vec<_>>();
+            let next_choices = erased_choices(&self.items);
+            picker.update(cx, |picker, _| {
+                picker.items = self.items.clone();
+                *picker.values.borrow_mut() = next_values;
             });
-            picker.update(cx, |picker, _| picker.items = self.items.clone());
+            select.update(cx, |select, cx| select.set_items(next_choices, window, cx));
         }
-        if select.read(cx).selected_value() != selected {
-            select.update(cx, |select, cx| select.set_selected_value(&self.current, window, cx));
+        if items_changed || select.read(cx).selected_value().copied() != selected_index {
+            select.update(cx, |select, cx| match selected_index {
+                Some(idx) => select.set_selected_value(&idx, window, cx),
+                None => select.set_selected_index(None, window, cx),
+            });
         }
         div()
             .w(width)
