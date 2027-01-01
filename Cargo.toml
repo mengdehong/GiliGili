@@ -268,12 +268,6 @@ opt-level = "z"
 [profile.dist.package.ui-settings]
 opt-level = "z"
 
-[profile.dist.package.aho-corasick]
-opt-level = 3
-
-[profile.dist.package.cosmic-text]
-opt-level = 3
-
 [profile.dist.package.danmaku-core]
 opt-level = 3
 
@@ -289,31 +283,13 @@ opt-level = "s"
 [profile.dist.package.gpui_renderer_wgpu]
 opt-level = 3
 
-[profile.dist.package.harfrust]
-opt-level = 3
-
-[profile.dist.package.image]
-opt-level = 3
-
 [profile.dist.package.image-webp]
-opt-level = 3
-
-[profile.dist.package.media-core]
 opt-level = 3
 
 [profile.dist.package.miniz_oxide]
 opt-level = 3
 
 [profile.dist.package.png]
-opt-level = 3
-
-[profile.dist.package.read-fonts]
-opt-level = 3
-
-[profile.dist.package.regex-automata]
-opt-level = 3
-
-[profile.dist.package.skrifa]
 opt-level = 3
 
 [profile.dist.package.swash]
