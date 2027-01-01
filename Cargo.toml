@@ -176,7 +176,49 @@ taffy = { opt-level = 0 }
 [profile.release.package.giligili]
 strip = "symbols"
 
+[profile.release.package.accesskit_unix]
+opt-level = "s"
+
+[profile.release.package.adapter]
+opt-level = "s"
+
+[profile.release.package.app-core]
+opt-level = "s"
+
 [profile.release.package.app-ui]
+opt-level = "s"
+
+[profile.release.package.giligili-cli]
+opt-level = "s"
+
+[profile.release.package.gpui-base]
+opt-level = "s"
+
+[profile.release.package.gpui-component]
+opt-level = "s"
+
+[profile.release.package.html5ever]
+opt-level = "s"
+
+[profile.release.package.ksni]
+opt-level = "s"
+
+[profile.release.package.markdown]
+opt-level = "s"
+
+[profile.release.package.mp4-atom]
+opt-level = "s"
+
+[profile.release.package.platform]
+opt-level = "s"
+
+[profile.release.package.rustls]
+opt-level = "s"
+
+[profile.release.package.storage]
+opt-level = "s"
+
+[profile.release.package.zbus]
 opt-level = "s"
 
 [profile.release.package.ui-account]
@@ -226,7 +268,49 @@ codegen-units = 1
 panic = "unwind"
 strip = "symbols"
 
+[profile.dist.package.accesskit_unix]
+opt-level = "z"
+
+[profile.dist.package.adapter]
+opt-level = "z"
+
+[profile.dist.package.app-core]
+opt-level = "z"
+
 [profile.dist.package.app-ui]
+opt-level = "z"
+
+[profile.dist.package.giligili-cli]
+opt-level = "z"
+
+[profile.dist.package.gpui-base]
+opt-level = "z"
+
+[profile.dist.package.gpui-component]
+opt-level = "z"
+
+[profile.dist.package.html5ever]
+opt-level = "z"
+
+[profile.dist.package.ksni]
+opt-level = "z"
+
+[profile.dist.package.markdown]
+opt-level = "z"
+
+[profile.dist.package.mp4-atom]
+opt-level = "z"
+
+[profile.dist.package.platform]
+opt-level = "z"
+
+[profile.dist.package.rustls]
+opt-level = "z"
+
+[profile.dist.package.storage]
+opt-level = "z"
+
+[profile.dist.package.zbus]
 opt-level = "z"
 
 [profile.dist.package.ui-account]
