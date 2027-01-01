@@ -272,7 +272,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.dist.package.gpui]
-opt-level = 3
+opt-level = "s"
 
 [profile.dist.package.gpui_renderer_wgpu]
 opt-level = 3
