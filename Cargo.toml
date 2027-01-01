@@ -236,7 +236,7 @@ opt-level = "z"
 opt-level = "z"
 
 [profile.dist.package.ui-kit]
-opt-level = 3
+opt-level = "z"
 
 [profile.dist.package.ui-library]
 opt-level = "z"
