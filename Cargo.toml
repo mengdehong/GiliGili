@@ -86,6 +86,7 @@ rqrr = "0.11.0"
 roxmltree = "0.21"
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "fallible_uint"] }
 rustix = { version = "1.1", features = ["fs", "process"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

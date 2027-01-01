@@ -5,7 +5,7 @@ pkgdesc='A native Bilibili desktop client'
 arch=(x86_64)
 url='@homepage@'
 license=('MIT')
-depends=(alsa-lib fontconfig freetype2 fribidi glib-networking glib2 glibc gnutls harfbuzz lcms2 libcrypto.so libgcc libglvnd libpulse libssl.so libstdc++ libva libvdpau libx11 libxcb libxext libxkbcommon libxkbcommon-x11 libxpresent libxrandr libxss mesa openssl vulkan-icd-loader wayland zimg zlib)
+depends=(alsa-lib fontconfig freetype2 fribidi glib-networking glib2 glibc gnutls harfbuzz lcms2 libgcc libglvnd libpulse libstdc++ libva libvdpau libx11 libxcb libxext libxkbcommon libxkbcommon-x11 libxpresent libxrandr libxss mesa vulkan-icd-loader wayland zimg zlib)
 makedepends=(cmake git hwdata nasm ninja patchelf python rust)
 options=(!debug !lto !strip)
 source=("$pkgname::git+@repository@.git#commit=@commit@")

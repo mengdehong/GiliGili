@@ -384,6 +384,7 @@ impl Transport {
 
     #[cfg(test)]
     pub(super) fn for_local_http_test(prefs: &NetworkPrefs) -> Self {
+        crate::ensure_tls_provider();
         let pool = || {
             let direct = ClientBuilder::new()
                 .no_proxy()

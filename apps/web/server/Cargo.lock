@@ -2161,6 +2161,7 @@ dependencies = [
  "reqwest",
  "roxmltree",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",

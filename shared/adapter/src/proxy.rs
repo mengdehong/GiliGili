@@ -11,6 +11,7 @@ use reqwest::{
 use url::Url;
 
 pub(crate) fn client_builder(redirect: Policy, http2: bool) -> reqwest::ClientBuilder {
+    crate::ensure_tls_provider();
     let builder = reqwest::Client::builder()
         .user_agent(crate::bilibili::USER_AGENT)
         .https_only(true)

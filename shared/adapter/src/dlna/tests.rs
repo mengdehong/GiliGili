@@ -79,6 +79,7 @@ fn renderer_discovers_and_plays_media_through_the_session_relay() {
             })
             .collect(),
     };
+    crate::ensure_tls_provider();
     let client = reqwest::Client::builder()
         .no_proxy()
         .no_gzip()
@@ -209,7 +210,10 @@ fn closing_relay_closes_an_in_flight_media_body() {
             referer: REFERER.into(),
             candidates: vec![MediaCandidate { url, audio: None }],
         },
-        reqwest::Client::builder().no_proxy().build().unwrap(),
+        {
+            crate::ensure_tls_provider();
+            reqwest::Client::builder().no_proxy().build().unwrap()
+        },
     )
     .unwrap();
     let renderer = reqwest::blocking::Client::builder()

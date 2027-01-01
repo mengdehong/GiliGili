@@ -27,7 +27,11 @@ tempfile.workspace = true
 url.workspace = true
 zip.workspace = true
 
-[target.'cfg(not(any(target_os = "android", target_os = "tvos")))'.dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
+rustls.workspace = true
+
+[target.'cfg(not(any(target_os = "android", target_os = "tvos", target_os = "linux")))'.dependencies]
 reqwest = { workspace = true, features = ["native-tls"] }
 
 [target.'cfg(any(target_os = "android", target_os = "tvos"))'.dependencies]

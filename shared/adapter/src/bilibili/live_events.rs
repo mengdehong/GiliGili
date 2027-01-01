@@ -401,6 +401,7 @@ async fn authenticate_socket(
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_FRAME_BYTES))
         .max_frame_size(Some(MAX_FRAME_BYTES));
+    crate::ensure_tls_provider();
     let (mut socket, _) = connect_async_with_config(request, Some(config), false).await.ok()?;
     socket.send(packet(AUTH, auth)).await.ok()?;
     while let Some(Ok(message)) = socket.next().await {

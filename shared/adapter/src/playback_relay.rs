@@ -911,12 +911,14 @@ mod tests {
                 .collect(),
             referer: "https://www.bilibili.com/".into(),
         };
+        crate::ensure_tls_provider();
         let relay =
             start(&media, Client::builder().no_proxy().build().unwrap(), &Default::default()).unwrap();
         (relay, listener)
     }
 
     fn get(url: &str, range: &str) -> reqwest::blocking::Response {
+        crate::ensure_tls_provider();
         reqwest::blocking::Client::builder()
             .no_proxy()
             .timeout(VOD_TIMEOUT)
@@ -985,6 +987,7 @@ mod tests {
             candidates: vec![candidate],
             referer: "https://www.bilibili.com/".into(),
         };
+        crate::ensure_tls_provider();
         start(&media, Client::builder().no_proxy().build().unwrap(), slot).unwrap()
     }
 
@@ -1475,6 +1478,7 @@ mod tests {
             candidates: vec![MediaCandidate { url: format!("{base}/audio?fresh"), audio: None }],
             referer: "https://www.bilibili.com/".into(),
         };
+        crate::ensure_tls_provider();
         let fresh = start(&media, Client::builder().no_proxy().build().unwrap(), &slot).unwrap();
         assert_eq!(get(&fresh.main.local, "bytes=0-").text().unwrap(), "0123456789");
         assert_eq!(fresh.exhausted(true), None);

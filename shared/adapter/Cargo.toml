@@ -53,8 +53,11 @@ uuid.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gio.workspace = true
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
+rustls.workspace = true
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
 
-[target.'cfg(not(any(target_os = "android", target_os = "tvos")))'.dependencies]
+[target.'cfg(not(any(target_os = "android", target_os = "tvos", target_os = "linux")))'.dependencies]
 reqwest = { workspace = true, features = ["native-tls"] }
 tokio-tungstenite = { workspace = true, features = ["native-tls"] }
 

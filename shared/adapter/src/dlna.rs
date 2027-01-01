@@ -158,6 +158,7 @@ fn lan_client() -> Result<&'static Client, ()> {
     static CLIENT: OnceLock<Result<Client, reqwest::Error>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
+            crate::ensure_tls_provider();
             Client::builder()
                 .http1_only()
                 .no_proxy()

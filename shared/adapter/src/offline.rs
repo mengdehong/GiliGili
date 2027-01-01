@@ -126,7 +126,10 @@ mod tests {
             }
         });
         let transport = Transport {
-            client: Client::builder().no_proxy().no_gzip().timeout(TIMEOUT).build(),
+            client: {
+                crate::ensure_tls_provider();
+                Client::builder().no_proxy().no_gzip().timeout(TIMEOUT).build()
+            },
         };
         let referer = "https://www.bilibili.com/";
         let mut response = transport

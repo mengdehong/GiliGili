@@ -93,6 +93,8 @@ fn request(
     content_type: Option<&str>,
     body: &[u8],
 ) -> Result<Response, String> {
+    #[cfg(target_os = "linux")]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let client = Client::builder()
         .http1_only()
         .no_proxy()

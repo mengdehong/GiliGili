@@ -35,6 +35,14 @@ impl MediaBudget {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn ensure_tls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn ensure_tls_provider() {}
+
 pub fn connect(
     prefs: &NetworkPrefs,
     cache: Arc<dyn ResponseCache>,

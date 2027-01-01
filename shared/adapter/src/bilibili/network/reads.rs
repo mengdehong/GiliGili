@@ -382,8 +382,10 @@ mod tests {
         let (reply, receive) = mpsc::channel();
         let mut context = ReadContext::default();
         context.priority = priority;
-        static CLIENT: std::sync::LazyLock<Arc<Client>> =
-            std::sync::LazyLock::new(|| Arc::new(Client::builder().no_proxy().build().unwrap()));
+        static CLIENT: std::sync::LazyLock<Arc<Client>> = std::sync::LazyLock::new(|| {
+            crate::ensure_tls_provider();
+            Arc::new(Client::builder().no_proxy().build().unwrap())
+        });
         let query = Query {
             request: Request::new(reqwest::Method::GET, url.parse().unwrap()),
             client: CLIENT.clone(),
@@ -450,6 +452,7 @@ mod tests {
             .insert(reqwest::header::COOKIE, "user=1".parse().unwrap());
         queue.submit(other);
         let mut other = submission(url, Priority::Interactive).0;
+        crate::ensure_tls_provider();
         other.query.client = Arc::new(Client::builder().no_proxy().build().unwrap());
         queue.submit(other);
         let mut other = submission(url, Priority::Interactive).0;

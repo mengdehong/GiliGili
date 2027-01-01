@@ -9,6 +9,7 @@ use reqwest::{Client, redirect::Policy};
 use crate::bilibili::USER_AGENT;
 
 pub(crate) fn cdn_client(connect_timeout: Duration) -> reqwest::ClientBuilder {
+    crate::ensure_tls_provider();
     Client::builder()
         .https_only(true)
         .user_agent(USER_AGENT)

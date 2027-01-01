@@ -77,6 +77,7 @@ fn get(url: &Url) -> Option<Response> {
         return None;
     }
     let https_only = url.scheme() == "https";
+    crate::ensure_tls_provider();
     let client = Client::builder()
         .https_only(https_only)
         .no_proxy()

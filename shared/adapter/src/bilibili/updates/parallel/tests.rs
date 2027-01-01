@@ -157,6 +157,7 @@ fn interrupted_response_resumes_at_the_first_unread_byte() {
         }
         socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-4/5\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhe").unwrap();
     });
+    crate::ensure_tls_provider();
     let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
     let root = tempfile::tempdir().unwrap();
     let package = Package {
