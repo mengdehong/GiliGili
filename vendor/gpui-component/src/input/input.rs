@@ -19,7 +19,6 @@ use crate::{IconName, Size};
 use crate::{RoleOverride, Selectable, StyledExt, h_flex};
 use crate::{Sizable, StyleSized};
 use gpui_base::InputBase as BaseInput;
-use gpui_base::input::Editor as BaseEditor;
 use gpui_base::input::InputContextMenuCapabilities;
 use gpui_base::{LayoutDirection, LogicalStyledExt as _};
 use rust_i18n::t;
@@ -656,12 +655,7 @@ impl Input {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(match input_state {
-                        TextInputState::Editor { state, .. } => BaseEditor::new(&state)
-                            .with_line_number_renderer(gutter_style)
-                            .into_any_element(),
-                        state => state.into_any_element(),
-                    }),
+                    .child(input_state.into_editor_element(gutter_style)),
             )
     }
 }
