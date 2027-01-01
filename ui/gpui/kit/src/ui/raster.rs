@@ -3,7 +3,7 @@ use std::{io::Cursor, sync::Arc};
 use app_core::CoverSize;
 use fast_image_resize::{
     FilterType, ResizeAlg, ResizeOptions, Resizer,
-    images::{TypedImage, TypedImageRef},
+    images::{TypedCroppedImage, TypedImage, TypedImageRef},
     pixels,
 };
 use gpui_kit::RenderImage;
@@ -303,20 +303,15 @@ fn resize_with(resizer: &mut Resizer, image: DynamicImage, size: CoverSize, fit:
     if (src_width, src_height) == region.output {
         return image;
     }
-    let options = ResizeOptions::new()
-        .resize_alg(ResizeAlg::Convolution(FilterType::Hamming))
-        .crop(
-            f64::from(region.left),
-            f64::from(region.top),
-            f64::from(region.width),
-            f64::from(region.height),
-        );
+    let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Hamming));
     match image {
         DynamicImage::ImageRgb8(rgb) => {
-            if let Ok(src) = TypedImageRef::<pixels::U8x3>::from_buffer(src_width, src_height, rgb.as_raw()) {
+            if let Ok(src) = TypedImageRef::<pixels::U8x3>::from_buffer(src_width, src_height, rgb.as_raw())
+                && let Ok(view) = TypedCroppedImage::new(src, region.left, region.top, region.width, region.height)
+            {
                 let mut output = image::RgbImage::new(width, height);
                 if let Ok(mut dst) = TypedImage::<pixels::U8x3>::from_buffer(width, height, output.as_mut())
-                    && resizer.resize_typed(&src, &mut dst, &options).is_ok()
+                    && resizer.resize_typed(&view, &mut dst, &options).is_ok()
                 {
                     return DynamicImage::ImageRgb8(output);
                 }
@@ -331,10 +326,12 @@ fn resize_with(resizer: &mut Resizer, image: DynamicImage, size: CoverSize, fit:
         }
         other => {
             let rgba = other.into_rgba8();
-            if let Ok(src) = TypedImageRef::<pixels::U8x4>::from_buffer(src_width, src_height, rgba.as_raw()) {
+            if let Ok(src) = TypedImageRef::<pixels::U8x4>::from_buffer(src_width, src_height, rgba.as_raw())
+                && let Ok(view) = TypedCroppedImage::new(src, region.left, region.top, region.width, region.height)
+            {
                 let mut output = RgbaImage::new(width, height);
                 if let Ok(mut dst) = TypedImage::<pixels::U8x4>::from_buffer(width, height, output.as_mut())
-                    && resizer.resize_typed(&src, &mut dst, &options).is_ok()
+                    && resizer.resize_typed(&view, &mut dst, &options).is_ok()
                 {
                     return DynamicImage::ImageRgba8(output);
                 }
