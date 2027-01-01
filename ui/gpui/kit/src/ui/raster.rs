@@ -1,7 +1,11 @@
 use std::{io::Cursor, sync::Arc};
 
 use app_core::CoverSize;
-use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer, images::CroppedImage};
+use fast_image_resize::{
+    FilterType, ResizeAlg, ResizeOptions, Resizer,
+    images::{TypedImage, TypedImageRef},
+    pixels,
+};
 use gpui_kit::RenderImage;
 use image::{
     AnimationDecoder, DynamicImage, Frame, GenericImageView, ImageDecoder, ImageFormat, ImageReader,
@@ -294,19 +298,47 @@ pub(crate) fn resize(image: DynamicImage, size: CoverSize, fit: Fit) -> DynamicI
 fn resize_with(resizer: &mut Resizer, image: DynamicImage, size: CoverSize, fit: Fit) -> DynamicImage {
     let region = Region::new(image.dimensions(), size, fit);
     let (width, height) = region.output;
-    if image.dimensions() == region.output {
+    let (src_width, src_height) = image.dimensions();
+    if (src_width, src_height) == region.output {
         return image;
     }
-    if let Ok(view) = CroppedImage::new(&image, region.left, region.top, region.width, region.height) {
-        let mut output = DynamicImage::new(width, height, image.color());
-        let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Hamming));
-        if resizer.resize(&view, &mut output, &options).is_ok() {
-            return output;
+    let options = ResizeOptions::new()
+        .resize_alg(ResizeAlg::Convolution(FilterType::Hamming))
+        .crop(
+            f64::from(region.left),
+            f64::from(region.top),
+            f64::from(region.width),
+            f64::from(region.height),
+        );
+    match image {
+        DynamicImage::ImageRgb8(rgb) => {
+            if let Ok(src) = TypedImageRef::<pixels::U8x3>::from_buffer(src_width, src_height, rgb.as_raw()) {
+                let mut output = image::RgbImage::new(width, height);
+                if let Ok(mut dst) = TypedImage::<pixels::U8x3>::from_buffer(width, height, output.as_mut())
+                    && resizer.resize_typed(&src, &mut dst, &options).is_ok()
+                {
+                    return DynamicImage::ImageRgb8(output);
+                }
+            }
+            DynamicImage::ImageRgb8(rgb)
+                .crop_imm(region.left, region.top, region.width, region.height)
+                .resize_exact(width, height, image::imageops::FilterType::Triangle)
+        }
+        other => {
+            let rgba = other.into_rgba8();
+            if let Ok(src) = TypedImageRef::<pixels::U8x4>::from_buffer(src_width, src_height, rgba.as_raw()) {
+                let mut output = RgbaImage::new(width, height);
+                if let Ok(mut dst) = TypedImage::<pixels::U8x4>::from_buffer(width, height, output.as_mut())
+                    && resizer.resize_typed(&src, &mut dst, &options).is_ok()
+                {
+                    return DynamicImage::ImageRgba8(output);
+                }
+            }
+            DynamicImage::ImageRgba8(rgba)
+                .crop_imm(region.left, region.top, region.width, region.height)
+                .resize_exact(width, height, image::imageops::FilterType::Triangle)
         }
     }
-    image
-        .crop_imm(region.left, region.top, region.width, region.height)
-        .resize_exact(width, height, image::imageops::FilterType::Triangle)
 }
 
 pub(super) fn reduce_bgra(bytes: &[u8], width: u32, height: u32, w: u32, h: u32) -> Option<RgbaImage> {
@@ -320,13 +352,13 @@ pub(super) fn resize_bgra(
     filter: FilterType,
     has_alpha: bool,
 ) -> Option<RgbaImage> {
-    use fast_image_resize::{PixelType, images::ImageRef};
-    let source = ImageRef::new(width, height, bytes, PixelType::U8x4).ok()?;
+    let source = TypedImageRef::<pixels::U8x4>::from_buffer(width, height, bytes).ok()?;
     let mut output = RgbaImage::new(w, h);
+    let mut dst = TypedImage::<pixels::U8x4>::from_buffer(w, h, output.as_mut()).ok()?;
     let options = ResizeOptions::new()
         .resize_alg(ResizeAlg::Convolution(filter))
         .use_alpha(has_alpha);
-    Resizer::new().resize(&source, &mut output, &options).ok()?;
+    Resizer::new().resize_typed(&source, &mut dst, &options).ok()?;
     Some(output)
 }
 
