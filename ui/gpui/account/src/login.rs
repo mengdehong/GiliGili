@@ -1,6 +1,6 @@
 mod qr;
 
-use std::{io::Cursor, num::NonZeroU64, sync::Arc, time::Duration};
+use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
 use ui_core::time::Instant;
 
@@ -166,9 +166,7 @@ impl QrImage {
     fn new(challenge: &QrChallenge) -> Result<Self, String> {
         let link = challenge.url().to_string();
         let mut render = qr::render(&link).ok_or_else(|| "无法绘制登录二维码".to_owned())?;
-        let mut png = Cursor::new(Vec::new());
-        render
-            .write_to(&mut png, image::ImageFormat::Png)
+        let png = ui_kit::ui::encode_png_rgba(&render)
             .map_err(|_| "无法编码登录二维码".to_owned())?;
         for pixel in render.as_chunks_mut::<4>().0 {
             gpui::swap_rgba_pa_to_bgra(pixel);
@@ -176,7 +174,7 @@ impl QrImage {
         Ok(Self {
             link,
             image: Arc::new(RenderImage::new(smallvec![Frame::new(render)])),
-            png: Arc::new(Image::from_bytes(ImageFormat::Png, png.into_inner())),
+            png: Arc::new(Image::from_bytes(ImageFormat::Png, png)),
         })
     }
 }

@@ -33,7 +33,7 @@ use gpui_kit::{
     px, rems, rgb, size, svg,
 };
 pub(crate) mod raster;
-pub use raster::render_cover;
+pub use raster::{encode_png, encode_png_rgba, render_cover, thumbnail_dimensions, thumbnail_rgba};
 use raster::Fit;
 
 use app_core::{CoverSize, RequestError};

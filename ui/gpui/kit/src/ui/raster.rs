@@ -8,8 +8,9 @@ use fast_image_resize::{
 };
 use gpui_kit::RenderImage;
 use image::{
-    AnimationDecoder, DynamicImage, Frame, GenericImageView, ImageDecoder, ImageFormat, ImageReader,
-    RgbaImage, metadata::Orientation,
+    AnimationDecoder, DynamicImage, ExtendedColorType, Frame, GenericImageView, ImageDecoder,
+    ImageEncoder, ImageError, ImageFormat, ImageReader, RgbaImage, codecs::png::PngEncoder,
+    metadata::Orientation,
 };
 use smallvec::{SmallVec, smallvec};
 
@@ -320,9 +321,13 @@ fn resize_with(resizer: &mut Resizer, image: DynamicImage, size: CoverSize, fit:
                     return DynamicImage::ImageRgb8(output);
                 }
             }
-            DynamicImage::ImageRgb8(rgb)
-                .crop_imm(region.left, region.top, region.width, region.height)
-                .resize_exact(width, height, image::imageops::FilterType::Triangle)
+            let cropped = image::imageops::crop_imm(&rgb, region.left, region.top, region.width, region.height);
+            DynamicImage::ImageRgb8(image::imageops::resize(
+                &*cropped,
+                width,
+                height,
+                image::imageops::FilterType::Triangle,
+            ))
         }
         other => {
             let rgba = other.into_rgba8();
@@ -334,9 +339,14 @@ fn resize_with(resizer: &mut Resizer, image: DynamicImage, size: CoverSize, fit:
                     return DynamicImage::ImageRgba8(output);
                 }
             }
-            DynamicImage::ImageRgba8(rgba)
-                .crop_imm(region.left, region.top, region.width, region.height)
-                .resize_exact(width, height, image::imageops::FilterType::Triangle)
+            let cropped =
+                image::imageops::crop_imm(&rgba, region.left, region.top, region.width, region.height);
+            DynamicImage::ImageRgba8(image::imageops::resize(
+                &*cropped,
+                width,
+                height,
+                image::imageops::FilterType::Triangle,
+            ))
         }
     }
 }
@@ -381,6 +391,64 @@ pub fn render_cover(picture: DynamicImage) -> Arc<RenderImage> {
         }
     };
     render_bgra(pixels)
+}
+
+pub fn thumbnail_dimensions(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u32) {
+    let wratio = f64::from(max_width) / f64::from(width);
+    let hratio = f64::from(max_height) / f64::from(height);
+    let ratio = wratio.min(hratio);
+    let nw = ((f64::from(width) * ratio).round() as u64).max(1);
+    let nh = ((f64::from(height) * ratio).round() as u64).max(1);
+    if nw > u64::from(u32::MAX) {
+        let ratio = f64::from(u32::MAX) / f64::from(width);
+        (u32::MAX, ((f64::from(height) * ratio).round() as u32).max(1))
+    } else if nh > u64::from(u32::MAX) {
+        let ratio = f64::from(u32::MAX) / f64::from(height);
+        (((f64::from(width) * ratio).round() as u32).max(1), u32::MAX)
+    } else {
+        (nw as u32, nh as u32)
+    }
+}
+
+pub fn thumbnail_rgba(image: DynamicImage, max_width: u32, max_height: u32) -> RgbaImage {
+    let (w, h) = thumbnail_dimensions(image.width(), image.height(), max_width, max_height);
+    let rgba = image.into_rgba8();
+    image::imageops::thumbnail(&rgba, w, h)
+}
+
+pub fn encode_png_rgba(image: &RgbaImage) -> Result<Vec<u8>, ImageError> {
+    let mut output = Vec::new();
+    PngEncoder::new(&mut output).write_image(
+        image.as_raw(),
+        image.width(),
+        image.height(),
+        ExtendedColorType::Rgba8,
+    )?;
+    Ok(output)
+}
+
+pub fn encode_png(image: &DynamicImage) -> Result<Vec<u8>, ImageError> {
+    let mut output = Vec::new();
+    let encoder = PngEncoder::new(&mut output);
+    match image {
+        DynamicImage::ImageLuma8(buf) => {
+            encoder.write_image(buf.as_raw(), buf.width(), buf.height(), ExtendedColorType::L8)?
+        }
+        DynamicImage::ImageLumaA8(buf) => {
+            encoder.write_image(buf.as_raw(), buf.width(), buf.height(), ExtendedColorType::La8)?
+        }
+        DynamicImage::ImageRgb8(buf) => {
+            encoder.write_image(buf.as_raw(), buf.width(), buf.height(), ExtendedColorType::Rgb8)?
+        }
+        DynamicImage::ImageRgba8(buf) => {
+            encoder.write_image(buf.as_raw(), buf.width(), buf.height(), ExtendedColorType::Rgba8)?
+        }
+        other => {
+            let rgba = other.to_rgba8();
+            encoder.write_image(rgba.as_raw(), rgba.width(), rgba.height(), ExtendedColorType::Rgba8)?
+        }
+    }
+    Ok(output)
 }
 
 pub(super) fn render_bgra(pixels: RgbaImage) -> Arc<RenderImage> {

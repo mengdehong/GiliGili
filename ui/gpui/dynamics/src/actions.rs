@@ -767,7 +767,7 @@ fn export_row(post: &Post, depth: usize, api: &Application) -> Result<ExportRow,
                 .original_cover(&picture.url)
                 .map_err(|error| error.to_string())?;
             let picture = ui_core::export::decode_bounded_image(&bytes)?;
-            Ok(picture.thumbnail(800, 500).into_rgba8())
+            Ok(ui_kit::ui::thumbnail_rgba(picture, 800, 500))
         })
         .collect::<Result<_, String>>()?;
     let mut message = plain_text(post);

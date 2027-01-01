@@ -323,9 +323,11 @@ fn thumbnail(bytes: &[u8]) -> Result<RgbaImage, String> {
     if picture.width() <= export::PHOTO_WIDTH && picture.height() <= export::PHOTO_HEIGHT {
         return Ok(picture.into_rgba8());
     }
-    Ok(picture
-        .thumbnail(export::PHOTO_WIDTH, export::PHOTO_HEIGHT)
-        .into_rgba8())
+    Ok(ui_kit::ui::thumbnail_rgba(
+        picture,
+        export::PHOTO_WIDTH,
+        export::PHOTO_HEIGHT,
+    ))
 }
 
 fn offer_save(result: Exported, name: String, window: &mut Window, cx: &mut App) {

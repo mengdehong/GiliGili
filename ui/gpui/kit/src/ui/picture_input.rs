@@ -81,11 +81,9 @@ impl PictureSource {
             _ => {
                 let decoded = ui_core::export::decode_bounded_local_image(&image.bytes)
                     .map_err(|error| format!("无法读取剪贴板图片。{error}"))?;
-                let mut output = std::io::Cursor::new(Vec::new());
-                decoded
-                    .write_to(&mut output, image::ImageFormat::Png)
+                let output = crate::ui::encode_png(&decoded)
                     .map_err(|error| format!("无法转换剪贴板图片。{error}"))?;
-                (ImageFormat::Png, output.into_inner())
+                (ImageFormat::Png, output)
             }
         };
         let save_error = |error| format!("无法保存剪贴板图片。{error}");

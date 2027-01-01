@@ -11,7 +11,7 @@ use std::{
 };
 
 use chrono::{DateTime, Local, NaiveDate};
-use image::{ImageFormat, ImageReader, Limits};
+use image::{ExtendedColorType, ImageEncoder, ImageReader, Limits, codecs::png::PngEncoder};
 use reqwest::{
     blocking::multipart::{Form, Part},
     header,
@@ -98,18 +98,19 @@ fn avatar_image(bytes: &[u8]) -> Result<Vec<u8>, RequestError> {
     reader.limits(limits);
     let avatar = reader
         .decode()
-        .map_err(|_| invalid("请选择可读取的 PNG、JPEG 或 WebP 图片。"))?;
+        .map_err(|_| invalid("请选择可读取的 PNG、JPEG 或 WebP 图片。"))?
+        .into_rgba8();
     let size = avatar.width().min(avatar.height());
     let x = (avatar.width() - size) / 2;
     let y = (avatar.height() - size) / 2;
     let output_size = size.min(AVATAR_SIZE);
-    let mut output = Cursor::new(Vec::new());
-    avatar
-        .crop_imm(x, y, size, size)
-        .thumbnail_exact(output_size, output_size)
-        .write_to(&mut output, ImageFormat::Png)
+    let cropped = image::imageops::crop_imm(&avatar, x, y, size, size);
+    let resized = image::imageops::thumbnail(&*cropped, output_size, output_size);
+    let mut output = Vec::new();
+    PngEncoder::new(&mut output)
+        .write_image(resized.as_raw(), output_size, output_size, ExtendedColorType::Rgba8)
         .map_err(|_| invalid("无法处理所选头像。"))?;
-    Ok(output.into_inner())
+    Ok(output)
 }
 
 fn privacy_spec(value: PrivacyKey) -> (&'static str, bool) {
@@ -538,7 +539,7 @@ mod tests {
                 image::Rgb([255_u8, 0, 0])
             }
         });
-        image.write_to(&mut bytes, ImageFormat::Png).unwrap();
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
         let avatar = avatar_image(bytes.get_ref()).unwrap();
         let decoded = image::load_from_memory(&avatar).unwrap().into_rgb8();
         assert_eq!(decoded.dimensions(), (512, 512));

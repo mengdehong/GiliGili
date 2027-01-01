@@ -602,16 +602,21 @@ impl DetailView {
 }
 
 fn encode_history_poster(image: image::RgbaImage) -> Option<Arc<[u8]>> {
-    let source = image::DynamicImage::ImageRgba8(image);
     for (width, height) in [
         (HISTORY_POSTER_WIDTH, HISTORY_POSTER_HEIGHT),
         (HISTORY_POSTER_WIDTH * 3 / 4, HISTORY_POSTER_HEIGHT * 3 / 4),
     ] {
-        let image = source.thumbnail(width, height).into_rgb8();
+        let (nw, nh) =
+            ui_kit::ui::thumbnail_dimensions(image.width(), image.height(), width, height);
+        let scaled = image::imageops::thumbnail(&image, nw, nh);
+        let rgb = image::RgbImage::from_fn(nw, nh, |x, y| {
+            let [r, g, b, _] = scaled.get_pixel(x, y).0;
+            image::Rgb([r, g, b])
+        });
         for quality in [78, 58, 38, 20] {
             let mut bytes = Vec::new();
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality)
-                .encode_image(&image)
+                .encode_image(&rgb)
                 .ok()?;
             if bytes.len() <= HISTORY_POSTER_BYTES {
                 return Some(bytes.into());

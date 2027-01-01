@@ -2,7 +2,7 @@ mod camera;
 mod fullscreen;
 
 use ui_core::network::{Priority, ReadExecutor};
-use std::{io::Cursor, sync::Arc};
+use std::sync::Arc;
 
 use app_core::{SITE, comments::Picture, image_url};
 use gpui_kit::{
@@ -115,9 +115,8 @@ impl Photo {
             pixel.swap(0, 2);
         }
         let image = image::RgbaImage::from_raw(extent.width.into(), extent.height.into(), pixels)?;
-        let mut png = Cursor::new(Vec::new());
-        image.write_to(&mut png, image::ImageFormat::Png).ok()?;
-        Some(Arc::new(Image::from_bytes(ImageFormat::Png, png.into_inner())))
+        let png = crate::ui::encode_png_rgba(&image).ok()?;
+        Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)))
     }
 }
 

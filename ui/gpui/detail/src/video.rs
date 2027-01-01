@@ -1037,9 +1037,8 @@ impl DetailView {
                         .original_cover(&cover)
                         .map_err(|error| error.to_string())?;
                     let image = ui_core::export::decode_bounded_image(&bytes)?;
-                    image
-                        .write_to(file, image::ImageFormat::Png)
-                        .map_err(|error| error.to_string())
+                    let png = ui::encode_png(&image).map_err(|error| error.to_string())?;
+                    std::io::Write::write_all(file, &png).map_err(|error| error.to_string())
                 })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
