@@ -222,6 +222,7 @@ def prepare_mobile(root, work, env):
             "apply",
             "--no-index",
             work / "patches/nsh/android-bridge-diagnostics.patch",
+            work / "patches/nsh/android-relr.patch",
         ],
         cwd=runtime,
         env=env,

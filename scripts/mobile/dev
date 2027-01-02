@@ -143,6 +143,7 @@ stage_runtime() {
     verify_nsh
     local -a patches=(
         "$ROOT/patches/nsh/android-bridge-diagnostics.patch"
+        "$ROOT/patches/nsh/android-relr.patch"
     )
     # Hold a shared lock through Cargo and Gradle. Switching to the
     # comparison build waits for users of the currently selected tree.
