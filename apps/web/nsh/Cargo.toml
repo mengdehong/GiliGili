@@ -45,6 +45,9 @@ wasm-bindgen = "=0.2.130"
 nsh-base = { path = "../../../outputs/mobile/build/sources/nsh-runtime/crates/nsh-base" }
 nsh-core = { path = "../../../outputs/mobile/build/sources/nsh-runtime/crates/nsh-core" }
 
+[profile.dev]
+debug = 0
+
 [profile.release]
 opt-level = "z"
 lto = "fat"
