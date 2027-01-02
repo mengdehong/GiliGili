@@ -4416,8 +4416,8 @@ version = "0.1.0"
 dependencies = [
  "app-core",
  "chrono",
- "cosmic-text",
  "dirs",
+ "fontdb 0.24.0",
  "http",
  "media-core",
  "mp4-track",

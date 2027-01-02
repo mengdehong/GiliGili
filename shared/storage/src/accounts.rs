@@ -529,6 +529,7 @@ fn saved_mid(identity: Identity) -> Option<String> {
     }
 }
 
+#[cfg(feature = "full")]
 pub(crate) fn account_repository() -> Result<Box<dyn Accounts>, String> {
     let path = AccountStore::local_path()?;
     AccountStore::open(path)

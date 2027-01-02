@@ -9,29 +9,49 @@ publish.workspace = true
 workspace = true
 
 [features]
+default = ["full"]
+accounts = ["dep:rusqlite"]
+cli = ["dep:serde_json", "dep:tempfile"]
+full = [
+    "accounts",
+    "cli",
+    "dep:chrono",
+    "dep:fontdb",
+    "dep:http",
+    "dep:media-core",
+    "dep:mp4-track",
+    "dep:reqwest",
+    "dep:roxmltree",
+    "dep:serde_json",
+    "dep:tempfile",
+    "dep:url",
+    "dep:zip",
+]
 test-roots = []
 
 [dependencies]
 app-core.workspace = true
-chrono.workspace = true
-cosmic-text.workspace = true
+chrono = { workspace = true, optional = true }
 dirs.workspace = true
-http.workspace = true
-media-core.workspace = true
-mp4-track.workspace = true
-roxmltree.workspace = true
-rusqlite.workspace = true
+fontdb = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+media-core = { workspace = true, optional = true }
+mp4-track = { workspace = true, optional = true }
+roxmltree = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true }
 serde.workspace = true
-serde_json.workspace = true
-tempfile.workspace = true
-url.workspace = true
-zip.workspace = true
+serde_json = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+zip = { workspace = true, optional = true }
 
 [target.'cfg(not(any(target_os = "android", target_os = "tvos")))'.dependencies]
-reqwest = { workspace = true, features = ["native-tls"] }
+reqwest = { workspace = true, optional = true, features = ["native-tls"] }
 
 [target.'cfg(any(target_os = "android", target_os = "tvos"))'.dependencies]
-reqwest = { workspace = true, features = ["rustls-no-provider"] }
+reqwest = { workspace = true, optional = true, features = ["rustls-no-provider"] }
 
 [dev-dependencies]
 proptest.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

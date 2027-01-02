@@ -8053,8 +8053,8 @@ version = "0.1.0"
 dependencies = [
  "app-core",
  "chrono",
- "cosmic-text",
  "dirs 5.0.1",
+ "fontdb",
  "http",
  "media-core",
  "mp4-track",
