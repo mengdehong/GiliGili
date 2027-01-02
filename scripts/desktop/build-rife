@@ -3,10 +3,12 @@ set -euo pipefail
 source scripts/desktop/fetch-source
 key=$(sha256sum scripts/desktop/build-rife tools/interpolation/* | sha256sum | cut -d' ' -f1)
 root=${RIFE_ROOT:-$cache_root/rife/$RUNNER_OS-$(uname -m)-$key}
+python=python3
 worker=gili-rife
 if [[ "$RUNNER_OS" == Windows ]]; then
     RUNNER_TEMP=$(cygpath -u "$RUNNER_TEMP")
     root=$(cygpath -u "$root")
+    python=python
     worker+=.exe
 fi
 
@@ -47,4 +49,4 @@ else
 fi
 
 name="rife-${RUNNER_OS,,}-x64.ggf"
-cargo run --locked -p xtask -- pack-rife "$root/$worker" "$root" "$name"
+"$python" -B -m tools.xtask pack-rife "$root/$worker" "$root" "$name"

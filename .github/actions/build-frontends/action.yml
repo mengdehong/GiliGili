@@ -21,7 +21,7 @@ runs:
       run: |
         set -euo pipefail
         test -n "$WEB_DIGEST"
-        common=(.cargo rust-toolchain.toml Cargo.toml Cargo.lock shared assets tools/xtask .github/actions/build-frontends)
+        common=(.cargo rust-toolchain.toml Cargo.toml Cargo.lock shared assets scripts/xtask tools/xtask .github/actions/build-frontends)
         key() {
           git -c safe.directory="$PWD" ls-tree HEAD -- "${common[@]}" "$@" | git hash-object --stdin
         }

@@ -19,19 +19,19 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential ca-certificates cmake curl git libssl-dev libvulkan-dev ninja-build pkg-config python3 zstd
+            build-essential ca-certificates cmake curl git libvulkan-dev ninja-build pkg-config zstd
 
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/install-rustup
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12'
       - &build
         name: Build and sign component
         shell: bash
-        run: |
-          rustup toolchain install --profile minimal --no-self-update
-          bash scripts/desktop/build-rife
+        run: bash scripts/desktop/build-rife
       - &upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -63,6 +63,5 @@ jobs:
           $mingwBin = Join-Path $env:MSYS2_LOCATION "MINGW64/bin"
           $mingwBin >> $env:GITHUB_PATH
           "MINGW_BIN=$mingwBin" >> $env:GITHUB_ENV
-          rustup set default-host x86_64-pc-windows-gnu
       - *build
       - *upload

@@ -74,19 +74,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Cache CI helper build
-        env:
-          RUSTUP_TOOLCHAIN: stable
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          shared-key: tools-ci
-          workspaces: tools/ci
-          cache-bin: 'false'
-          save-if: false
       - id: resolve
         shell: bash
         env:
-          RUSTUP_TOOLCHAIN: stable
           TARGET: ${{ inputs.target || 'desktop' }}
           PLATFORMS: ${{ inputs.platforms || '' }}
           PREVIEW_VERSION: ${{ inputs.preview_version || '' }}
@@ -383,10 +373,10 @@ jobs:
       - name: Build unsigned Android and Android TV APKs
         run: |
           if [[ -n "$PREVIEW_VERSION" ]]; then
-            RUSTUP_TOOLCHAIN=stable scripts/ci preview-version "$PREVIEW_VERSION"
+            scripts/ci preview-version "$PREVIEW_VERSION"
           fi
           scripts/mobile/dev build release "$ANDROID_ABI"
-          version=${PREVIEW_VERSION:-$(RUSTUP_TOOLCHAIN=stable scripts/ci version)}
+          version=${PREVIEW_VERSION:-$(scripts/ci version)}
           jq -n --arg platform android --arg version "$version" --argjson build "$GILIGILI_ANDROID_VERSION_CODE" \
             '{platform: $platform, version: $version, build: $build}' > dist/giligili-build-android.json
 
@@ -497,11 +487,11 @@ jobs:
       - name: Build device app
         run: |
           if [[ -n "$PREVIEW_VERSION" ]]; then
-            RUSTUP_TOOLCHAIN=stable scripts/ci preview-version "$PREVIEW_VERSION"
+            scripts/ci preview-version "$PREVIEW_VERSION"
           fi
           scripts/mobile/tvos build release device
           cp "dist/GiliGili-${GILIGILI_APPLE_PLATFORM}-release-device.app.zip" "dist/$ARTIFACT_NAME"
-          version=${PREVIEW_VERSION:-$(RUSTUP_TOOLCHAIN=stable scripts/ci version)}
+          version=${PREVIEW_VERSION:-$(scripts/ci version)}
           jq -n --arg platform "$GILIGILI_APPLE_PLATFORM" --arg version "$version" --argjson build "$GILIGILI_APPLE_BUILD_NUMBER" \
             '{platform: $platform, version: $version, build: $build}' > "dist/giligili-build-${GILIGILI_APPLE_PLATFORM}.json"
       - *upload-installer
@@ -623,13 +613,17 @@ jobs:
 
       - *checkout
 
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        with:
+          python-version: '3.12'
+
       - name: Cache AppImage libxkbcommon
         id: xkbcommon
         if: runner.environment == 'github-hosted'
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: ~/.cache/GiliGili/xkbcommon
-          key: appimage-xkbcommon-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ hashFiles('tools/xtask/src/bundle/linux.rs') }}
+          key: appimage-xkbcommon-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ hashFiles('tools/xtask/bundle/linux.py') }}
 
       - name: Install libxkbcommon build tools
         if: steps.xkbcommon.outputs.cache-hit != 'true'
@@ -638,7 +632,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           if [[ "$RUNNER_ENVIRONMENT" == "self-hosted" ]]; then
-            sha=$(sed -n 's/^const XKBCOMMON_SHA256: &str = "\([^"]*\)";$/\1/p' tools/xtask/src/bundle/linux.rs)
+            sha=$(python3 -B -c 'from tools.xtask.bundle.linux import XKBCOMMON_SHA256; print(XKBCOMMON_SHA256)')
             if [[ -n "$sha" && -f "$HOME/.cache/GiliGili/xkbcommon/$(uname -m)-$sha/libxkbcommon.so.0" ]]; then
               exit 0
             fi
@@ -647,7 +641,7 @@ jobs:
           if [[ -n "${APPIMAGE_APT_CACHE:-}" ]]; then
             apt_opts+=(-o "Dir::Cache::archives=$APPIMAGE_APT_CACHE" -o "APT::Keep-Downloaded-Packages=true" -o "APT::Sandbox::User=root")
           fi
-          apt-get install -y --no-install-recommends "${apt_opts[@]}" bison ninja-build python3-pip
+          apt-get install -y --no-install-recommends "${apt_opts[@]}" bison ninja-build
           python3 -m pip install --timeout 90 --no-deps meson==1.11.0
 
       - uses: ./.github/actions/install-rustup
@@ -680,7 +674,7 @@ jobs:
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: ${{ runner.temp }}/appimage-tools
-          key: appimage-tools-${{ env.RUST_TARGET }}-${{ hashFiles('tools/xtask/src/bundle/linux.rs') }}
+          key: appimage-tools-${{ env.RUST_TARGET }}-${{ hashFiles('tools/xtask/bundle/linux.py') }}
           restore-keys: appimage-tools-${{ env.RUST_TARGET }}-
 
       - &frontends
@@ -704,7 +698,11 @@ jobs:
           PREVIEW_VERSION: ${{ inputs.preview_version }}
         run: |
           if [[ -n "$PREVIEW_VERSION" ]]; then
-            scripts/ci preview-version "$PREVIEW_VERSION"
+            if [[ $RUNNER_OS == Windows ]]; then
+              python -B -m tools.ci preview-version "$PREVIEW_VERSION"
+            else
+              scripts/ci preview-version "$PREVIEW_VERSION"
+            fi
           fi
           cargo build --locked --profile "$RELEASE_PROFILE" --package giligili --bin giligili --target "$RUST_TARGET" \
             --message-format=json-render-diagnostics > release-build.json
@@ -723,7 +721,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cargo run --profile ci --locked -p xtask -- bundle linux "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
+          scripts/xtask bundle linux "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 
       - name: Test playback with packaged libmpv
         if: steps.installer.outputs.restored != 'true'
@@ -929,7 +927,7 @@ jobs:
           }
           $msix = @()
           if ($env:WINDOWS_MSIX_NAME) { $msix += "dist/$env:WINDOWS_MSIX_NAME" }
-          cargo run --profile ci --locked -p xtask -- bundle windows "$env:RELEASE_BINARY" "dist/$env:ARTIFACT_NAME" "$env:RELEASE_RESOURCES" "$env:MPV_DIR" "$env:MINGW_BIN" @msix
+          python -B -m tools.xtask bundle windows "$env:RELEASE_BINARY" "dist/$env:ARTIFACT_NAME" "$env:RELEASE_RESOURCES" "$env:MPV_DIR" "$env:MINGW_BIN" @msix
 
       - name: Verify portable storage and upgrade
         shell: pwsh
@@ -986,6 +984,10 @@ jobs:
       GILIGILI_DESKTOP_BUILD_NUMBER: ${{ needs.plan.outputs.desktop_build }}
     steps:
       - *checkout
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        if: runner.environment == 'github-hosted'
+        with:
+          python-version: '3.12'
       - name: Isolate the Intel target from the native runner cache
         if: runner.environment == 'self-hosted' && matrix.cpu == 'x64'
         run: |
@@ -1036,7 +1038,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cargo run --profile ci --locked -p xtask --target "$RUST_TARGET" -- bundle macos "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
+          scripts/xtask bundle macos "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 
       - name: Verify macOS DMG and bundled playback library
         if: steps.installer.outputs.restored != 'true'
@@ -1169,7 +1171,7 @@ jobs:
       - name: Prepare Arch build environment
         shell: bash
         run: |
-          pacman -Syu --noconfirm --needed git rust
+          pacman -Syu --noconfirm --needed git python rust
           echo "CARGO_BUILD_JOBS=$(nproc)" >> "$GITHUB_ENV"
           useradd --create-home packager
           printf 'packager ALL=(root) NOPASSWD: /usr/bin/pacman\n' > /etc/sudoers.d/packager
@@ -1183,8 +1185,7 @@ jobs:
         shell: bash
         run: |
           install -d -o packager "$BUILDDIR" "$CARGO_HOME" /home/packager/.cache/GiliGili/libmpv target dist
-          runuser -u packager -- cargo build --locked -p xtask --target-dir "$BUILDDIR/xtask"
-          runuser -u packager -- "$BUILDDIR/xtask/debug/xtask" aur deps "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$PWD/dist"
+          runuser -u packager -- scripts/xtask aur deps "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$PWD/dist"
           arch_mpv_deps=$(pkg-config --modversion lcms2 zimg fribidi harfbuzz freetype2 fontconfig gnutls libva vdpau alsa libpulse | tr -d '\r' | paste -sd- -)
           printf 'ARCH_MPV_DEPS=%s\nCARGO_TARGET_DIR=%s/target\n' "$arch_mpv_deps" "$PWD" >> "$GITHUB_ENV"
 
@@ -1192,13 +1193,13 @@ jobs:
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: /home/packager/.cache/GiliGili/libmpv
-          key: libmpv-arch-x86_64-${{ env.ARCH_MPV_DEPS }}-${{ hashFiles('scripts/libmpv-sources', 'scripts/desktop/build-libmpv', 'scripts/desktop/fetch-source', 'tools/xtask/src/mpv.rs', 'scripts/desktop/linux/libmpv-*') }}
+          key: libmpv-arch-x86_64-${{ env.ARCH_MPV_DEPS }}-${{ hashFiles('scripts/libmpv-sources', 'scripts/desktop/build-libmpv', 'scripts/desktop/fetch-source', 'tools/xtask/mpv.py', 'scripts/desktop/linux/libmpv-*') }}
 
       - name: Build Arch package and AUR recipes
         shell: bash
         run: |
           chown -R packager:packager "$CARGO_HOME" "$CARGO_TARGET_DIR" /home/packager/.cache
-          runuser -u packager -- "$BUILDDIR/xtask/debug/xtask" aur build "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$PWD/dist"
+          runuser -u packager -- scripts/xtask aur build "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$PWD/dist"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

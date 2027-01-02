@@ -210,9 +210,6 @@ host_setup() {
     if [[ ! -x "$RUST_BIN/cargo" ]]; then
         rustup toolchain install "$RUST" --profile minimal --component clippy,rustfmt
     fi
-    if [[ "${GILIGILI_SKIP_FETCH:-0}" != 1 ]]; then
-        cargo fetch --manifest-path tools/ci/Cargo.toml --locked --target x86_64-unknown-linux-gnu
-    fi
     rustc --version
     printf 'NSH %s\n' "$NSH"
 }
@@ -277,7 +274,7 @@ host_test() {
         mobile_cargo test --locked -p ui-nsh --features screenshots --test screenshots
     fi
     python3 -m unittest scripts/mobile/test_screenshots.py
-    cargo test --manifest-path tools/ci/Cargo.toml --locked
+    python3 -B -m unittest discover -s tools/ci/tests -t .
 }
 
 apk_path() {
