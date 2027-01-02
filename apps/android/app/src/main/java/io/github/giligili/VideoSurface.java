@@ -287,6 +287,7 @@ public final class VideoSurface implements NshComponent, Application.ActivityLif
         });
         application.registerActivityLifecycleCallbacks(this);
         application.registerComponentCallbacks(this);
+        MpvPlayer.warmUp(application);
     }
 
     @Override public View view() { return stage; }

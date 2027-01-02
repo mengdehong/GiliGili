@@ -238,6 +238,11 @@ final class MpvPlayer extends SimpleBasePlayer implements SurfaceHolder.Callback
     }
 
     static void warmUp(Context app) {
+        Boolean loaded = nativeAvailable;
+        CompletableFuture<String> cached = certificates;
+        if (loaded != null && (!loaded || (cached != null && !cached.isCompletedExceptionally()))) {
+            return;
+        }
         Context application = app.getApplicationContext();
         CompletableFuture.runAsync(() -> {
             if (!available()) return;
