@@ -166,7 +166,7 @@ index 1bad7d2..bcbdf88 100644
      static final class Encoded implements AutoCloseable {
          final byte[] bytes;
          private final AtomicInteger owners = new AtomicInteger(1);
-@@ -88,19 +109,23 @@ final class ImageTasks {
+@@ -88,19 +109,24 @@ final class ImageTasks {
  
      private static final class Pool {
          final AtomicLong active = new AtomicLong();
@@ -174,9 +174,10 @@ index 1bad7d2..bcbdf88 100644
          final ThreadPoolExecutor executor;
  
          Pool(int workers, String name, long stackSize) {
-             executor = new ThreadPoolExecutor(workers, workers, 0, TimeUnit.MILLISECONDS,
+-            executor = new ThreadPoolExecutor(workers, workers, 0, TimeUnit.MILLISECONDS,
 -                    new ArrayBlockingQueue<>(QUEUED), r -> {
 -                        Thread thread = new Thread(null, r, name, stackSize);
++            executor = new ThreadPoolExecutor(workers, workers, 15, TimeUnit.SECONDS,
 +                    queue, r -> {
 +                        Thread thread = new Thread(null, () -> {
 +                            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
@@ -185,6 +186,7 @@ index 1bad7d2..bcbdf88 100644
                          thread.setDaemon(true);
                          return thread;
                      }, new ThreadPoolExecutor.AbortPolicy());
++            executor.allowCoreThreadTimeOut(true);
          }
  
 -        Future<?> submit(Runnable work, Runnable released, Runnable rejected) {
@@ -194,7 +196,7 @@ index 1bad7d2..bcbdf88 100644
              try {
                  executor.execute(job);
              } catch (RejectedExecutionException error) {
-@@ -116,23 +141,40 @@ final class ImageTasks {
+@@ -116,23 +142,40 @@ final class ImageTasks {
          final Pool pool;
          final AtomicBoolean started = new AtomicBoolean();
          final AtomicReference<Runnable> released;
@@ -236,7 +238,7 @@ index 1bad7d2..bcbdf88 100644
              boolean cancelled = super.cancel(interrupt);
              if (cancelled && !started.get()) {
                  if (pool.executor.remove(this)) CANCELLED_QUEUED.incrementAndGet();
-@@ -142,7 +184,175 @@ final class ImageTasks {
+@@ -142,7 +185,175 @@ final class ImageTasks {
          }
      }
  
