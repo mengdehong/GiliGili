@@ -20,13 +20,14 @@ pub use nsh_client::{
 };
 
 use std::{
+    collections::VecDeque,
     path::PathBuf,
     sync::{Arc, Condvar, Mutex},
     thread,
+    time::Duration,
 };
 
 use app_core::{Application, RequestError};
-use async_channel::{Receiver, Sender, bounded};
 use futures_channel::oneshot;
 use preferences::{
     Preferences,
@@ -50,6 +51,7 @@ const LOCAL_WORKERS: usize = 4;
 const LOCAL_WORKERS: usize = 2;
 const LOCAL_QUEUE_CAPACITY: usize = 32;
 const PLAYBACK_QUEUE_CAPACITY: usize = 16;
+const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn failure() -> RequestError {
     RequestError::Retryable("任务暂时无法执行，请重试。".to_owned())
@@ -545,13 +547,20 @@ fn run_downloads_lifecycle(slot: Arc<DownloadsSlot>, app: Application, control: 
     }
 }
 
+struct PoolState {
+    queue: VecDeque<Job>,
+    spawned: usize,
+    idle: usize,
+    closed: bool,
+}
+
 struct WorkerPool {
-    tx: Sender<Job>,
-    rx: Receiver<Job>,
+    state: Arc<(Mutex<PoolState>, Condvar)>,
     app: Application,
     name: &'static str,
     max_workers: usize,
-    spawned: Mutex<usize>,
+    capacity: usize,
+    idle_timeout: Duration,
     #[cfg(any(test, feature = "test-fixtures"))]
     joiner: Arc<WorkerJoiner>,
 }
@@ -564,57 +573,131 @@ impl WorkerPool {
         capacity: usize,
         #[cfg(any(test, feature = "test-fixtures"))] joiner: Arc<WorkerJoiner>,
     ) -> Self {
-        let (tx, rx) = bounded::<Job>(capacity);
+        Self::with_timeout(
+            app,
+            name,
+            max_workers,
+            capacity,
+            WORKER_IDLE_TIMEOUT,
+            #[cfg(any(test, feature = "test-fixtures"))]
+            joiner,
+        )
+    }
+
+    fn with_timeout(
+        app: &Application,
+        name: &'static str,
+        max_workers: usize,
+        capacity: usize,
+        idle_timeout: Duration,
+        #[cfg(any(test, feature = "test-fixtures"))] joiner: Arc<WorkerJoiner>,
+    ) -> Self {
         Self {
-            tx,
-            rx,
+            state: Arc::new((
+                Mutex::new(PoolState {
+                    queue: VecDeque::new(),
+                    spawned: 0,
+                    idle: 0,
+                    closed: false,
+                }),
+                Condvar::new(),
+            )),
             app: app.clone(),
             name,
             max_workers,
-            spawned: Mutex::new(0),
+            capacity,
+            idle_timeout,
             #[cfg(any(test, feature = "test-fixtures"))]
             joiner,
         }
     }
 
-    fn ensure_worker(&self) -> Result<(), RequestError> {
-        let mut spawned = self.spawned.lock().unwrap_or_else(|e| e.into_inner());
-        if *spawned >= self.max_workers {
-            return Ok(());
-        }
-        let rx = self.rx.clone();
+    fn spawn_worker_locked(&self, state: &mut PoolState) -> Result<(), RequestError> {
+        let shared = self.state.clone();
         let app = self.app.clone();
+        let idle_timeout = self.idle_timeout;
         match thread::Builder::new()
             .name(self.name.to_owned())
             .spawn(move || {
-                while let Ok(job) = rx.recv_blocking() {
-                    job(&app);
+                let (lock, wake) = &*shared;
+                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if let Some(job) = guard.queue.pop_front() {
+                        drop(guard);
+                        job(&app);
+                        guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        continue;
+                    }
+                    if guard.closed {
+                        guard.spawned = guard.spawned.saturating_sub(1);
+                        return;
+                    }
+                    guard.idle += 1;
+                    let (mut next, result) = wake
+                        .wait_timeout(guard, idle_timeout)
+                        .unwrap_or_else(|e| e.into_inner());
+                    next.idle = next.idle.saturating_sub(1);
+                    guard = next;
+                    if result.timed_out() && guard.queue.is_empty() {
+                        guard.spawned = guard.spawned.saturating_sub(1);
+                        return;
+                    }
                 }
             }) {
             Ok(handle) => {
-                *spawned += 1;
+                state.spawned += 1;
                 #[cfg(any(test, feature = "test-fixtures"))]
                 self.joiner.push(handle);
                 #[cfg(not(any(test, feature = "test-fixtures")))]
                 let _ = handle;
                 Ok(())
             }
-            Err(_) if *spawned > 0 => Ok(()),
+            Err(_) if state.spawned > 0 => Ok(()),
             Err(_) => Err(failure()),
         }
     }
 
+    fn enqueue(&self, job: Job, force: bool) -> Result<bool, RequestError> {
+        let (lock, wake) = &*self.state;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed {
+            return Err(failure());
+        }
+        if !force && state.queue.len() >= self.capacity {
+            return Err(failure());
+        }
+        let evicted = if force && state.queue.len() >= self.capacity {
+            state.queue.pop_front().is_some()
+        } else {
+            false
+        };
+        state.queue.push_back(job);
+        if state.idle < state.queue.len()
+            && state.spawned < self.max_workers
+            && let Err(error) = self.spawn_worker_locked(&mut state)
+            && state.spawned == 0
+        {
+            let _ = state.queue.pop_back();
+            return Err(error);
+        }
+        wake.notify_one();
+        Ok(evicted)
+    }
+
     fn submit(&self, job: Job) -> Result<(), RequestError> {
-        self.ensure_worker()?;
-        self.tx.try_send(job).map_err(|_| failure())
+        self.enqueue(job, false).map(|_| ())
     }
 
     fn force_submit(&self, job: Job) -> Result<bool, RequestError> {
-        self.ensure_worker()?;
-        self.tx
-            .force_send(job)
-            .map(|evicted| evicted.is_some())
-            .map_err(|_| failure())
+        self.enqueue(job, true)
+    }
+}
+
+impl Drop for WorkerPool {
+    fn drop(&mut self) {
+        let (lock, wake) = &*self.state;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        wake.notify_all();
     }
 }
 
@@ -1041,18 +1124,17 @@ mod tests {
 
         const TIMEOUT: Duration = Duration::from_secs(5);
 
-        fn hold_workers(queue: &Sender<Job>, count: usize) -> Sender<()> {
-            let (release, wait) = bounded(1);
+        fn hold_workers(pool: &WorkerPool, count: usize) -> async_channel::Sender<()> {
+            let (release, wait) = async_channel::bounded(1);
             let (started, ready) = mpsc::channel();
             for _ in 0..count {
                 let started = started.clone();
                 let wait = wait.clone();
-                queue
-                    .try_send(Box::new(move |_| {
-                        let _ = started.send(());
-                        let _ = wait.recv_blocking();
-                    }))
-                    .unwrap();
+                pool.submit(Box::new(move |_| {
+                    let _ = started.send(());
+                    let _ = wait.recv_blocking();
+                }))
+                .unwrap();
             }
             for _ in 0..count {
                 ready.recv_timeout(TIMEOUT).unwrap();
@@ -1061,13 +1143,11 @@ mod tests {
         }
 
         let (_dir, base_client) = client();
-        let mut native_exec = NativeExecutor::new(base_client.app()).unwrap();
-        let (background, pending) = bounded(1);
-        native_exec.background.tx = background;
-        let exec = Arc::new(native_exec);
+        let exec = Arc::new(NativeExecutor::new(base_client.app()).unwrap());
         let client = base_client.with_executor(exec.clone());
 
         let mut cx = Context::from_waker(Waker::noop());
+        let _background = hold_workers(&exec.background, 2);
         let mut update = pin!(client.check_update(
             "0.1.0".into(),
             UpdatePlatform::Android,
@@ -1075,12 +1155,14 @@ mod tests {
             Some(PackageKind::AndroidArm64Apk),
         ));
         assert!(update.as_mut().poll(&mut cx).is_pending());
-        let _update_job = pending.try_recv().unwrap();
-
-        for _ in 0..FOREGROUND_WORKERS {
-            exec.foreground.ensure_worker().unwrap();
+        {
+            let state = exec.background.state.0.lock().unwrap();
+            assert_eq!(state.queue.len(), 1);
+            assert_eq!(exec.foreground.state.0.lock().unwrap().spawned, 0);
         }
-        let _foreground = hold_workers(&exec.foreground.tx, FOREGROUND_WORKERS);
+        drop(_background);
+
+        let _foreground = hold_workers(&exec.foreground, FOREGROUND_WORKERS);
         let (finished, result) = mpsc::channel();
         let mut local = pin!(client.read_local(move |app| {
             let page = snapshots::open(
@@ -1096,10 +1178,7 @@ mod tests {
         result.recv_timeout(TIMEOUT).unwrap().unwrap();
         futures_executor::block_on(local).unwrap();
 
-        for _ in 0..LOCAL_WORKERS {
-            exec.local.ensure_worker().unwrap();
-        }
-        let release = hold_workers(&exec.local.tx, LOCAL_WORKERS);
+        let release = hold_workers(&exec.local, LOCAL_WORKERS);
         let (ran, observed) = mpsc::channel();
         {
             let mut cancelled = pin!(client.read_local(move |_| {
@@ -1244,5 +1323,39 @@ mod tests {
         reopened.start_downloads();
         assert!(!wal.exists());
         assert!(reopened.downloads().is_some());
+    }
+
+    #[test]
+    fn worker_pool_retires_idle_threads_and_respawns_on_demand() {
+        use std::sync::mpsc;
+
+        let (_dir, client) = client();
+        let joiner = Arc::new(WorkerJoiner::default());
+        let pool = WorkerPool::with_timeout(
+            client.app(),
+            "giligili-test-idle",
+            2,
+            8,
+            Duration::from_millis(50),
+            joiner,
+        );
+        let (tx, rx) = mpsc::channel();
+        pool.submit(Box::new(move |_| {
+            let _ = tx.send(1);
+        }))
+        .unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while pool.state.0.lock().unwrap().spawned != 0 && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(pool.state.0.lock().unwrap().spawned, 0);
+
+        let (tx, rx) = mpsc::channel();
+        pool.submit(Box::new(move |_| {
+            let _ = tx.send(2);
+        }))
+        .unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
     }
 }
