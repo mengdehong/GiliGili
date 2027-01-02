@@ -1,5 +1,2 @@
 [build]
 jobs = -2
-
-[alias]
-xtask = "run --quiet -p xtask --"

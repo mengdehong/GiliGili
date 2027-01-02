@@ -5028,7 +5028,6 @@ dependencies = [
 name = "media-mpv-desktop"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "block2 0.6.2",
  "cc",
  "desktop-components",
@@ -5051,7 +5050,6 @@ dependencies = [
  "rcgen",
  "rustls",
  "serde_json",
- "sha2 0.10.9",
  "smallvec",
  "tempfile",
  "windows 0.62.2",
@@ -10318,26 +10316,6 @@ name = "xmlwriter"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
-
-[[package]]
-name = "xtask"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "libmpv2-sys",
- "reqwest 0.13.5",
- "ring",
- "roxmltree 0.21.2",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "toml 1.2.3+spec-1.1.0",
- "windows-sys 0.61.2",
- "zip",
-]
 
 [[package]]
 name = "xxhash-rust"

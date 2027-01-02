@@ -1,12 +1,3 @@
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[path = "../../../tools/xtask/src/mpv.rs"]
-mod mpv;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-const SCRIPTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../scripts/desktop");
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[path = "../../../tools/xtask/src/process.rs"]
-mod process;
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo::rerun-if-changed=build.rs");
     #[cfg(target_os = "linux")]
@@ -28,12 +19,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .compile("giligili_scaler");
     #[cfg(target_os = "macos")]
     {
-        let runtime = process::read(
-            build
-                .get_compiler()
-                .to_command()
-                .arg("-print-file-name=libclang_rt.osx.a"),
-        )?;
+        let runtime = build
+            .get_compiler()
+            .to_command()
+            .arg("-print-file-name=libclang_rt.osx.a")
+            .output()?;
+        if !runtime.status.success() {
+            return Err(String::from_utf8_lossy(&runtime.stderr).into_owned().into());
+        }
+        let runtime = String::from_utf8(runtime.stdout)?;
         let directory = std::path::Path::new(runtime.trim())
             .parent()
             .ok_or("Clang runtime path has no parent directory")?;
@@ -52,14 +46,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn prepare_mpv() {
     use std::env;
 
-    println!("cargo:rerun-if-changed={}", mpv::build_script().display());
-    #[cfg(target_os = "macos")]
-    println!("cargo:rerun-if-changed={}", mpv::patch().display());
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    for source in [
+        "tools/xtask/mpv.py",
+        "tools/xtask/process.py",
+        "tools/xtask/__main__.py",
+        "tools/xtask/__init__.py",
+        "scripts/desktop/build-libmpv",
+        "scripts/libmpv-sources",
+        #[cfg(target_os = "macos")]
+        "scripts/desktop/macos/libmpv-videotoolbox.patch",
+        #[cfg(target_os = "macos")]
+        "scripts/desktop/macos/Info.plist",
+        #[cfg(target_os = "linux")]
+        "scripts/desktop/linux/libmpv-vulkan.c",
+        #[cfg(target_os = "linux")]
+        "scripts/desktop/linux/libmpv-vulkan.patch",
+    ] {
+        println!("cargo:rerun-if-changed={}", root.join(source).display());
+    }
     #[cfg(target_os = "linux")]
     {
-        for source in mpv::linux_sources() {
-            println!("cargo:rerun-if-changed={}", source.display());
-        }
         println!("cargo:rerun-if-env-changed=MPV_DIR");
         println!("cargo:rerun-if-env-changed=XDG_CACHE_HOME");
         if env::var_os("MPV_DIR").is_some_and(|dir| !dir.is_empty()) {
@@ -80,41 +87,30 @@ fn prepare_mpv() {
     {
         return;
     }
-    match development_library() {
-        Ok(path) => {
-            println!("cargo:rustc-env=GILIGILI_BUILT_LIBMPV={}", path.display());
+    let result = std::process::Command::new("python3")
+        .args(["-B", "-m", "tools.xtask", "prepare-libmpv"])
+        .current_dir(root)
+        .output();
+    let error = match result {
+        Ok(output) => {
+            let diagnostics = String::from_utf8_lossy(&output.stderr);
+            let path = String::from_utf8_lossy(&output.stdout);
+            let path = path.trim_end_matches(['\r', '\n']);
+            for line in diagnostics.lines() {
+                if line.starts_with("指定的 libmpv") {
+                    println!("cargo:warning={line}");
+                } else {
+                    eprintln!("{line}");
+                }
+            }
+            if output.status.success() && !path.is_empty() && !path.contains(['\r', '\n']) {
+                println!("cargo:rerun-if-changed={path}");
+                println!("cargo:rustc-env=GILIGILI_BUILT_LIBMPV={path}");
+                return;
+            }
+            diagnostics.lines().last().unwrap_or("prepare-libmpv failed").to_owned()
         }
-        Err(error) => {
-            println!("cargo:warning=无法准备补丁版 libmpv（{error}），开发版将尝试备用库");
-        }
-    }
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn development_library() -> anyhow::Result<std::path::PathBuf> {
-    match mpv::configured_library() {
-        Ok(Some(path)) => {
-            println!("cargo:rerun-if-changed={}", path.display());
-            return Ok(path);
-        }
-        Ok(None) => {}
-        Err(error) => println!("cargo:warning=指定的 libmpv 不可用（{error}），尝试共享缓存"),
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(3)
-            .map(|root| root.join("target/mpv/build").join(mpv::LIBRARY));
-        if let Some(path) = local
-            && path.is_file()
-            && mpv::verify_mpv(&path).is_ok()
-        {
-            println!("cargo:rerun-if-changed={}", path.display());
-            return Ok(path);
-        }
-    }
-    let path = mpv::cached_library()?;
-    println!("cargo:rerun-if-changed={}", path.display());
-    Ok(path)
+        Err(error) => error.to_string(),
+    };
+    println!("cargo:warning=无法准备补丁版 libmpv（{error}），开发版将尝试备用库");
 }
