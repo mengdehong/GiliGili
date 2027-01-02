@@ -38,7 +38,6 @@ prost.workspace = true
 quick-xml.workspace = true
 regex.workspace = true
 reqwest = { workspace = true, features = ["socks", "system-proxy"] }
-resvg.workspace = true
 rsa = { version = "0.10", features = ["pkcs1v15"], optional = true }
 roxmltree.workspace = true
 semver.workspace = true
@@ -64,6 +63,12 @@ tokio-tungstenite = { workspace = true, features = ["native-tls"] }
 [target.'cfg(any(target_os = "android", target_os = "tvos"))'.dependencies]
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos")))'.dependencies]
+resvg.workspace = true
+
+[target.'cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))'.dependencies]
+resvg = { version = "0.51.0", default-features = false }
 
 [dev-dependencies]
 proptest.workspace = true

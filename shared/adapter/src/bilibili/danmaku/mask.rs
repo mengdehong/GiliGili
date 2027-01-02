@@ -83,12 +83,23 @@ impl MaskBytes {
         let mut frames: Vec<Frame> = Vec::new();
         let mut previous = None;
         let mut pixmap = Pixmap::new(WIDTH as u32, HEIGHT as u32)?;
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos")))]
         let options = usvg::Options {
             image_href_resolver: ImageHrefResolver {
                 resolve_data: Box::new(|_, _, _| None),
                 resolve_string: Box::new(|_, _| None),
             },
             ..usvg::Options::default()
+        };
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))]
+        let options = usvg::Options::default();
+        #[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))]
+        let resolvers = usvg::Resolvers {
+            image_href: ImageHrefResolver {
+                resolve_data: Box::new(|_, _, _, _| None),
+                resolve_string: Box::new(|_, _, _| None),
+            },
+            ..usvg::Resolvers::default()
         };
         let mut encoded = Vec::new();
         let mut svg = Vec::new();
@@ -123,7 +134,10 @@ impl MaskBytes {
             encoded.extend(image.iter().copied().filter(|byte| !byte.is_ascii_whitespace()));
             svg.clear();
             STANDARD.decode_vec(&encoded, &mut svg).ok()?;
+            #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos")))]
             let coverage = render_coverage(&svg, &options, &mut pixmap)?;
+            #[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))]
+            let coverage = render_coverage(&svg, &options, &resolvers, &mut pixmap)?;
             if frames.last().is_some_and(|frame| frame.position == position) {
                 frames.pop();
             }
@@ -135,8 +149,24 @@ impl MaskBytes {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos")))]
 fn render_coverage(svg: &[u8], options: &usvg::Options<'_>, pixmap: &mut Pixmap) -> Option<Coverage> {
     let tree = usvg::Tree::from_data(svg, options).ok()?;
+    render_tree(&tree, pixmap)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos"))]
+fn render_coverage(
+    svg: &[u8],
+    options: &usvg::Options,
+    resolvers: &usvg::Resolvers<'_>,
+    pixmap: &mut Pixmap,
+) -> Option<Coverage> {
+    let tree = usvg::Tree::from_data(svg, options, resolvers).ok()?;
+    render_tree(&tree, pixmap)
+}
+
+fn render_tree(tree: &usvg::Tree, pixmap: &mut Pixmap) -> Option<Coverage> {
     let view = tree.size();
     pixmap.fill(Color::TRANSPARENT);
     resvg::render(
