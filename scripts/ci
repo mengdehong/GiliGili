@@ -5,4 +5,4 @@ if [[ ${0##*/} == pre-push ]]; then
 else
     cd "$(dirname "$0")/.."
 fi
-exec cargo run --quiet --locked --manifest-path tools/ci/Cargo.toml -- "$@"
+exec python3 -B -m tools.ci "$@"
