@@ -61,13 +61,7 @@ def build(url, commit, output, deps_only):
     with TemporaryDirectory() as tmp:
         directory = Path(tmp)
         (directory / "PKGBUILD").write_bytes(
-            render("PKGBUILD")
-            .replace("@commit@", commit)
-            .replace(
-                "cargo run --frozen -p xtask -- build-libmpv",
-                "scripts/xtask build-libmpv",
-            )
-            .encode()
+            render("PKGBUILD").replace("@commit@", commit).encode()
         )
         make = ["makepkg", "--syncdeps", "--noconfirm"]
         if deps_only:

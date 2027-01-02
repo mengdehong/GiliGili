@@ -224,8 +224,11 @@ jobs:
             echo "::notice::Low Mac disk space. Using GitHub-hosted runners."
             exit 0
           fi
+          if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+            echo "::notice::Python 3.11 or later required. Using GitHub-hosted runners."
+            exit 0
+          fi
           if xcrun --sdk macosx --show-sdk-path >/dev/null &&
-             python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' &&
              which dylibbundler ninja pkg-config autoreconf glibtoolize >/dev/null; then
             echo 'arm64=true' >> "$GITHUB_OUTPUT"
             if command -v nasm >/dev/null && arch -x86_64 /usr/bin/python3 --version; then
@@ -258,7 +261,8 @@ jobs:
             echo 'appimage=true' >> "$GITHUB_OUTPUT"
           fi
           if [[ -x "$JAVA_HOME/bin/javac" && -s "$GILIGILI_TOOLCHAINS_DIR/sdk/licenses/android-sdk-license" ]] &&
-             type -P ninja cmake nasm pkg-config python3 make bzip2 xz >/dev/null; then
+             type -P ninja cmake nasm pkg-config make bzip2 xz >/dev/null &&
+             python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
             echo 'android=true' >> "$GITHUB_OUTPUT"
           fi
 
@@ -476,6 +480,11 @@ jobs:
       GILIGILI_APPLE_BUILD_NUMBER: ${{ matrix.platform == 'ios' && needs.plan.outputs.ios_build || needs.plan.outputs.tvos_build }}
     steps:
       - *checkout
+      - &apple-python
+        uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
+        if: runner.environment == 'github-hosted'
+        with:
+          python-version: '3.12'
       - name: Use persistent Apple build directory
         if: runner.environment == 'self-hosted'
         run: |
@@ -984,10 +993,7 @@ jobs:
       GILIGILI_DESKTOP_BUILD_NUMBER: ${{ needs.plan.outputs.desktop_build }}
     steps:
       - *checkout
-      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
-        if: runner.environment == 'github-hosted'
-        with:
-          python-version: '3.12'
+      - *apple-python
       - name: Isolate the Intel target from the native runner cache
         if: runner.environment == 'self-hosted' && matrix.cpu == 'x64'
         run: |
