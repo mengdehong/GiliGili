@@ -480,6 +480,7 @@ pub fn actions<A: Clone + 'static>(
                 .child(icon(MORE_HORIZ, 16., || MUTED.rgba()))
         }))
 }
+#[allow(clippy::too_many_arguments)]
 pub fn discussion<E: IntoElement>(
     tv: bool,
     body_fraction: f32,

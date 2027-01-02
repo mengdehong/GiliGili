@@ -11,6 +11,13 @@ publish = false
 [features]
 embedded = []
 
+[lints.clippy]
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+
 [dependencies]
 app-core = { path = "../../../shared/app-core" }
 storage = { path = "../../../shared/storage", default-features = false, features = ["accounts"] }

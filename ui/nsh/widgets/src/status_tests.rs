@@ -133,8 +133,10 @@ fn terminal_loading_spinner_is_static_without_canvas_or_animation() -> Result<()
             height: px(160.),
         },
     );
-    let mut env = Environment::default();
-    env.cell = Some(Size::new(px(8.), px(16.)));
+    let env = Environment {
+        cell: Some(Size::new(px(8.), px(16.))),
+        ..Environment::default()
+    };
     core.set_environment(env);
     core.mount_root(&Root::of::<TerminalSpinnerFixture>());
     let batch = core.commit().ok_or("missing terminal spinner batch")?;
@@ -178,9 +180,11 @@ fn terminal_pull_refresh_indicator_is_empty_without_animation() -> Result<(), &'
             height: px(160.),
         },
     );
-    let mut env = Environment::default();
-    env.idiom = nsh_core::platform::Idiom::Terminal;
-    env.cell = Some(Size::new(px(8.), px(16.)));
+    let env = Environment {
+        idiom: nsh_core::platform::Idiom::Terminal,
+        cell: Some(Size::new(px(8.), px(16.))),
+        ..Environment::default()
+    };
     core.set_environment(env);
     core.mount_root(&Root::of::<TerminalPullRefreshFixture>());
     let batch = core.commit().ok_or("missing terminal pull-refresh batch")?;
@@ -223,9 +227,11 @@ fn terminal_focus_feedback_and_follow_selection_omit_motion() -> Result<(), &'st
             height: px(160.),
         },
     );
-    let mut env = Environment::default();
-    env.idiom = nsh_core::platform::Idiom::Terminal;
-    env.cell = Some(Size::new(px(8.), px(16.)));
+    let env = Environment {
+        idiom: nsh_core::platform::Idiom::Terminal,
+        cell: Some(Size::new(px(8.), px(16.))),
+        ..Environment::default()
+    };
     core.set_environment(env);
     core.mount_root(&Root::of::<TerminalFocusFeedbackFixture>());
     let batch = core.commit().ok_or("missing terminal focus batch")?;

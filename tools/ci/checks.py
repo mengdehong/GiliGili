@@ -53,6 +53,14 @@ def check_args(group, mode, has_tui=True, has_android_target=False):
             return []
         options = ["--check"] if fmt else flags
         return [["--manifest-path", "apps/tui/Cargo.toml", *options]]
+    if group == "web":
+        manifests = (
+            "apps/web/server/Cargo.toml",
+            "apps/web/demo/Cargo.toml",
+            "apps/web/nsh/Cargo.toml",
+        )
+        options = ["--check"] if fmt else flags
+        return [["--manifest-path", m, *options] for m in manifests]
     if group != "mobile":
         raise ValueError(f"Unknown check group {group}")
     mpv = "apps/mobile/mpv/Cargo.toml"
@@ -80,13 +88,26 @@ def check_args(group, mode, has_tui=True, has_android_target=False):
             ],
         ]
     calls = [
-        ["--manifest-path", *args, *flags]
-        for args in (
-            [mpv],
-            [mobile, "-p", "ui-nsh-widgets"],
-            [mobile, "--workspace"],
-            [mobile, "-p", "ui-nsh", "--features", "screenshots"],
-        )
+        ["--manifest-path", mpv, *flags],
+        [
+            "--manifest-path",
+            "ui/nsh/widgets/Cargo.toml",
+            "--all-targets",
+            "--no-deps",
+            "--",
+            "-D",
+            "warnings",
+        ],
+        ["--manifest-path", mobile, "--workspace", *flags],
+        [
+            "--manifest-path",
+            mobile,
+            "-p",
+            "ui-nsh",
+            "--features",
+            "screenshots",
+            *flags,
+        ],
     ]
     if has_android_target:
         for args in (
@@ -152,7 +173,11 @@ def python_checks(mode, work, env, tools=TOOLS):
                         except py_compile.PyCompileError as exc:
                             raise ValueError(str(exc)) from exc
     if shutil.which("ruff", path=env.get("PATH")):
-        flags = ["format", "--check"] if mode == "fmt" else ["check"]
+        flags = (
+            ["format", "--check"]
+            if mode == "fmt"
+            else ["check", "--target-version", "py311"]
+        )
         execute(["ruff", *flags, *paths], work, dict(env, RUFF_NO_CACHE="true"))
 
 
