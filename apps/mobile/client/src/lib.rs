@@ -389,24 +389,24 @@ struct DownloadsHandle {
     slot: Arc<DownloadsSlot>,
     app: Application,
     control: QueueControlHandle,
+    has_existing_queue: bool,
     #[cfg(any(test, feature = "test-fixtures"))]
     lifecycle: WorkerJoiner,
 }
 
 impl DownloadsHandle {
-    fn new(app: Application, wifi_only: bool) -> Self {
+    fn new(app: Application, wifi_only: bool, has_existing_queue: bool) -> Self {
         Self {
             slot: Arc::new(DownloadsSlot::new(wifi_only)),
             app,
             control: QueueControlHandle(Arc::new(QueueControl::new())),
+            has_existing_queue,
             #[cfg(any(test, feature = "test-fixtures"))]
             lifecycle: WorkerJoiner::default(),
         }
     }
-}
 
-impl OfflineService for DownloadsHandle {
-    fn start(&self) {
+    fn ensure_started(&self) {
         {
             let mut state = self.slot.state.lock().unwrap_or_else(|e| e.into_inner());
             match &mut *state {
@@ -436,9 +436,17 @@ impl OfflineService for DownloadsHandle {
             }
         }
     }
+}
+
+impl OfflineService for DownloadsHandle {
+    fn start(&self) {
+        if self.has_existing_queue {
+            self.ensure_started();
+        }
+    }
 
     fn get(&self) -> Option<downloads::Downloads> {
-        self.start();
+        self.ensure_started();
         self.slot.wait()
     }
 
@@ -975,10 +983,12 @@ fn connect(
         .with_snapshots(PageSnapshots::open_or_memory())
     };
     let executor: Arc<dyn Executor> = Arc::new(NativeExecutor::new(&app)?);
+    let has_existing_queue = offline && storage::offline::Queue::has_entries();
     let downloads = offline.then(|| {
         Arc::new(DownloadsHandle::new(
             app.clone(),
             preferences.wifi_only_download,
+            has_existing_queue,
         )) as Arc<dyn OfflineService>
     });
     let client = Client::new(Runtime {
@@ -1171,7 +1181,7 @@ mod tests {
 
         let (dir, client) = client();
         let app = client.app().clone();
-        let handle = DownloadsHandle::new(app.clone(), false);
+        let handle = DownloadsHandle::new(app.clone(), false, true);
         handle.set_visible(false);
         handle.suspend_background();
         assert!(handle.control.0.has_pending());
@@ -1204,5 +1214,35 @@ mod tests {
         assert_eq!(handle.control.0.try_take(), None);
         assert_eq!(emit_count.load(Ordering::Relaxed), emits_before_suspend + 1);
         Ok(())
+    }
+
+    #[test]
+    fn lazy_downloads_skip_startup_when_empty_and_open_on_demand() {
+        let dir = IsolatedProcessGuard::new().unwrap();
+        let client =
+            futures_executor::block_on(open_with_replay(dir.files(), dir.cache(), true, true))
+                .unwrap();
+        let db = dir.files().join("giligili/data/offline.sqlite3");
+        assert!(!db.exists());
+        assert!(!storage::offline::Queue::has_entries());
+        client.set_background_downloads(true);
+        client.set_visible(true);
+        client.start_downloads();
+        assert!(!db.exists());
+        let queue = client.downloads().unwrap();
+        assert!(db.is_file());
+        assert!(queue.snapshot("").unwrap().rows.is_empty());
+        drop(queue);
+        drop(client);
+
+        let reopened =
+            futures_executor::block_on(open_with_replay(dir.files(), dir.cache(), true, true))
+                .unwrap();
+        assert!(!storage::offline::Queue::has_entries());
+        let wal = dir.files().join("giligili/data/offline.sqlite3-wal");
+        let _ = std::fs::remove_file(&wal);
+        reopened.start_downloads();
+        assert!(!wal.exists());
+        assert!(reopened.downloads().is_some());
     }
 }

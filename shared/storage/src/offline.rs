@@ -21,7 +21,7 @@ use app_core::{
     download::Episode,
     offline::{Entry, Key, Options, Progress, QueueStore, State},
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 pub use files::cover_path;
 
@@ -252,6 +252,27 @@ impl ResetDownloads {
 }
 
 impl Queue {
+    pub fn has_entries() -> bool {
+        let Ok(dir) = crate::paths::data_dir() else {
+            return false;
+        };
+        let path = dir.join(QUEUE_DATABASE);
+        if !path.is_file() {
+            return false;
+        }
+        let Ok(connection) = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        else {
+            return true;
+        };
+        let _ = connection.busy_timeout(BUSY_TIMEOUT);
+        !matches!(
+            connection
+                .query_row("SELECT 1 FROM offline LIMIT 1", [], |_| Ok(()))
+                .optional(),
+            Ok(None)
+        )
+    }
+
     pub fn open(directory: &Path) -> Result<Self, String> {
         Self::open_locked(directory, Self::lock(directory)?)
     }
