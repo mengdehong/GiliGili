@@ -58,29 +58,11 @@ codegen-units = 1
 [profile.release.package.danmaku-core]
 opt-level = 3
 
-[profile.release.package.fdeflate]
-opt-level = 3
-
-[profile.release.package.image]
-opt-level = 3
-
-[profile.release.package.image-webp]
-opt-level = 3
-
 [profile.release.package.media-core]
-opt-level = 3
-
-[profile.release.package.miniz_oxide]
 opt-level = 3
 
 [profile.release.package.native-overlay]
 opt-level = 3
 
-[profile.release.package.png]
-opt-level = 3
-
 [profile.release.package.taffy]
-opt-level = 3
-
-[profile.release.package.zune-jpeg]
 opt-level = 3
