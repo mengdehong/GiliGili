@@ -691,7 +691,10 @@ mod tests {
                         name: name.into(),
                         state: "uploaded".into(),
                         size: 5,
-                        digest: Some(format!("sha256:{:x}", Sha256::digest(b"hello"))),
+                        digest: Some(format!(
+                            "sha256:{}",
+                            crate::bilibili::wire::hex(&Sha256::digest(b"hello"))
+                        )),
                         browser_download_url: format!(
                             "https://github.com/{REPOSITORY}/releases/download/{tag}/{name}"
                         ),
@@ -845,7 +848,7 @@ mod tests {
 
     #[test]
     fn manifest_validates_platform_channel_tag_and_package_integrity() {
-        let digest = format!("{:x}", Sha256::digest(b"apk"));
+        let digest = crate::bilibili::wire::hex(&Sha256::digest(b"apk"));
         let make = |platform, channel, version: &str, tag: &str, url: &str| UpdateManifest {
             schema: 1,
             platform,
@@ -972,7 +975,7 @@ mod tests {
                 name: kind.asset_name().into(),
                 state: "uploaded".into(),
                 size: 3,
-                digest: Some(format!("sha256:{:x}", Sha256::digest(b"dmg"))),
+                digest: Some(format!("sha256:{}", crate::bilibili::wire::hex(&Sha256::digest(b"dmg")))),
                 browser_download_url: component_url(tag, kind.asset_name()),
             }],
         };
@@ -988,7 +991,7 @@ mod tests {
 
     #[test]
     fn github_fallback_filters_releases_by_platform_assets() {
-        let digest = format!("sha256:{:x}", Sha256::digest(b"apk"));
+        let digest = format!("sha256:{}", crate::bilibili::wire::hex(&Sha256::digest(b"apk")));
         let android_only = ReleaseResponse {
             tag_name: "v0.2.2".into(),
             draft: false,

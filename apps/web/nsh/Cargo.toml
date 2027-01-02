@@ -23,7 +23,7 @@ unwrap_used = "deny"
 [dependencies]
 app-core = { path = "../../../shared/app-core" }
 async-channel = "2"
-base64 = "0.22.1"
+base64 = "0.23"
 chrono = { version = "0.4.45", features = ["serde"] }
 giligili-demo = { path = "../demo" }
 http = "1"

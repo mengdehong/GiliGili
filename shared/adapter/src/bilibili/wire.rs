@@ -22,8 +22,18 @@ pub(crate) fn signed_query<'a>(
     let mix = ORDER.map(|index| keys[index]);
     let mut digest = Md5::new_with_prefix(query);
     digest.update(mix);
-    params.insert("w_rid", format!("{:x}", digest.finalize()));
+    params.insert("w_rid", hex(&digest.finalize()));
     params
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(DIGITS[usize::from(byte >> 4)] as char);
+        out.push(DIGITS[usize::from(byte & 0x0f)] as char);
+    }
+    out
 }
 
 const HEADER_BYTES: usize = 16;

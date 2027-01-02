@@ -15,14 +15,14 @@ embedded = []
 app-core = { path = "../../../shared/app-core" }
 storage = { path = "../../../shared/storage", default-features = false, features = ["accounts"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
-base64 = "0.22"
+base64 = "0.23"
 clap = { version = "4", features = ["derive", "env"] }
 if-addrs = "0.15"
 tower-http = { version = "0.7", features = ["fs"] }
 brotli-decompressor = "6"
 flate2 = "1"
 futures-util = { version = "0.3", features = ["sink"] }
-md-5 = "0.10"
+md-5 = "0.11"
 percent-encoding = "2"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "gzip", "stream", "deflate"] }
 ring = "0.17"

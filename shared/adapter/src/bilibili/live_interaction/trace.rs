@@ -1,7 +1,7 @@
 use std::{num::NonZeroU64, time::Duration};
 
 use app_core::live_interaction::{PendingTrace, TraceSession};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use http::{HeaderValue, header};
 use md5::Md5;
 use serde::{Deserialize, Serialize};
@@ -216,7 +216,7 @@ impl Trace {
                     let mut mac = Hmac::<$algorithm>::new_from_slice(key)
                         .map_err(|_| RequestError::Unavailable("直播观看签名密钥无效。".into()))?;
                     mac.update(data.as_bytes());
-                    format!("{:x}", mac.finalize().into_bytes())
+                    crate::bilibili::wire::hex(&mac.finalize().into_bytes())
                 }};
             }
             data = match rule {
