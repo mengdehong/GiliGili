@@ -26,7 +26,7 @@ use std::{
 };
 
 use app_core::{Application, RequestError};
-use async_channel::{Sender, bounded};
+use async_channel::{Receiver, Sender, bounded};
 use futures_channel::oneshot;
 use preferences::{
     Preferences,
@@ -537,42 +537,88 @@ fn run_downloads_lifecycle(slot: Arc<DownloadsSlot>, app: Application, control: 
     }
 }
 
-pub struct NativeExecutor {
-    foreground: Sender<Job>,
-    local: Sender<Job>,
-    playback: Sender<Job>,
-    background: Sender<Job>,
-    writes: Sender<Job>,
-    watch: Sender<Job>,
+struct WorkerPool {
+    tx: Sender<Job>,
+    rx: Receiver<Job>,
+    app: Application,
+    name: &'static str,
+    max_workers: usize,
+    spawned: Mutex<usize>,
     #[cfg(any(test, feature = "test-fixtures"))]
-    _workers: Arc<WorkerJoiner>,
+    joiner: Arc<WorkerJoiner>,
 }
 
-fn workers(
-    app: &Application,
-    name: &str,
-    count: usize,
-    capacity: usize,
-    #[cfg(any(test, feature = "test-fixtures"))] joiner: &WorkerJoiner,
-) -> Result<Sender<Job>, RequestError> {
-    let (tx, rx) = bounded::<Job>(capacity);
-    for _ in 0..count {
-        let rx = rx.clone();
-        let app = app.clone();
-        let handle = thread::Builder::new()
-            .name(name.to_owned())
+impl WorkerPool {
+    fn new(
+        app: &Application,
+        name: &'static str,
+        max_workers: usize,
+        capacity: usize,
+        #[cfg(any(test, feature = "test-fixtures"))] joiner: Arc<WorkerJoiner>,
+    ) -> Self {
+        let (tx, rx) = bounded::<Job>(capacity);
+        Self {
+            tx,
+            rx,
+            app: app.clone(),
+            name,
+            max_workers,
+            spawned: Mutex::new(0),
+            #[cfg(any(test, feature = "test-fixtures"))]
+            joiner,
+        }
+    }
+
+    fn ensure_worker(&self) -> Result<(), RequestError> {
+        let mut spawned = self.spawned.lock().unwrap_or_else(|e| e.into_inner());
+        if *spawned >= self.max_workers {
+            return Ok(());
+        }
+        let rx = self.rx.clone();
+        let app = self.app.clone();
+        match thread::Builder::new()
+            .name(self.name.to_owned())
             .spawn(move || {
                 while let Ok(job) = rx.recv_blocking() {
                     job(&app);
                 }
-            })
-            .map_err(|_| failure())?;
-        #[cfg(any(test, feature = "test-fixtures"))]
-        joiner.push(handle);
-        #[cfg(not(any(test, feature = "test-fixtures")))]
-        let _ = handle;
+            }) {
+            Ok(handle) => {
+                *spawned += 1;
+                #[cfg(any(test, feature = "test-fixtures"))]
+                self.joiner.push(handle);
+                #[cfg(not(any(test, feature = "test-fixtures")))]
+                let _ = handle;
+                Ok(())
+            }
+            Err(_) if *spawned > 0 => Ok(()),
+            Err(_) => Err(failure()),
+        }
     }
-    Ok(tx)
+
+    fn submit(&self, job: Job) -> Result<(), RequestError> {
+        self.ensure_worker()?;
+        self.tx.try_send(job).map_err(|_| failure())
+    }
+
+    fn force_submit(&self, job: Job) -> Result<bool, RequestError> {
+        self.ensure_worker()?;
+        self.tx
+            .force_send(job)
+            .map(|evicted| evicted.is_some())
+            .map_err(|_| failure())
+    }
+}
+
+pub struct NativeExecutor {
+    foreground: WorkerPool,
+    local: WorkerPool,
+    playback: WorkerPool,
+    background: WorkerPool,
+    writes: WorkerPool,
+    watch: WorkerPool,
+    #[cfg(any(test, feature = "test-fixtures"))]
+    _workers: Arc<WorkerJoiner>,
 }
 
 impl NativeExecutor {
@@ -580,60 +626,60 @@ impl NativeExecutor {
         #[cfg(any(test, feature = "test-fixtures"))]
         let joiner = Arc::new(WorkerJoiner::default());
         Ok(Self {
-            foreground: workers(
+            foreground: WorkerPool::new(
                 app,
                 "giligili-browse",
                 FOREGROUND_WORKERS,
                 FOREGROUND_QUEUE_CAPACITY,
                 #[cfg(any(test, feature = "test-fixtures"))]
-                &joiner,
-            )?,
-            playback: workers(
+                joiner.clone(),
+            ),
+            playback: WorkerPool::new(
                 app,
                 "giligili-playback",
                 1,
                 PLAYBACK_QUEUE_CAPACITY,
                 #[cfg(any(test, feature = "test-fixtures"))]
-                &joiner,
-            )?,
-            background: workers(
+                joiner.clone(),
+            ),
+            background: WorkerPool::new(
                 app,
                 "giligili-prefetch",
                 2,
                 16,
                 #[cfg(any(test, feature = "test-fixtures"))]
-                &joiner,
-            )?,
-            writes: workers(
+                joiner.clone(),
+            ),
+            writes: WorkerPool::new(
                 app,
                 "giligili-save",
                 1,
                 32,
                 #[cfg(any(test, feature = "test-fixtures"))]
-                &joiner,
-            )?,
-            local: workers(
+                joiner.clone(),
+            ),
+            local: WorkerPool::new(
                 app,
                 "giligili-local",
                 LOCAL_WORKERS,
                 LOCAL_QUEUE_CAPACITY,
                 #[cfg(any(test, feature = "test-fixtures"))]
-                &joiner,
-            )?,
-            watch: workers(
+                joiner.clone(),
+            ),
+            watch: WorkerPool::new(
                 app,
                 "giligili-watch",
                 1,
                 12,
                 #[cfg(any(test, feature = "test-fixtures"))]
-                &joiner,
-            )?,
+                joiner.clone(),
+            ),
             #[cfg(any(test, feature = "test-fixtures"))]
             _workers: joiner,
         })
     }
 
-    fn queue(&self, queue: Queue) -> &Sender<Job> {
+    fn queue(&self, queue: Queue) -> &WorkerPool {
         match queue {
             Queue::Interactive => &self.foreground,
             Queue::Playback => &self.playback,
@@ -647,14 +693,11 @@ impl NativeExecutor {
 
 impl Executor for NativeExecutor {
     fn submit(&self, queue: Queue, job: Job) -> Result<(), RequestError> {
-        self.queue(queue).try_send(job).map_err(|_| failure())
+        self.queue(queue).submit(job)
     }
 
     fn force_submit(&self, queue: Queue, job: Job) -> Result<bool, RequestError> {
-        self.queue(queue)
-            .force_send(job)
-            .map(|evicted| evicted.is_some())
-            .map_err(|_| failure())
+        self.queue(queue).force_submit(job)
     }
 }
 
@@ -1010,7 +1053,7 @@ mod tests {
         let (_dir, base_client) = client();
         let mut native_exec = NativeExecutor::new(base_client.app()).unwrap();
         let (background, pending) = bounded(1);
-        native_exec.background = background;
+        native_exec.background.tx = background;
         let exec = Arc::new(native_exec);
         let client = base_client.with_executor(exec.clone());
 
@@ -1024,7 +1067,10 @@ mod tests {
         assert!(update.as_mut().poll(&mut cx).is_pending());
         let _update_job = pending.try_recv().unwrap();
 
-        let _foreground = hold_workers(&exec.foreground, FOREGROUND_WORKERS);
+        for _ in 0..FOREGROUND_WORKERS {
+            exec.foreground.ensure_worker().unwrap();
+        }
+        let _foreground = hold_workers(&exec.foreground.tx, FOREGROUND_WORKERS);
         let (finished, result) = mpsc::channel();
         let mut local = pin!(client.read_local(move |app| {
             let page = snapshots::open(
@@ -1040,7 +1086,10 @@ mod tests {
         result.recv_timeout(TIMEOUT).unwrap().unwrap();
         futures_executor::block_on(local).unwrap();
 
-        let release = hold_workers(&exec.local, LOCAL_WORKERS);
+        for _ in 0..LOCAL_WORKERS {
+            exec.local.ensure_worker().unwrap();
+        }
+        let release = hold_workers(&exec.local.tx, LOCAL_WORKERS);
         let (ran, observed) = mpsc::channel();
         {
             let mut cancelled = pin!(client.read_local(move |_| {
