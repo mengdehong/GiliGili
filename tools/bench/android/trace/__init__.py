@@ -4,7 +4,7 @@ import re
 import tempfile
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ...core import process, sha256_file
@@ -239,7 +239,7 @@ def run(args):
         "id": id,
         "mode": mode,
         "result": "collector_failed",
-        "started_utc": datetime.now(timezone.utc).isoformat(),
+        "started_utc": datetime.now(UTC).isoformat(),
         "conditions": {
             "duration_s": duration,
             "offset_s": args.offset,

@@ -1,6 +1,5 @@
-import unittest
-
 import tomllib
+import unittest
 
 from tools.xtask import ROOT
 

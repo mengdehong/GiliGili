@@ -3,7 +3,7 @@ import os
 import sys
 import uuid
 from contextlib import ExitStack
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from itertools import groupby
 from pathlib import Path
 
@@ -31,7 +31,7 @@ def directory(root, id):
 
 def allocate():
     ensure(os.name == "posix", "私有测量报告需要 Unix 文件权限")
-    id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[-8:]
+    id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ-") + uuid.uuid4().hex[-8:]
     return id, directory(Path("."), id)
 
 
@@ -141,7 +141,7 @@ def record(args, mode, conditions):
     report = {
         "schema": 1,
         "id": id,
-        "started_utc": datetime.now(timezone.utc).isoformat(),
+        "started_utc": datetime.now(UTC).isoformat(),
         "mode": mode,
         "scenario": args.scenario,
         "target": {

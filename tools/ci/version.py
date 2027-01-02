@@ -1,9 +1,8 @@
 import re
+import tomllib
 from dataclasses import dataclass
 from functools import total_ordering
 from pathlib import Path
-
-import tomllib
 
 PLATFORMS = ("desktop", "android", "ios", "tvos")
 MAX_U64 = 2**64 - 1
