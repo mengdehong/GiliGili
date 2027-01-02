@@ -1,4 +1,13 @@
--keep class com.longbridge.nsh.** { *; }
+-keepclasseswithmembernames,includedescriptorclasses class com.longbridge.nsh.** { native <methods>; }
+-keep class com.longbridge.nsh.TextLayouts { *; }
+-keep class com.longbridge.nsh.Net { *; }
+-keep class com.longbridge.nsh.NshView { *; }
+-keep class com.longbridge.nsh.Permissions { *; }
+-keep class com.longbridge.nsh.Activities { *; }
+-keep class com.longbridge.nsh.Picker { *; }
+-keep class com.longbridge.nsh.NativeProxy { *; }
+-keep class com.longbridge.nsh.NativeReceiver { *; }
+-keep class com.longbridge.nsh.Images$Image { *; }
 -keep class org.rustls.platformverifier.** { *; }
 -keep class io.github.giligili.CredentialStore { *; }
 -keepclasseswithmembernames,includedescriptorclasses class io.github.giligili.VideoOverlay { native <methods>; }
