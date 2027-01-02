@@ -51,9 +51,9 @@ debug = 0
 
 [profile.release]
 opt-level = "z"
-lto = "thin"
+lto = "fat"
 strip = "symbols"
-codegen-units = 8
+codegen-units = 1
 
 [profile.release.package.aho-corasick]
 opt-level = 3
