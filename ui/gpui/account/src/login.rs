@@ -166,8 +166,7 @@ impl QrImage {
     fn new(challenge: &QrChallenge) -> Result<Self, String> {
         let link = challenge.url().to_string();
         let mut render = qr::render(&link).ok_or_else(|| "无法绘制登录二维码".to_owned())?;
-        let png = ui_kit::ui::encode_png_rgba(&render)
-            .map_err(|_| "无法编码登录二维码".to_owned())?;
+        let png = ui_kit::ui::encode_png_rgba(&render).map_err(|_| "无法编码登录二维码".to_owned())?;
         for pixel in render.as_chunks_mut::<4>().0 {
             gpui::swap_rgba_pa_to_bgra(pixel);
         }

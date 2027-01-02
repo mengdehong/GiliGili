@@ -606,8 +606,7 @@ fn encode_history_poster(image: image::RgbaImage) -> Option<Arc<[u8]>> {
         (HISTORY_POSTER_WIDTH, HISTORY_POSTER_HEIGHT),
         (HISTORY_POSTER_WIDTH * 3 / 4, HISTORY_POSTER_HEIGHT * 3 / 4),
     ] {
-        let (nw, nh) =
-            ui_kit::ui::thumbnail_dimensions(image.width(), image.height(), width, height);
+        let (nw, nh) = ui_kit::ui::thumbnail_dimensions(image.width(), image.height(), width, height);
         let scaled = image::imageops::thumbnail(&image, nw, nh);
         let rgb = image::RgbImage::from_fn(nw, nh, |x, y| {
             let [r, g, b, _] = scaled.get_pixel(x, y).0;

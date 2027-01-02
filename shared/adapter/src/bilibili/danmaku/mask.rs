@@ -170,7 +170,7 @@ fn render_tree(tree: &usvg::Tree, pixmap: &mut Pixmap) -> Option<Coverage> {
     let view = tree.size();
     pixmap.fill(Color::TRANSPARENT);
     resvg::render(
-        &tree,
+        tree,
         Transform::from_scale(WIDTH as f32 / view.width(), HEIGHT as f32 / view.height()),
         &mut pixmap.as_mut(),
     );

@@ -78,8 +78,8 @@ class CheckTests(unittest.TestCase):
                 patch.object(checks, "execute") as execute,
             ):
                 for mode, flags in [
-                    ("fmt", ["format", "--check"]),
-                    ("clippy", ["check"]),
+                    ("fmt", ["format", "--check", "--target-version", "py312"]),
+                    ("clippy", ["check", "--target-version", "py312"]),
                 ]:
                     checks.python_checks(mode, root, env)
                     self.assertEqual(

@@ -152,7 +152,11 @@ def python_checks(mode, work, env, tools=TOOLS):
                         except py_compile.PyCompileError as exc:
                             raise ValueError(str(exc)) from exc
     if shutil.which("ruff", path=env.get("PATH")):
-        flags = ["format", "--check"] if mode == "fmt" else ["check"]
+        flags = (
+            ["format", "--check", "--target-version", "py312"]
+            if mode == "fmt"
+            else ["check", "--target-version", "py312"]
+        )
         execute(["ruff", *flags, *paths], work, dict(env, RUFF_NO_CACHE="true"))
 
 

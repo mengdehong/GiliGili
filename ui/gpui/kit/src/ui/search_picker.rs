@@ -168,7 +168,10 @@ where
                 Rows {
                     items: erased,
                     render_row: Box::new(move |index, item_index| {
-                        render_store.borrow().get(item_index).map(|item| render_row(index, item))
+                        render_store
+                            .borrow()
+                            .get(item_index)
+                            .map(|item| render_row(index, item))
                     }),
                     empty_label,
                     empty_color,
@@ -214,11 +217,7 @@ where
                 }
             }
         });
-        Picker {
-            list,
-            items: store,
-            _subscription: subscription,
-        }
+        Picker { list, items: store, _subscription: subscription }
     });
     let state = picker.read(cx);
     (state.list.clone(), Rc::clone(&state.items))

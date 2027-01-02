@@ -1059,8 +1059,7 @@ where
                 self.items.iter().map(|item| item.value().clone()).collect::<Vec<_>>(),
             ));
             let select = cx.new(|cx| {
-                SelectState::new(erased_choices(&self.items), index, window, cx)
-                    .searchable(searchable)
+                SelectState::new(erased_choices(&self.items), index, window, cx).searchable(searchable)
             });
             let change = self.change;
             let chosen_values = Rc::clone(&values);
