@@ -1,13 +1,15 @@
 import subprocess
 import sys
 
-from . import checks, mobile, release, scope, version
+from . import arch, checks, mobile, release, scope, version
 
 
 def main(args):
     match args:
         case ["scope"]:
             scope.run()
+        case ["arch"]:
+            arch.run()
         case ["version"]:
             print(version.workspace_version())
         case ["version", "check"] | ["version", "check", "--strict"]:
@@ -39,7 +41,7 @@ def main(args):
             mobile.run(rest)
         case _:
             raise ValueError(
-                "Usage: scripts/ci scope | version [check [--strict] | sync [VERSION]] | preview-version VERSION | build-number PLATFORM ... | preview-plan ... | manifest ... | release-notes ... | preview-tags | stale-previews --current-tag TAG | {desktop|mobile|tui|web|bench} {fmt|clippy} | pre-push"
+                "Usage: scripts/ci scope | arch | version [check [--strict] | sync [VERSION]] | preview-version VERSION | build-number PLATFORM ... | preview-plan ... | manifest ... | release-notes ... | preview-tags | stale-previews --current-tag TAG | {desktop|mobile|tui|web|bench} {fmt|clippy} | pre-push"
             )
 
 

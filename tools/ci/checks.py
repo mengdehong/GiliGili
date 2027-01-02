@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import scope
+from . import arch, scope
 
 TOOLS = ("tools/ci", "tools/packaging", "tools/bench")
 ANDROID = "aarch64-linux-android"
@@ -281,6 +281,8 @@ def check_revision(root, head, groups, env):
                 raise ValueError("Missing Rust toolchain directory")
             toolchain = cargo.parents[1]
         snapshot = Snapshot(root, work, cache, toolchain, env)
+        if groups != ["bench"]:
+            arch.run(work)
         for mode in ("fmt", "clippy"):
             for group in groups:
                 check(group, mode, snapshot)

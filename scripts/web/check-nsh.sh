@@ -64,7 +64,8 @@ if ! [[ "$NODE_MAJOR" =~ ^[0-9]+$ ]] || (( NODE_MAJOR < 22 )); then
   exit 1
 fi
 
-echo "[check-nsh] 0/4 Running web formatting and clippy checks..."
+echo "[check-nsh] 0/4 Running architecture, web formatting, and clippy checks..."
+"$ROOT_DIR/scripts/ci" arch
 "$ROOT_DIR/scripts/ci" web fmt
 "$ROOT_DIR/scripts/ci" web clippy
 
