@@ -12,6 +12,7 @@ android {
     // scripts/mobile/dev strips the Rust cdylib before staging it.
     packaging.jniLibs.keepDebugSymbols += ['**/libnsh.so']
     packaging.jniLibs.useLegacyPackaging = true
+    packaging.resources.excludes += ['**/*.kotlin_builtins']
     defaultConfig {
         applicationId = 'io.github.giligili'
         minSdk = providers.gradleProperty('androidMinSdk').get().toInteger()
