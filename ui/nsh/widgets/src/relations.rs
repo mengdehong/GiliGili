@@ -751,16 +751,8 @@ pub fn batch_status_banner(
                 .number_of_lines(2),
         )
         .children(on_dismiss.map(move |dismiss| {
-            sized_icon_button(
-                ctx,
-                CLOSE,
-                "关闭提示",
-                28.,
-                || false,
-                || false,
-                move || dismiss(),
-            )
-            .test_id("relation-batch-status-close")
+            sized_icon_button(ctx, CLOSE, "关闭提示", 28., || false, || false, dismiss)
+                .test_id("relation-batch-status-close")
         }))
 }
 
@@ -957,7 +949,7 @@ pub fn reorder_row(
             || false,
             || false,
             move || enabled,
-            move || press(),
+            press,
         )
         .test_id(&id)
     };

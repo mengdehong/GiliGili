@@ -2,7 +2,7 @@
 use std::sync::OnceLock;
 #[cfg(feature = "test-roots")]
 use std::sync::RwLock;
-use std::{fs, io, path::PathBuf};
+use std::{io, path::PathBuf};
 
 #[derive(Clone, PartialEq)]
 struct Roots {
@@ -158,6 +158,7 @@ fn roots() -> io::Result<Option<Roots>> {
 
 const APPLICATION_DIRECTORY: &str = "giligili";
 
+#[cfg(any(feature = "cli", feature = "full"))]
 pub fn config_dir() -> io::Result<PathBuf> {
     if let Some(roots) = roots()? {
         return Ok(roots.files.join("settings"));
@@ -186,10 +187,12 @@ pub fn cache_dir() -> Result<PathBuf, String> {
     }
 }
 
+#[cfg(feature = "full")]
 pub fn http_cache_dir() -> Result<PathBuf, String> {
     cache_dir().map(|root| root.join("http-cache"))
 }
 
+#[cfg(feature = "accounts")]
 pub fn accounts_root() -> Result<PathBuf, String> {
     match roots().map_err(|error| error.to_string())? {
         Some(roots) => Ok(roots.accounts),
@@ -197,16 +200,19 @@ pub fn accounts_root() -> Result<PathBuf, String> {
     }
 }
 
+#[cfg(feature = "accounts")]
 pub fn accounts_dir() -> Result<PathBuf, String> {
     ensure_dir(accounts_root()?)
 }
 
+#[cfg(feature = "full")]
 pub fn data_dir() -> Result<PathBuf, String> {
     ensure_dir(data_root()?)
 }
 
+#[cfg(any(feature = "accounts", feature = "full"))]
 fn ensure_dir(path: PathBuf) -> Result<PathBuf, String> {
-    fs::create_dir_all(&path).map_err(|error| format!("无法创建应用数据目录。{error}"))?;
+    std::fs::create_dir_all(&path).map_err(|error| format!("无法创建应用数据目录。{error}"))?;
     Ok(path)
 }
 

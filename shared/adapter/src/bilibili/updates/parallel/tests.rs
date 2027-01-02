@@ -54,7 +54,7 @@ fn partial(data: &[u8], header: &str) -> Response {
 #[test]
 fn frontend_packages_recover_when_only_one_release_source_is_available() {
     let (_, bytes) = fixture();
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let digest = crate::bilibili::wire::hex(&Sha256::digest(&bytes));
     for (mode, use_r2) in [("tui", true), ("web", false)] {
         let name = format!("giligili-macos-arm64-{mode}.ggf");
         let package = component_package("v1.2.3", &name, bytes.len() as u64, &digest).unwrap();

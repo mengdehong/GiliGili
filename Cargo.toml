@@ -23,17 +23,18 @@ aho-corasick = "1.1"
 app-core = { path = "shared/app-core" }
 app-ui = { path = "ui/gpui/app" }
 async-channel = "2"
-base64 = "0.22.1"
+base64 = "0.23"
 chrono = "0.4.45"
 ui-model = { path = "shared/ui-model" }
 danmaku-core = { path = "shared/danmaku-core" }
 cosmic-text = "0.19.0"
 crc32fast = "1.5"
 desktop-components = { path = "apps/desktop/components" }
-dirs = "5"
+dirs = "6"
 encoding_rs = "0.8"
 fast_image_resize = { version = "6.2", features = ["image"] }
 flate2 = "1"
+fontdb = "0.24.0"
 futures-util = { version = "0.3", features = ["sink"] }
 giligili-cli = { path = "apps/desktop/cli" }
 gio = "0.22.11"
@@ -44,7 +45,7 @@ gpui_platform_linux = { version = "=0.3.0", default-features = false }
 gpui_platform_windows = { version = "=0.3.0", default-features = false, features = ["d3d11"] }
 gpui_platform_macos = { version = "=0.3.0", default-features = false }
 hickory-resolver = "0.26.4"
-hmac = "0.12"
+hmac = "0.13"
 html5ever = "0.27"
 http = "1"
 http-body-util = "0.1"
@@ -62,7 +63,7 @@ libwebp-sys = "0.14.5"
 log = { version = "0.4", features = ["std"] }
 markup5ever_rcdom = "0.3"
 material-colors = { version = "0.5.0", features = ["quantize"] }
-md-5 = "0.10.6"
+md-5 = "0.11"
 media-core = { path = "shared/media-core" }
 media-mpv = { path = "shared/media-mpv" }
 media-mpv-desktop = { path = "apps/desktop/media-mpv" }
@@ -90,8 +91,8 @@ rustix = { version = "1.1", features = ["fs", "process"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-sha1 = "0.10"
-sha2 = "0.10"
+sha1 = "0.11"
+sha2 = "0.11"
 smallvec = "1"
 socket2 = "0.6"
 storage = { path = "shared/storage" }

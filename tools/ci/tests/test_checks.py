@@ -53,6 +53,20 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(len(checks.check_args("desktop", mode)), 1)
         self.assertEqual(len(checks.check_args("mobile", "clippy")), 4)
         self.assertEqual(
+            checks.check_args("mobile", "clippy")[1],
+            [
+                "--manifest-path",
+                "ui/nsh/widgets/Cargo.toml",
+                "--all-targets",
+                "--no-deps",
+                "--",
+                "-D",
+                "warnings",
+            ],
+        )
+        self.assertEqual(len(checks.check_args("web", "fmt")), 3)
+        self.assertEqual(len(checks.check_args("web", "clippy")), 3)
+        self.assertEqual(
             len(checks.check_args("mobile", "clippy", has_android_target=True)), 7
         )
         with TemporaryDirectory() as directory:
@@ -79,7 +93,7 @@ class CheckTests(unittest.TestCase):
             ):
                 for mode, flags in [
                     ("fmt", ["format", "--check"]),
-                    ("clippy", ["check"]),
+                    ("clippy", ["check", "--target-version", "py311"]),
                 ]:
                     checks.python_checks(mode, root, env)
                     self.assertEqual(

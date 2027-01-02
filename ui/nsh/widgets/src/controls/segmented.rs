@@ -1,11 +1,13 @@
 use super::*;
 
+type LongPress = (&'static str, Rc<dyn Fn()>);
+
 #[derive(Clone)]
 pub struct SegmentedItem {
     pub label: Reactive<SharedString>,
     pub accessible_label: Option<SharedString>,
     pub test_id: Option<SharedString>,
-    long_press: Option<(&'static str, Rc<dyn Fn()>)>,
+    long_press: Option<LongPress>,
 }
 
 impl SegmentedItem {

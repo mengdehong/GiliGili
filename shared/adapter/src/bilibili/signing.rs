@@ -127,7 +127,7 @@ pub(super) fn sign_app_query<'a, S: Into<String>>(
         .replace("%28", "(")
         .replace("%29", ")")
         .replace("%7E", "~");
-    params.insert("sign", format!("{:x}", Md5::digest(query + SECRET)));
+    params.insert("sign", crate::bilibili::wire::hex(&Md5::digest(query + SECRET)));
     Ok(params)
 }
 

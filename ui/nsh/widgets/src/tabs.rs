@@ -543,12 +543,14 @@ impl ScrollableTabs {
     }
 }
 
+type LongPress = (&'static str, Rc<dyn Fn()>);
+
 #[derive(Clone)]
 pub struct TopTabItem {
     pub label: Reactive<SharedString>,
     pub test_id: Option<SharedString>,
     unread: Option<Memo<bool>>,
-    long_press: Option<(&'static str, Rc<dyn Fn()>)>,
+    long_press: Option<LongPress>,
 }
 
 impl TopTabItem {

@@ -5,6 +5,7 @@ resolver = "3"
 name = "ui-nsh-widgets"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100.0"
 publish = false
 
 [lints.clippy]
@@ -19,3 +20,6 @@ nsh-core = "=0.12.0"
 
 [patch.crates-io]
 nsh-core = { git = "https://github.com/longbridge/nsh.git", rev = "7b4d3a743925613d6b709ed111032741c7f49383" }
+
+[profile.dev]
+debug = 0

@@ -5,7 +5,7 @@ use std::{
 };
 
 use app_core::backup::{CustomFont, FontFile};
-use cosmic_text::fontdb::Database;
+use fontdb::Database;
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -236,7 +236,7 @@ mod tests {
         let mut db = Database::new();
         db.load_system_fonts();
         db.faces().find_map(|face| match &face.source {
-            cosmic_text::fontdb::Source::File(path) => path
+            fontdb::Source::File(path) => path
                 .metadata()
                 .ok()
                 .filter(|meta| meta.len() > 0 && meta.len() <= MAX_FONT_BYTES as u64)

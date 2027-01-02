@@ -88,14 +88,14 @@ version = "0.1.0"
 dependencies = [
  "app-core",
  "async-channel",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "encoding_rs",
  "flate2",
  "futures-util",
  "gio",
  "hickory-resolver",
- "hmac 0.12.1",
+ "hmac",
  "html5ever",
  "http",
  "http-body-util",
@@ -105,7 +105,7 @@ dependencies = [
  "if-addrs",
  "image",
  "markup5ever_rcdom",
- "md-5 0.10.6",
+ "md-5",
  "media-core",
  "oxicast",
  "proptest",
@@ -119,8 +119,8 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "sha1",
- "sha2 0.10.9",
+ "sha1 0.11.0",
+ "sha2",
  "socket2",
  "tempfile",
  "tokio",
@@ -309,7 +309,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2",
  "url",
  "uuid",
 ]
@@ -321,7 +321,7 @@ dependencies = [
  "app-core",
  "async-channel",
  "chrono",
- "dirs 5.0.1",
+ "dirs 6.0.0",
  "gpui",
  "gpui-kit",
  "gpui_platform_linux",
@@ -1663,10 +1663,10 @@ dependencies = [
 name = "desktop-components"
 version = "0.2.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "flate2",
  "ring",
- "sha2 0.10.9",
+ "sha2",
  "tempfile",
  "zip",
 ]
@@ -1679,7 +1679,6 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer 0.10.4",
  "crypto-common 0.1.7",
- "subtle",
 ]
 
 [[package]]
@@ -2516,7 +2515,7 @@ name = "giligili-cli"
 version = "0.2.0"
 dependencies = [
  "app-core",
- "dirs 5.0.1",
+ "dirs 6.0.0",
  "storage",
  "tempfile",
 ]
@@ -3878,16 +3877,7 @@ version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018"
 dependencies = [
- "hmac 0.13.0",
-]
-
-[[package]]
-name = "hmac"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
-dependencies = [
- "digest 0.10.7",
+ "hmac",
 ]
 
 [[package]]
@@ -4968,16 +4958,6 @@ dependencies = [
 
 [[package]]
 name = "md-5"
-version = "0.10.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
-dependencies = [
- "cfg-if",
- "digest 0.10.7",
-]
-
-[[package]]
-name = "md-5"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
@@ -5032,7 +5012,7 @@ dependencies = [
  "block2 0.6.2",
  "cc",
  "desktop-components",
- "dirs 5.0.1",
+ "dirs 6.0.0",
  "gpui_video_frame",
  "half",
  "image",
@@ -5978,13 +5958,13 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "hkdf",
- "md-5 0.11.0",
+ "md-5",
  "num",
  "num-bigint-dig",
  "pbkdf2",
  "serde",
  "serde_bytes",
- "sha2 0.11.3",
+ "sha2",
  "subtle",
  "zbus 6.6.0",
  "zeroize",
@@ -6178,7 +6158,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
 dependencies = [
  "digest 0.11.3",
- "hmac 0.13.0",
+ "hmac",
 ]
 
 [[package]]
@@ -6399,7 +6379,7 @@ dependencies = [
  "async-channel",
  "async-signal",
  "block2 0.6.2",
- "dirs 5.0.1",
+ "dirs 6.0.0",
  "dispatch2",
  "futures-util",
  "gio",
@@ -6408,7 +6388,7 @@ dependencies = [
  "interprocess",
  "ksni",
  "libloading",
- "md-5 0.10.6",
+ "md-5",
  "media-core",
  "mpris-server",
  "notify-rust",
@@ -7292,11 +7272,11 @@ dependencies = [
  "crypto-common 0.2.2",
  "crypto-primes",
  "digest 0.11.3",
- "hmac 0.13.0",
+ "hmac",
  "pkcs1",
  "pkcs8",
  "rand_core 0.10.1",
- "sha2 0.11.3",
+ "sha2",
  "signature",
  "spki",
  "zeroize",
@@ -7348,7 +7328,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "915e33dccbe7deb2b8a342dc4c517503fe85e0230ddbae40a4fb0220493dad9b"
 dependencies = [
  "globset",
- "sha2 0.11.3",
+ "sha2",
  "walkdir",
 ]
 
@@ -7795,21 +7775,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
-
-[[package]]
-name = "sha2"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
-]
 
 [[package]]
 name = "sha2"
@@ -8053,8 +8033,8 @@ version = "0.1.0"
 dependencies = [
  "app-core",
  "chrono",
- "cosmic-text",
- "dirs 5.0.1",
+ "dirs 6.0.0",
+ "fontdb",
  "http",
  "media-core",
  "mp4-track",
@@ -8852,7 +8832,7 @@ dependencies = [
  "rand 0.9.5",
  "rustls",
  "rustls-pki-types",
- "sha1",
+ "sha1 0.10.7",
  "thiserror 2.0.21",
 ]
 
@@ -8886,7 +8866,7 @@ dependencies = [
  "app-core",
  "async-channel",
  "chrono",
- "dirs 5.0.1",
+ "dirs 6.0.0",
  "gpui",
  "gpui-kit",
  "image",
@@ -8975,7 +8955,6 @@ version = "0.1.0"
 dependencies = [
  "app-core",
  "chrono",
- "gpui",
  "gpui-kit",
  "http",
  "image",
@@ -8998,7 +8977,7 @@ dependencies = [
  "core-text",
  "cosmic-text",
  "danmaku-core",
- "dirs 5.0.1",
+ "dirs 6.0.0",
  "fast_image_resize",
  "gpui",
  "gpui-kit",
@@ -9055,7 +9034,6 @@ version = "0.1.0"
 dependencies = [
  "app-core",
  "chrono",
- "gpui",
  "gpui-kit",
  "ui-account",
  "ui-comments",
@@ -9103,7 +9081,7 @@ dependencies = [
  "app-core",
  "async-channel",
  "chrono",
- "dirs 5.0.1",
+ "dirs 6.0.0",
  "gpui-kit",
  "media-core",
  "platform",

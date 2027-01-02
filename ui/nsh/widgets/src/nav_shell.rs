@@ -998,7 +998,7 @@ mod tests {
         for total in [3, 4, 10, 24, 36, 60] {
             let (top, grip, bottom) = vertical_rail_segments(total);
             assert_eq!(top + grip + bottom, total);
-            assert!(grip >= 1 && grip <= 5);
+            assert!((1..=5).contains(&grip));
             assert!(top.abs_diff(bottom) <= 1);
         }
     }

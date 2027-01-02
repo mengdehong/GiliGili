@@ -56,6 +56,16 @@ pub fn unpack(
     Ok(())
 }
 
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(DIGITS[usize::from(byte >> 4)] as char);
+        out.push(DIGITS[usize::from(byte & 0x0f)] as char);
+    }
+    out
+}
+
 fn matches_worker(path: &Path, expected: &str) -> io::Result<bool> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_file() || meta.len() > WORKER_LIMIT {
@@ -69,8 +79,16 @@ fn matches_worker(path: &Path, expected: &str) -> io::Result<bool> {
         }
     }
     let mut hash = Sha256::new();
-    io::copy(&mut fs::File::open(path)?.take(WORKER_LIMIT + 1), &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()) == expected)
+    let mut reader = fs::File::open(path)?.take(WORKER_LIMIT + 1);
+    let mut buffer = [0u8; 8192];
+    loop {
+        let count = reader.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    Ok(hex(&hash.finalize()) == expected)
 }
 
 pub struct Archive<'a> {
@@ -162,24 +180,24 @@ mod tests {
         let mut package = zip.finish()?.into_inner();
         package.extend_from_slice(key.sign(&package).as_ref());
         let pin = format!(
-            "test.ggf:{}:{:x}:{}:{:x}",
+            "test.ggf:{}:{}:{}:{}",
             STANDARD.encode(key.public_key()),
-            Sha256::digest(worker),
+            hex(&Sha256::digest(worker)),
             package.len(),
-            Sha256::digest(&package)
+            hex(&Sha256::digest(&package))
         );
         let install = |pin: &str, bytes: &[u8]| {
             ensure(dir.path(), pin, |archive, output| {
                 assert_eq!(archive.name, "test.ggf");
                 assert_eq!(archive.size, package.len() as u64);
-                assert_eq!(archive.sha256, format!("{:x}", Sha256::digest(&package)));
+                assert_eq!(archive.sha256, hex(&Sha256::digest(&package)));
                 output.write_all(bytes).map_err(|e| e.to_string())
             })
         };
         let path = install(&pin, &package)?;
         assert_eq!(fs::read(&path)?, worker);
         assert_eq!(ensure(dir.path(), &pin, |_, _| Err("offline".into()))?, path);
-        let other = pin.replace(&format!("{:x}", Sha256::digest(worker)), &format!("{:064}", 1));
+        let other = pin.replace(&hex(&Sha256::digest(worker)), &format!("{:064}", 1));
         assert!(install(&other, &package).is_err());
         assert_eq!(fs::read(&path)?, worker);
         fs::write(&path, b"changed")?;

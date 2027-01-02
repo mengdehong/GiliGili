@@ -550,7 +550,7 @@ fn find_by_test_id(batch: &MountBatch, test_id: &str) -> Result<u32> {
         .ok_or("node missing")
 }
 
-fn props_of<'a>(batch: &'a MountBatch, target: u32) -> Result<&'a ViewProps> {
+fn props_of(batch: &MountBatch, target: u32) -> Result<&ViewProps> {
     batch
         .items
         .iter()
@@ -561,7 +561,7 @@ fn props_of<'a>(batch: &'a MountBatch, target: u32) -> Result<&'a ViewProps> {
         .ok_or("props missing")
 }
 
-fn style_of<'a>(batch: &'a MountBatch, target: u32) -> Result<&'a nsh_core::ViewStyle> {
+fn style_of(batch: &MountBatch, target: u32) -> Result<&nsh_core::ViewStyle> {
     batch
         .items
         .iter()

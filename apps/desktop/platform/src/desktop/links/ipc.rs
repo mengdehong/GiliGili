@@ -236,7 +236,13 @@ fn socket_name() -> io::Result<String> {
     session.update(display.as_encoded_bytes());
     session.update(b"\0");
     session.update(env::var_os("WAYLAND_DISPLAY").unwrap_or_default().as_encoded_bytes());
-    Ok(format!("giligili.{uid}.{:x}.links", session.finalize()))
+    let digest = session.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(format!("giligili.{uid}.{hex}.links"))
 }
 
 #[cfg(target_os = "linux")]

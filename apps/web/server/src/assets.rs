@@ -171,6 +171,16 @@ pub async fn serve(State(app): State<App>, mut req: Request) -> Response {
 async fn disk(dir: &std::path::Path, req: Request) -> Response {
     match ServeDir::new(dir).try_call(req).await {
         Ok(response) => response.map(Body::new),
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound
+                    | std::io::ErrorKind::PermissionDenied
+                    | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            StatusCode::NOT_FOUND.into_response()
+        }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
