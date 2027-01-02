@@ -109,7 +109,7 @@ def cache_root():
 def cache_lock(directory):
     directory.parent.mkdir(parents=True, exist_ok=True)
     with directory.with_suffix(".lock").open("a+b") as lock:
-        if OS == "windows":
+        if os.name == "nt":
             import msvcrt
 
             lock.seek(0)

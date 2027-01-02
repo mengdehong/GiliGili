@@ -323,8 +323,9 @@ class AndroidTests(unittest.TestCase):
             physical.capture(["shell", "input", "keyevent", "HOME"])
         emulator = a.Device(a.Target("emulator-5588", False, 5097))
         self.assertIn("-s", emulator.command())
-        self.assertTrue(
-            emulator.env["ANDROID_USER_HOME"].endswith("outputs/mobile/runtime/android")
+        self.assertEqual(
+            Path(emulator.env["ANDROID_USER_HOME"]),
+            Path("outputs/mobile/runtime/android").absolute(),
         )
         self.assertTrue(adb.allowed_url(LINK))
         for link in [
