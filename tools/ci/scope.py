@@ -42,7 +42,7 @@ IGNORED = {
 
 
 def bench_jobs(path):
-    if path.startswith(("platform/macos/", "macos/")) or path in {
+    if path.startswith("platform/macos/") or path in {
         "showcase/macos.py",
         "showcase/playback.py",
         "showcase/danmaku.py",
@@ -111,16 +111,18 @@ def affected(path):
     if path.startswith("tools/bench/"):
         return bench_jobs(path.removeprefix("tools/bench/"))
     if path in {
-        "scripts/xtask",
-        "tools/xtask/mpv.py",
-        "tools/xtask/bundle/__init__.py",
+        "scripts/packaging",
+        "tools/packaging/mpv.py",
+        "tools/packaging/interpolation.py",
+        "tools/packaging/requirements.txt",
+        "tools/packaging/bundle/__init__.py",
     }:
         return DESKTOP
-    if path.startswith("tools/xtask/"):
+    if path.startswith("tools/packaging/"):
         for platform in DESKTOP:
-            if path == f"tools/xtask/bundle/{platform}.py":
+            if path == f"tools/packaging/bundle/{platform}.py":
                 return {platform}
-        if path == "tools/xtask/bundle/linux_deps.py":
+        if path == "tools/packaging/bundle/linux_deps.py":
             return {"linux"}
         return {"linux", "windows"}
     if path.startswith(("apps/desktop/", "scripts/desktop/")):
@@ -158,7 +160,7 @@ def classify(path):
             "shared/",
             "ui/gpui/",
             "vendor/",
-            "tools/xtask/bundle/",
+            "tools/packaging/bundle/",
             "scripts/desktop/macos/",
             "scripts/desktop/windows/",
             "scripts/desktop/linux/libmpv-",
@@ -167,7 +169,9 @@ def classify(path):
         "Cargo.toml",
         "Cargo.lock",
         "rust-toolchain.toml",
-        "tools/xtask/mpv.py",
+        "tools/packaging/mpv.py",
+        "tools/packaging/interpolation.py",
+        "tools/packaging/requirements.txt",
         "scripts/libmpv-sources",
         "scripts/desktop/build-libmpv",
         "scripts/desktop/fetch-source",

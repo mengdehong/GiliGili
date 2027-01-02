@@ -57,7 +57,7 @@ def status_detail(output):
 
 @cache
 def probe_binary():
-    source = Path(__file__).resolve().parents[2] / "macos/probe.swift"
+    source = Path(__file__).with_name("probe.swift")
     root = Path.home() / ".cache/GiliGili/bench"
     binary = root / ("probe-" + sha256_file(source))
     if not binary.is_file():

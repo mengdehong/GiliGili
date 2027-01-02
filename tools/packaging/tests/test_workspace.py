@@ -1,7 +1,7 @@
 import tomllib
 import unittest
 
-from tools.xtask import ROOT
+from tools.packaging import ROOT
 
 ALLOWED = {
     "giligili": [

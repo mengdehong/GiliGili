@@ -1,64 +1,23 @@
 import base64
-import secrets
-from hashlib import sha256, sha512
+from hashlib import sha256
 from io import BytesIO
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from . import ensure
 
-P = 2**255 - 19
-L = 2**252 + 27742317777372353535851937790883648493
-D = -121665 * pow(121666, -1, P) % P
-X = 15112221349535400772501151409588531511454012693041857206046113283949847762202
-Y = 4 * pow(5, -1, P) % P
-BASE = (X, Y, 1, X * Y % P)
-
-
-def add(left, right):
-    x, y, z, t = left
-    u, v, w, s = right
-    a = (y - x) * (v - u) % P
-    b = (y + x) * (v + u) % P
-    c = 2 * D * t * s % P
-    d = 2 * z * w % P
-    e, f, g, h = b - a, d - c, d + c, b + a
-    return e * f % P, g * h % P, f * g % P, e * h % P
-
-
-def encoded_multiple(scalar):
-    point = (0, 1, 1, 0)
-    for bit in range(254, -1, -1):
-        point = add(point, point)
-        if scalar >> bit & 1:
-            point = add(point, BASE)
-    x, y, z, _ = point
-    inverse = pow(z, -1, P)
-    return (y * inverse % P | (x * inverse % P & 1) << 255).to_bytes(32, "little")
-
-
-def hash_scalar(prefix, message):
-    digest = sha512(prefix)
-    digest.update(message)
-    return int.from_bytes(digest.digest(), "little") % L
-
-
-def sign(seed, message):
-    ensure(len(seed) == 32, "Invalid key")
-    expanded = sha512(seed).digest()
-    secret = (int.from_bytes(expanded[:32], "little") & (2**254 - 8)) | 2**254
-    public = encoded_multiple(secret)
-    nonce = hash_scalar(expanded[32:], message)
-    r = encoded_multiple(nonce)
-    s = (nonce + hash_scalar(r + public, message) * secret) % L
-    return public, r + s.to_bytes(32, "little")
-
 
 def write_package(target, archive):
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    except ModuleNotFoundError as error:
+        raise RuntimeError(
+            "Install signing dependencies with python -m pip install -r tools/packaging/requirements.txt"
+        ) from error
+    key = Ed25519PrivateKey.generate()
     payload = archive.getvalue()
-    public, signature = sign(secrets.token_bytes(32), payload)
-    data = payload + signature
+    data = payload + key.sign(payload)
     target.write_bytes(data)
-    return base64.b64encode(public).decode(), data
+    return base64.b64encode(key.public_key().public_bytes_raw()).decode(), data
 
 
 def pack_frontend(binary, target):

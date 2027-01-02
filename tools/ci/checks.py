@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 from . import scope
 
-TOOLS = ("tools/ci", "tools/xtask", "tools/bench")
+TOOLS = ("tools/ci", "tools/packaging", "tools/bench")
 ANDROID = "aarch64-linux-android"
 
 

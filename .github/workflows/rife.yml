@@ -28,8 +28,13 @@ jobs:
       - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c
         with:
           python-version: '3.12'
+      - &signing
+        id: signing
+        uses: ./.github/actions/setup-signing
       - &build
         name: Build and sign component
+        env:
+          PYTHONPATH: ${{ steps.signing.outputs.path }}
         shell: bash
         run: bash scripts/desktop/build-rife
       - &upload
@@ -63,5 +68,6 @@ jobs:
           $mingwBin = Join-Path $env:MSYS2_LOCATION "MINGW64/bin"
           $mingwBin >> $env:GITHUB_PATH
           "MINGW_BIN=$mingwBin" >> $env:GITHUB_ENV
+      - *signing
       - *build
       - *upload

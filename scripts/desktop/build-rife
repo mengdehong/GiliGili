@@ -49,4 +49,4 @@ else
 fi
 
 name="rife-${RUNNER_OS,,}-x64.ggf"
-"$python" -B -m tools.xtask pack-rife "$root/$worker" "$root" "$name"
+"$python" -B -m tools.packaging pack-rife "$root/$worker" "$root" "$name"

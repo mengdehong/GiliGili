@@ -24,7 +24,7 @@ def download(directory, name, url, checksum):
 def run(args):
     ensure(
         len(args) >= 4,
-        "Usage: xtask bundle <macos|linux|windows> <executable> <output> <resources> [app destination | mpv directory mingw bin [msix]]",
+        "Usage: packaging bundle <macos|linux|windows> <executable> <output> <resources> [app destination | mpv directory mingw bin [msix]]",
     )
     platform, binary, output, resources, *extra = args
     version = (Path(resources) / "release-version").read_text("utf-8").strip()

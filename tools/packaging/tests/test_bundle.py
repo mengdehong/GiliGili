@@ -2,8 +2,8 @@ import unittest
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from tools.xtask import SCRIPTS
-from tools.xtask.bundle import linux_deps, macos
+from tools.packaging import SCRIPTS
+from tools.packaging.bundle import linux_deps, macos
 
 
 class BundleTests(unittest.TestCase):

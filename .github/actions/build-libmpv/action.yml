@@ -46,7 +46,7 @@ runs:
       uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
       with:
         path: ${{ env.MPV_DIR }}
-        key: libmpv-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/libmpv-sources', 'scripts/desktop/build-libmpv', 'scripts/desktop/fetch-source', 'tools/xtask/mpv.py', format('scripts/desktop/{0}/libmpv-*', steps.playback-deps.outputs.platform)) }}
+        key: libmpv-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/libmpv-sources', 'scripts/desktop/build-libmpv', 'scripts/desktop/fetch-source', 'tools/packaging/mpv.py', format('scripts/desktop/{0}/libmpv-*', steps.playback-deps.outputs.platform)) }}
 
     - name: Install macOS playback build tools
       if: steps.library.outputs.cache-hit != 'true' && runner.os == 'macOS' && runner.arch == 'ARM64' && runner.environment == 'github-hosted'
@@ -103,9 +103,9 @@ runs:
           export GILIGILI_SOURCE_CACHE="$RUNNER_TEMP/mpv-sources"
         fi
         if [[ $RUNNER_OS == Windows ]]; then
-          python -B -m tools.xtask build-libmpv "${{ steps.playback-deps.outputs.root }}"
+          python -B -m tools.packaging build-libmpv "${{ steps.playback-deps.outputs.root }}"
         else
-          scripts/xtask build-libmpv "${{ steps.playback-deps.outputs.root }}"
+          scripts/packaging build-libmpv "${{ steps.playback-deps.outputs.root }}"
         fi
 
     - name: Save playback library before building the app

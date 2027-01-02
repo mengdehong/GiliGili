@@ -48,10 +48,10 @@ fn prepare_mpv() {
 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     for source in [
-        "tools/xtask/mpv.py",
-        "tools/xtask/process.py",
-        "tools/xtask/__main__.py",
-        "tools/xtask/__init__.py",
+        "tools/packaging/mpv.py",
+        "tools/packaging/process.py",
+        "tools/packaging/__main__.py",
+        "tools/packaging/__init__.py",
         "scripts/desktop/build-libmpv",
         "scripts/libmpv-sources",
         #[cfg(target_os = "macos")]
@@ -88,7 +88,7 @@ fn prepare_mpv() {
         return;
     }
     let result = std::process::Command::new("python3")
-        .args(["-B", "-m", "tools.xtask", "prepare-libmpv"])
+        .args(["-B", "-m", "tools.packaging", "prepare-libmpv"])
         .current_dir(root)
         .output();
     let error = match result {

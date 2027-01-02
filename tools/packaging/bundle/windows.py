@@ -101,7 +101,7 @@ def bundle(spec, mpv_dir, mingw, msix=None):
                 sys.executable,
                 "-B",
                 "-c",
-                "import sys; from pathlib import Path; from tools.xtask.mpv import verify_api; verify_api(Path(sys.argv[1]))",
+                "import sys; from pathlib import Path; from tools.packaging.mpv import verify_api; verify_api(Path(sys.argv[1]))",
                 payload / "libmpv-2.dll",
                 cwd=ROOT,
             )

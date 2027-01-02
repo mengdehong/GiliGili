@@ -189,7 +189,7 @@ def publish(url, commit, assets, tag, dry_run):
 def run(args):
     ensure(
         len(args) >= 4,
-        "Usage: xtask aur <deps|build|dry-run|publish> <owner/repository> <commit> <directory> [stable tag]",
+        "Usage: packaging aur <deps|build|dry-run|publish> <owner/repository> <commit> <directory> [stable tag]",
     )
     action, repository, commit, directory, *rest = args
     validate_repository(repository)

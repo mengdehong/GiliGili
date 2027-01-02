@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from tools.xtask import github
+from tools.packaging import github
 
 
 class GitHubTests(unittest.TestCase):

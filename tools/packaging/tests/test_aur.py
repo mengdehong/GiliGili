@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.xtask import aur
+from tools.packaging import aur
 
 
 class AurTests(unittest.TestCase):
@@ -36,7 +36,7 @@ class AurTests(unittest.TestCase):
 
         def make(*args, cwd):
             recipe = (cwd / "PKGBUILD").read_text("utf-8")
-            self.assertIn('scripts/xtask build-libmpv "$srcdir/mpv"', recipe)
+            self.assertIn('scripts/packaging build-libmpv "$srcdir/mpv"', recipe)
             self.assertIn("#commit=" + "a" * 40, recipe)
             self.assertEqual(
                 args,

@@ -185,10 +185,11 @@ print('probe {"Max UI delay ms": 3.5}',end='')"""
         for f in files:
             self.assertEqual((binary.parent / f.name).read_bytes(), b"new")
 
-    def test_bundle_python_xtask(self):
+    def test_bundle_python_packaging(self):
         def fake(cmd):
             self.assertEqual(
-                cmd[:6], [sys.executable, "-B", "-m", "tools.xtask", "bundle", d.HOST]
+                cmd[:6],
+                [sys.executable, "-B", "-m", "tools.packaging", "bundle", d.HOST],
             )
             cmd[7].write_bytes(b"x" * 42)
 

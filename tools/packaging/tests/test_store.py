@@ -9,7 +9,7 @@ from threading import Thread
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from tools.xtask import store
+from tools.packaging import store
 
 
 class StoreTests(unittest.TestCase):

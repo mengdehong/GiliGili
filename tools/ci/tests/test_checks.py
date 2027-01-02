@@ -85,7 +85,7 @@ class CheckTests(unittest.TestCase):
                     self.assertEqual(
                         execute.call_args.args[0], ["ruff", *flags, *checks.TOOLS]
                     )
-            (root / "tools/xtask/bad.py").write_text("def broken(")
+            (root / "tools/packaging/bad.py").write_text("def broken(")
             with self.assertRaises(ValueError):
                 checks.python_checks("clippy", root, env)
 

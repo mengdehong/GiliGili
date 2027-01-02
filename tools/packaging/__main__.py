@@ -52,7 +52,7 @@ def main(args):
             github.stage(repository, branch, commit, Path(destination), *rest)
         case _:
             raise ValueError(
-                "Usage: xtask stage <repository> <branch> <commit> <destination> [platforms] | xtask store | xtask aur ... | xtask bundle ... | xtask build-libmpv <directory> | xtask pack-frontend <binary> <target> | xtask pack-rife <binary> <source> <target>"
+                "Usage: packaging stage <repository> <branch> <commit> <destination> [platforms] | packaging store | packaging aur ... | packaging bundle ... | packaging build-libmpv <directory> | packaging pack-frontend <binary> <target> | packaging pack-rife <binary> <source> <target>"
             )
 
 

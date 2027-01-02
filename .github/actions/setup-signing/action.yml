@@ -1,0 +1,17 @@
+name: Set up component signing
+description: Install the signing library for packaging and its tests
+outputs:
+  path:
+    description: Python module directory for signing
+    value: ${{ steps.install.outputs.path }}
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      run: |
+        python=python3
+        if [[ $RUNNER_OS == Windows ]]; then python=python; fi
+        dir="$RUNNER_TEMP/component-signing"
+        "$python" -m pip install --only-binary=:all: --target "$dir" -r tools/packaging/requirements.txt
+        echo "path=$dir" >> "$GITHUB_OUTPUT"

@@ -58,8 +58,12 @@ jobs:
           filter: blob:none
       - name: Check release draft visibility and asset validation
         run: bash .github/test-release
+      - &signing
+        id: signing
+        uses: ./.github/actions/setup-signing
       - id: select
         env:
+          PYTHONPATH: ${{ steps.signing.outputs.path }}
           SCOPE: ${{ inputs.scope }}
           BEFORE: ${{ github.event.before }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -67,7 +71,7 @@ jobs:
           scripts/ci version check
           scripts/ci scope >> "$GITHUB_OUTPUT"
           python3 -B -m unittest discover -s tools/ci/tests -t .
-          python3 -B -m unittest discover -s tools/xtask/tests -t .
+          python3 -B -m unittest discover -s tools/packaging/tests -t .
       - name: Select local runners
         id: route
         shell: bash
@@ -314,11 +318,14 @@ jobs:
       - *install-rust
       - *cache-rust
 
+      - *signing
       - name: Check packaging tools
+        env: &signing-env
+          PYTHONPATH: ${{ steps.signing.outputs.path }}
         run: |
-          python -B -c "import tools.xtask.bundle.windows"
+          python -B -c "import tools.packaging.bundle.windows"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -B -m unittest discover -s tools/xtask/tests -t .
+          python -B -m unittest discover -s tools/packaging/tests -t .
       - name: Test portable desktop instances
         run: cargo test --profile ci --locked -p giligili --test portable
 
@@ -345,8 +352,10 @@ jobs:
       - name: Check desktop client
         run: cargo check --profile ci --locked -p giligili
 
+      - *signing
       - name: Test macOS packaging
-        run: python3 -B -m unittest discover -s tools/xtask/tests -t .
+        env: *signing-env
+        run: python3 -B -m unittest discover -s tools/packaging/tests -t .
 
   bench-linux:
     needs: scope
@@ -371,7 +380,7 @@ jobs:
       - name: Test bench on macOS
         run: |
           python3 -B -m unittest discover -s tools/bench/tests -t .
-          xcrun --sdk macosx swiftc -typecheck -parse-as-library tools/bench/macos/probe.swift
+          xcrun --sdk macosx swiftc -typecheck -parse-as-library tools/bench/platform/macos/probe.swift
 
   bench-windows:
     needs: scope

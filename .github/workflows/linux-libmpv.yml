@@ -54,7 +54,7 @@ jobs:
         uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: ${{ env.MPV_DIR }}
-          key: libmpv-v2-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/libmpv-sources', 'scripts/desktop/build-libmpv', 'scripts/desktop/fetch-source', 'tools/xtask/mpv.py', 'scripts/desktop/linux/libmpv-*') }}
+          key: libmpv-v2-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/libmpv-sources', 'scripts/desktop/build-libmpv', 'scripts/desktop/fetch-source', 'tools/packaging/mpv.py', 'scripts/desktop/linux/libmpv-*') }}
 
       - name: Install Linux libmpv build dependencies
         if: steps.library.outputs.cache-hit != 'true'

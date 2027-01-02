@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from tools.xtask import mpv
+from tools.packaging import mpv
 
 
 class MpvTests(unittest.TestCase):

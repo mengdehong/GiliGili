@@ -110,7 +110,7 @@ def bundle_package(binary, resources):
                     sys.executable,
                     "-B",
                     "-m",
-                    "tools.xtask",
+                    "tools.packaging",
                     "bundle",
                     HOST,
                     binary,

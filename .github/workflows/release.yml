@@ -632,7 +632,7 @@ jobs:
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: ~/.cache/GiliGili/xkbcommon
-          key: appimage-xkbcommon-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ hashFiles('tools/xtask/bundle/linux.py') }}
+          key: appimage-xkbcommon-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ hashFiles('tools/packaging/bundle/linux.py') }}
 
       - name: Install libxkbcommon build tools
         if: steps.xkbcommon.outputs.cache-hit != 'true'
@@ -641,7 +641,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           if [[ "$RUNNER_ENVIRONMENT" == "self-hosted" ]]; then
-            sha=$(python3 -B -c 'from tools.xtask.bundle.linux import XKBCOMMON_SHA256; print(XKBCOMMON_SHA256)')
+            sha=$(python3 -B -c 'from tools.packaging.bundle.linux import XKBCOMMON_SHA256; print(XKBCOMMON_SHA256)')
             if [[ -n "$sha" && -f "$HOME/.cache/GiliGili/xkbcommon/$(uname -m)-$sha/libxkbcommon.so.0" ]]; then
               exit 0
             fi
@@ -683,7 +683,7 @@ jobs:
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: ${{ runner.temp }}/appimage-tools
-          key: appimage-tools-${{ env.RUST_TARGET }}-${{ hashFiles('tools/xtask/bundle/linux.py') }}
+          key: appimage-tools-${{ env.RUST_TARGET }}-${{ hashFiles('tools/packaging/bundle/linux.py') }}
           restore-keys: appimage-tools-${{ env.RUST_TARGET }}-
 
       - &frontends
@@ -730,7 +730,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          scripts/xtask bundle linux "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
+          scripts/packaging bundle linux "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 
       - name: Test playback with packaged libmpv
         if: steps.installer.outputs.restored != 'true'
@@ -936,7 +936,7 @@ jobs:
           }
           $msix = @()
           if ($env:WINDOWS_MSIX_NAME) { $msix += "dist/$env:WINDOWS_MSIX_NAME" }
-          python -B -m tools.xtask bundle windows "$env:RELEASE_BINARY" "dist/$env:ARTIFACT_NAME" "$env:RELEASE_RESOURCES" "$env:MPV_DIR" "$env:MINGW_BIN" @msix
+          python -B -m tools.packaging bundle windows "$env:RELEASE_BINARY" "dist/$env:ARTIFACT_NAME" "$env:RELEASE_RESOURCES" "$env:MPV_DIR" "$env:MINGW_BIN" @msix
 
       - name: Verify portable storage and upgrade
         shell: pwsh
@@ -1044,7 +1044,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          scripts/xtask bundle macos "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
+          scripts/packaging bundle macos "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 
       - name: Verify macOS DMG and bundled playback library
         if: steps.installer.outputs.restored != 'true'
@@ -1191,7 +1191,7 @@ jobs:
         shell: bash
         run: |
           install -d -o packager "$BUILDDIR" "$CARGO_HOME" /home/packager/.cache/GiliGili/libmpv target dist
-          runuser -u packager -- scripts/xtask aur deps "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$PWD/dist"
+          runuser -u packager -- scripts/packaging aur deps "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$PWD/dist"
           arch_mpv_deps=$(pkg-config --modversion lcms2 zimg fribidi harfbuzz freetype2 fontconfig gnutls libva vdpau alsa libpulse | tr -d '\r' | paste -sd- -)
           printf 'ARCH_MPV_DEPS=%s\nCARGO_TARGET_DIR=%s/target\n' "$arch_mpv_deps" "$PWD" >> "$GITHUB_ENV"
 
@@ -1199,13 +1199,13 @@ jobs:
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           path: /home/packager/.cache/GiliGili/libmpv
-          key: libmpv-arch-x86_64-${{ env.ARCH_MPV_DEPS }}-${{ hashFiles('scripts/libmpv-sources', 'scripts/desktop/build-libmpv', 'scripts/desktop/fetch-source', 'tools/xtask/mpv.py', 'scripts/desktop/linux/libmpv-*') }}
+          key: libmpv-arch-x86_64-${{ env.ARCH_MPV_DEPS }}-${{ hashFiles('scripts/libmpv-sources', 'scripts/desktop/build-libmpv', 'scripts/desktop/fetch-source', 'tools/packaging/mpv.py', 'scripts/desktop/linux/libmpv-*') }}
 
       - name: Build Arch package and AUR recipes
         shell: bash
         run: |
           chown -R packager:packager "$CARGO_HOME" "$CARGO_TARGET_DIR" /home/packager/.cache
-          runuser -u packager -- scripts/xtask aur build "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$PWD/dist"
+          runuser -u packager -- scripts/packaging aur build "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$PWD/dist"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

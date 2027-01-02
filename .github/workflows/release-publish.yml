@@ -128,7 +128,7 @@ jobs:
         run: |
           commit=$(git rev-parse HEAD)
           packages=$RUNNER_TEMP/giligili-release
-          scripts/xtask stage \
+          scripts/packaging stage \
             "$GITHUB_REPOSITORY" "$DEFAULT_BRANCH" "$commit" "$packages" "$PLATFORMS" >> "$GITHUB_OUTPUT"
 
       - name: Upload verified AUR recipes
@@ -403,4 +403,4 @@ jobs:
           printf -v GIT_SSH_COMMAND 'ssh -F /dev/null -i %q -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%q' \
             "$ssh_dir/key" "$PWD/scripts/desktop/aur/known_hosts"
           export GIT_SSH_COMMAND
-          scripts/xtask aur publish "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$RUNNER_TEMP/giligili-release" "$RELEASE_TAG"
+          scripts/packaging aur publish "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$RUNNER_TEMP/giligili-release" "$RELEASE_TAG"

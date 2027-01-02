@@ -20,7 +20,7 @@ prepare() {
 build() {
     cd "$srcdir/$pkgname"
     rm -rf "$srcdir/mpv"
-    scripts/xtask build-libmpv "$srcdir/mpv"
+    scripts/packaging build-libmpv "$srcdir/mpv"
     export MPV_DIR="$srcdir/mpv/build"
     cargo build --frozen --profile "$_cargo_profile" --package giligili --bin giligili
 }
