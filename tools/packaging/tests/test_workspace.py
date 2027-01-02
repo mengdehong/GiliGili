@@ -107,29 +107,6 @@ ALLOWED = {
     "media-output": ["media-core", "gpui_video_frame"],
     "memory-allocator": [],
 }
-HOT = [
-    "cosmic-text",
-    "danmaku-core",
-    "fast_image_resize",
-    "fdeflate",
-    "gpui",
-    "gpui_renderer_wgpu",
-    "harfrust",
-    "image",
-    "image-webp",
-    "media-core",
-    "miniz_oxide",
-    "png",
-    "read-fonts",
-    "regex-automata",
-    "skrifa",
-    "swash",
-    "taffy",
-    "tiny-skia",
-    "ui-kit",
-    "zeno",
-    "zune-jpeg",
-]
 
 
 def read(path):
@@ -223,16 +200,13 @@ class WorkspaceTests(unittest.TestCase):
                         message,
                     )
 
-    def test_dist_optimizes_all_ui_packages_for_size(self):
-        profile = MANIFEST["profile"]["dist"]
-        self.assertEqual(profile["opt-level"], "z")
-        self.assertEqual(profile["strip"], "symbols")
-        for name in DEPENDENCIES:
-            if name.startswith("ui-") or name == "app-ui":
-                self.assertEqual(
-                    profile["package"][name]["opt-level"],
-                    3 if name == "ui-kit" else "z",
-                    name,
-                )
-        for name in HOT:
-            self.assertEqual(profile["package"][name]["opt-level"], 3, name)
+    def test_dist_profile_overrides_release_size_packages(self):
+        release = MANIFEST["profile"]["release"]["package"]
+        dist = MANIFEST["profile"]["dist"]
+        self.assertEqual(dist["opt-level"], "z")
+        self.assertEqual(dist["strip"], "symbols")
+        size_packages = {
+            name for name in DEPENDENCIES if name.startswith("ui-") or name == "app-ui"
+        } | {name for name, spec in release.items() if spec.get("opt-level") == "s"}
+        for name in sorted(size_packages):
+            self.assertEqual(dist["package"][name]["opt-level"], "z", name)

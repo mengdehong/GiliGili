@@ -1148,14 +1148,14 @@ mod tests {
 
         let mut cx = Context::from_waker(Waker::noop());
         let _background = hold_workers(&exec.background, 2);
-        let mut update = pin!(client.check_update(
-            "0.1.0".into(),
-            UpdatePlatform::Android,
-            UpdateChannel::Stable,
-            Some(PackageKind::AndroidArm64Apk),
-        ));
-        assert!(update.as_mut().poll(&mut cx).is_pending());
         {
+            let mut update = pin!(client.check_update(
+                "0.1.0".into(),
+                UpdatePlatform::Android,
+                UpdateChannel::Stable,
+                Some(PackageKind::AndroidArm64Apk),
+            ));
+            assert!(update.as_mut().poll(&mut cx).is_pending());
             let state = exec.background.state.0.lock().unwrap();
             assert_eq!(state.queue.len(), 1);
             assert_eq!(exec.foreground.state.0.lock().unwrap().spawned, 0);
@@ -1312,50 +1312,127 @@ mod tests {
         assert!(db.is_file());
         assert!(queue.snapshot("").unwrap().rows.is_empty());
         drop(queue);
-        drop(client);
 
-        let reopened =
-            futures_executor::block_on(open_with_replay(dir.files(), dir.cache(), true, true))
-                .unwrap();
-        assert!(!storage::offline::Queue::has_entries());
-        let wal = dir.files().join("giligili/data/offline.sqlite3-wal");
-        let _ = std::fs::remove_file(&wal);
-        reopened.start_downloads();
-        assert!(!wal.exists());
-        assert!(reopened.downloads().is_some());
+        let app = client.app().clone();
+        drop(client);
+        drop(PROCESS.lock().unwrap().take());
+        {
+            let lazy = DownloadsHandle::new(app.clone(), false, false);
+            lazy.start();
+            assert!(matches!(
+                &*lazy.slot.state.lock().unwrap(),
+                DownloadsState::Opening(pending) if !pending.started
+            ));
+            assert!(lazy.get().is_some());
+        }
+        {
+            let eager = DownloadsHandle::new(app, false, true);
+            eager.start();
+            assert!(!matches!(
+                &*eager.slot.state.lock().unwrap(),
+                DownloadsState::Opening(pending) if !pending.started
+            ));
+            assert!(eager.get().is_some());
+        }
     }
 
     #[test]
-    fn worker_pool_retires_idle_threads_and_respawns_on_demand() {
+    fn worker_pool_scales_for_concurrent_bursts_and_retires_idle_workers() {
         use std::sync::mpsc;
 
+        const TIMEOUT: Duration = Duration::from_secs(2);
         let (_dir, client) = client();
         let joiner = Arc::new(WorkerJoiner::default());
         let pool = WorkerPool::with_timeout(
             client.app(),
-            "giligili-test-idle",
+            "giligili-test-burst",
             2,
             8,
-            Duration::from_millis(50),
+            Duration::from_millis(120),
             joiner,
         );
-        let (tx, rx) = mpsc::channel();
+        assert_eq!(pool.state.0.lock().unwrap().spawned, 0);
+
+        let (done_tx, done_rx) = mpsc::channel();
         pool.submit(Box::new(move |_| {
-            let _ = tx.send(1);
+            let _ = done_tx.send(1);
         }))
         .unwrap();
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        assert_eq!(done_rx.recv_timeout(TIMEOUT).unwrap(), 1);
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        while pool.state.0.lock().unwrap().idle != 1 && std::time::Instant::now() < deadline {
+            thread::yield_now();
+        }
+        assert_eq!(pool.state.0.lock().unwrap().idle, 1);
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release, wait) = async_channel::bounded::<()>(1);
+        for _ in 0..2 {
+            let started = started_tx.clone();
+            let wait = wait.clone();
+            pool.submit(Box::new(move |_| {
+                let _ = started.send(());
+                let _ = wait.recv_blocking();
+            }))
+            .unwrap();
+        }
+        started_rx.recv_timeout(TIMEOUT).unwrap();
+        started_rx.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!(pool.state.0.lock().unwrap().spawned, 2);
+        drop(release);
+
+        let deadline = std::time::Instant::now() + TIMEOUT;
         while pool.state.0.lock().unwrap().spawned != 0 && std::time::Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(pool.state.0.lock().unwrap().spawned, 0);
 
-        let (tx, rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
         pool.submit(Box::new(move |_| {
-            let _ = tx.send(2);
+            let _ = done_tx.send(2);
         }))
         .unwrap();
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
+        assert_eq!(done_rx.recv_timeout(TIMEOUT).unwrap(), 2);
+    }
+
+    #[test]
+    fn worker_pool_enforces_capacity_and_evicts_oldest_on_force_submit() {
+        use std::sync::mpsc;
+
+        const TIMEOUT: Duration = Duration::from_secs(2);
+        let (_dir, client) = client();
+        let joiner = Arc::new(WorkerJoiner::default());
+        let pool = WorkerPool::new(client.app(), "giligili-test-cap", 1, 2, joiner);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release, wait) = async_channel::bounded::<()>(1);
+        pool.submit(Box::new(move |_| {
+            let _ = started_tx.send(());
+            let _ = wait.recv_blocking();
+        }))
+        .unwrap();
+        started_rx.recv_timeout(TIMEOUT).unwrap();
+
+        let order = Arc::new(Mutex::new(Vec::new()));
+        for id in [1, 2] {
+            let order = order.clone();
+            pool.submit(Box::new(move |_| {
+                order.lock().unwrap().push(id);
+            }))
+            .unwrap();
+        }
+        assert!(pool.submit(Box::new(|_| {})).is_err());
+
+        let order_3 = order.clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        assert!(
+            pool.force_submit(Box::new(move |_| {
+                order_3.lock().unwrap().push(3);
+                let _ = done_tx.send(());
+            }))
+            .unwrap()
+        );
+        drop(release);
+        done_rx.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!(*order.lock().unwrap(), vec![2, 3]);
     }
 }

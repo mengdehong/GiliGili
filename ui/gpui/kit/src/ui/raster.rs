@@ -306,17 +306,21 @@ fn resize_with(resizer: &mut Resizer, image: DynamicImage, size: CoverSize, fit:
     let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Hamming));
     match image {
         DynamicImage::ImageRgb8(rgb) => {
-            if let Ok(src) = TypedImageRef::<pixels::U8x3>::from_buffer(src_width, src_height, rgb.as_raw())
-                && let Ok(view) = TypedCroppedImage::new(src, region.left, region.top, region.width, region.height)
+            if let Ok(src) =
+                TypedImageRef::<pixels::U8x3>::from_buffer(src_width, src_height, rgb.as_raw())
+                && let Ok(view) =
+                    TypedCroppedImage::new(src, region.left, region.top, region.width, region.height)
             {
                 let mut output = image::RgbImage::new(width, height);
-                if let Ok(mut dst) = TypedImage::<pixels::U8x3>::from_buffer(width, height, output.as_mut())
+                if let Ok(mut dst) =
+                    TypedImage::<pixels::U8x3>::from_buffer(width, height, output.as_mut())
                     && resizer.resize_typed(&view, &mut dst, &options).is_ok()
                 {
                     return DynamicImage::ImageRgb8(output);
                 }
             }
-            let cropped = image::imageops::crop_imm(&rgb, region.left, region.top, region.width, region.height);
+            let cropped =
+                image::imageops::crop_imm(&rgb, region.left, region.top, region.width, region.height);
             DynamicImage::ImageRgb8(image::imageops::resize(
                 &*cropped,
                 width,
@@ -326,11 +330,14 @@ fn resize_with(resizer: &mut Resizer, image: DynamicImage, size: CoverSize, fit:
         }
         other => {
             let rgba = other.into_rgba8();
-            if let Ok(src) = TypedImageRef::<pixels::U8x4>::from_buffer(src_width, src_height, rgba.as_raw())
-                && let Ok(view) = TypedCroppedImage::new(src, region.left, region.top, region.width, region.height)
+            if let Ok(src) =
+                TypedImageRef::<pixels::U8x4>::from_buffer(src_width, src_height, rgba.as_raw())
+                && let Ok(view) =
+                    TypedCroppedImage::new(src, region.left, region.top, region.width, region.height)
             {
                 let mut output = RgbaImage::new(width, height);
-                if let Ok(mut dst) = TypedImage::<pixels::U8x4>::from_buffer(width, height, output.as_mut())
+                if let Ok(mut dst) =
+                    TypedImage::<pixels::U8x4>::from_buffer(width, height, output.as_mut())
                     && resizer.resize_typed(&view, &mut dst, &options).is_ok()
                 {
                     return DynamicImage::ImageRgba8(output);
@@ -593,5 +600,42 @@ mod tests {
         let long_png = encoded(&DynamicImage::new_rgb8(16, 9000), ImageFormat::Png);
         let decoded = decode(&long_png, |_| (size, Fit::Top)).unwrap();
         assert_eq!(decoded.dimensions, (16, 9000));
+    }
+
+    #[test]
+    fn resize_crops_rgb_and_rgba_to_target_region() {
+        let size = cover_size(px(16.), px(16.), 1.);
+        let rgb = image::RgbImage::from_fn(64, 128, |_, y| {
+            if y < 64 {
+                image::Rgb([255, 0, 0])
+            } else {
+                image::Rgb([0, 0, 255])
+            }
+        });
+        let resized_rgb = resize(rgb.into(), size, Fit::Top).into_rgb8();
+        assert_eq!(resized_rgb.dimensions(), (16, 16));
+        assert!(resized_rgb.pixels().all(|p| p.0 == [255, 0, 0]));
+
+        let rgba = RgbaImage::from_fn(64, 128, |_, y| {
+            if y < 64 {
+                Rgba([255, 0, 0, 255])
+            } else {
+                Rgba([0, 0, 255, 255])
+            }
+        });
+        let resized_rgba = resize(rgba.into(), size, Fit::Top).into_rgba8();
+        assert_eq!(resized_rgba.dimensions(), (16, 16));
+        assert!(resized_rgba.pixels().all(|p| p.0 == [255, 0, 0, 255]));
+
+        let wide = image::RgbImage::from_fn(128, 64, |x, _| {
+            if (32..96).contains(&x) {
+                image::Rgb([0, 255, 0])
+            } else {
+                image::Rgb([0, 0, 255])
+            }
+        });
+        let centered = resize(wide.into(), size, Fit::Center).into_rgb8();
+        assert_eq!(centered.dimensions(), (16, 16));
+        assert!(centered.pixels().all(|p| p.0 == [0, 255, 0]));
     }
 }
